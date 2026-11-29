@@ -21,7 +21,7 @@ import subprocess
 from playwright.async_api import async_playwright
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-from extract_media import AUTH_PATH, DATA_DIR, dismiss_modals, enable_fast_resource_blocking
+from extract_media import AUTH_PATH, DATA_DIR, dismiss_modals, enable_fast_resource_blocking, wait_for_timeline
 from extract_instagram_media import AUTH_PATH as IG_AUTH_PATH, extract_posts_from_payload as extract_ig_posts_from_payload
 from extract_tiktok_media import (
     AUTH_PATH as TIKTOK_AUTH_PATH,
@@ -207,7 +207,28 @@ def parse_args():
             args.timeline_url = "https://x.com/home"
     return args
 
-async def collect_batch_accounts(page, scroll_batch_size=10, excluded_accounts_lower=None, scroll_delay=1.5, max_accounts=None):
+async def _log_scroll_stall_diagnostics(page, scroll_idx, scroll_batch_size):
+    """スクロール停止時に原因特定用の最小診断ログを1行出力する"""
+    try:
+        diag = await page.evaluate("""() => ({
+            url: window.location.href,
+            articles: document.querySelectorAll('article').length,
+            scrollY: Math.round(window.scrollY || 0),
+            scrollH: Math.round((document.documentElement && document.documentElement.scrollHeight) || 0),
+            text: (document.body ? document.body.innerText : '').replace(/\\s+/g, ' ').trim().slice(0, 120)
+        })""")
+        if isinstance(diag, dict):
+            print(
+                f"  ℹ️ Stall diagnostics (scroll {scroll_idx}/{scroll_batch_size}): "
+                f"url={diag.get('url')} articles={diag.get('articles')} "
+                f"scrollY={diag.get('scrollY')}/{diag.get('scrollH')} "
+                f"text={diag.get('text')!r}"
+            )
+    except Exception:
+        pass
+
+
+async def collect_batch_accounts(page, scroll_batch_size=10, excluded_accounts_lower=None, scroll_delay=1.5, max_accounts=None, max_stalls=3):
     """指定スクロール回数分のアカウントを広告除外しながら収集して返す（max_accounts 到達時は早期終了）"""
     excluded = excluded_accounts_lower or set()
     batch_accounts = []
@@ -230,6 +251,7 @@ async def collect_batch_accounts(page, scroll_batch_size=10, excluded_accounts_l
     except Exception as e:
         print(f"⚠️ Initial extraction warning: {e}")
 
+    stalls = 0
     for scroll_idx in range(1, scroll_batch_size + 1):
         if max_accounts and len(batch_accounts) >= max_accounts:
             break
@@ -261,14 +283,25 @@ async def collect_batch_accounts(page, scroll_batch_size=10, excluded_accounts_l
                     return batch_accounts[:max_accounts]
 
         if curr_scroll_y == prev_scroll_y and new_count == 0:
-            # スクロール停止時のみモーダル解除を試みて再スクロール確認
+            # スクロール停止時のみモーダル解除＋window.scrollByフォールバックで再試行
+            stalls += 1
             await dismiss_modals(page)
+            try:
+                await page.evaluate("window.scrollBy(0, 2000)")
+            except Exception:
+                pass
             await page.mouse.wheel(0, 2000)
             await asyncio.sleep(scroll_delay)
             retry_scroll_y = await page.evaluate("window.scrollY")
-            if retry_scroll_y == curr_scroll_y:
-                print(f"⏳ Cannot scroll down further at scroll {scroll_idx}/{scroll_batch_size}.")
+            if retry_scroll_y != curr_scroll_y:
+                stalls = 0
+                continue
+            if stalls >= max_stalls:
+                print(f"⏳ Cannot scroll down further at scroll {scroll_idx}/{scroll_batch_size} (after {stalls} stalls).")
+                await _log_scroll_stall_diagnostics(page, scroll_idx, scroll_batch_size)
                 break
+        else:
+            stalls = 0
 
     return batch_accounts[:max_accounts] if max_accounts else batch_accounts
 
@@ -562,6 +595,12 @@ async def run_expansion_loop(args, gist_id):
                 "--disable-setuid-sandbox",
             ]
             ctx_kwargs["user_agent"] = TIKTOK_USER_AGENT
+        elif platform == "x":
+            launch_kwargs["args"] = [
+                "--disable-blink-features=AutomationControlled",
+                "--no-sandbox",
+                "--disable-setuid-sandbox",
+            ]
         browser = await p.chromium.launch(**launch_kwargs)
         context = await browser.new_context(**ctx_kwargs)
         if platform == "tiktok":
@@ -572,8 +611,20 @@ async def run_expansion_loop(args, gist_id):
 
         ig_feed_usernames = []
         tt_feed_posts = []
+        x_rate_limit_hit = False
         response_handler = None
-        if platform == "instagram":
+        if platform == "x":
+            def _on_x_response(response):
+                nonlocal x_rate_limit_hit
+                if response.status == 429:
+                    r_url = response.url.lower()
+                    if any(d in r_url for d in ("x.com/i/api/", "twitter.com/i/api/", "api.x.com", "api.twitter.com")):
+                        print(f"⚠️ X Home timeline rate limit (429) hit on: {response.url.split('?')[0]}")
+                        x_rate_limit_hit = True
+
+            response_handler = _on_x_response
+            page.on("response", response_handler)
+        elif platform == "instagram":
             async def _on_ig_response(response):
                 r_url = response.url
                 if "instagram.com" not in r_url or response.status != 200:
@@ -634,9 +685,25 @@ async def run_expansion_loop(args, gist_id):
                 # 3. ホーム画面のリロード（初回は通常遷移）
                 ig_feed_usernames.clear()
                 tt_feed_posts.clear()
+                x_rate_limit_hit = False
                 try:
                     await page.goto(args.timeline_url, wait_until="domcontentloaded", timeout=45000)
-                    await page.wait_for_timeout(4000)
+                    if platform == "x":
+                        # 低スペックPC・並列クロール時の描画遅延に備え、<article> 出現まで待機
+                        tl_status = await wait_for_timeline(page, timeout=25)
+                        if x_rate_limit_hit:
+                            wait_mins = round(args.rate_limit_wait / 60, 1)
+                            print(f"🚨 Rate limit (429) on X home timeline. Waiting {args.rate_limit_wait}s (~{wait_mins} min) before reload...")
+                            await asyncio.sleep(args.rate_limit_wait)
+                            x_rate_limit_hit = False
+                            await page.reload(wait_until="domcontentloaded", timeout=45000)
+                            tl_status = await wait_for_timeline(page, timeout=25)
+                        elif tl_status == "timeout":
+                            print("🔄 X home timeline did not render articles within 25s. Reloading once...")
+                            await page.reload(wait_until="domcontentloaded", timeout=45000)
+                            await wait_for_timeline(page, timeout=20)
+                    else:
+                        await page.wait_for_timeout(4000)
                 except Exception as e:
                     print(f"⚠️ Page load warning: {e}")
 

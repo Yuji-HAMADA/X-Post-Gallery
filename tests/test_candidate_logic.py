@@ -309,6 +309,10 @@ class TestCandidateLogic(unittest.TestCase):
             async def evaluate(self, expr):
                 if expr == "window.scrollY":
                     return self._scroll_ys.pop(0) if self._scroll_ys else 0
+                if expr.startswith("window.scrollBy"):
+                    return None
+                if "document.documentElement.scrollHeight" in expr:
+                    return {"url": "https://x.com/home", "articles": 0, "scrollY": 0, "scrollH": 900, "text": ""}
                 return self._extracted_seq.pop(0) if self._extracted_seq else []
 
         # 正常に3スクロール進行するケース: dismiss_modals は初回のみ (1回)
@@ -325,7 +329,7 @@ class TestCandidateLogic(unittest.TestCase):
             self.assertEqual(accounts, ["u0", "u1", "u2", "u3"])
             self.assertEqual(mock_dismiss.call_count, 1)
 
-        # スクロール停止したケース: 初回 + 停止時の計2回呼んで break すること
+        # スクロール停止したケース (max_stalls=1): 初回 + 停止時の計2回呼んで break すること
         page_stall = FakePage(
             scroll_ys=[0, 0, 0],
             extracted_seq=[["u0"], []],
@@ -333,10 +337,24 @@ class TestCandidateLogic(unittest.TestCase):
         with patch.object(expand_timeline_candidates, "dismiss_modals", new_callable=AsyncMock) as mock_dismiss:
             accounts = asyncio.run(
                 expand_timeline_candidates.collect_batch_accounts(
-                    page_stall, scroll_batch_size=3, scroll_delay=0
+                    page_stall, scroll_batch_size=3, scroll_delay=0, max_stalls=1
                 )
             )
             self.assertEqual(accounts, ["u0"])
+            self.assertEqual(mock_dismiss.call_count, 2)
+
+        # 一時停止後に window.scrollBy フォールバックで復帰できるケース: scroll 1 で諦めず続行すること
+        page_recover = FakePage(
+            scroll_ys=[0, 0, 2000, 2000, 4000],
+            extracted_seq=[["u0"], [], ["u1"]],
+        )
+        with patch.object(expand_timeline_candidates, "dismiss_modals", new_callable=AsyncMock) as mock_dismiss:
+            accounts = asyncio.run(
+                expand_timeline_candidates.collect_batch_accounts(
+                    page_recover, scroll_batch_size=2, scroll_delay=0, max_stalls=3
+                )
+            )
+            self.assertEqual(accounts, ["u0", "u1"])
             self.assertEqual(mock_dismiss.call_count, 2)
 
 if __name__ == "__main__":
