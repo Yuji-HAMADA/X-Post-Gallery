@@ -218,28 +218,33 @@ def main():
     parser.add_argument("--state-file", default=DEFAULT_STATE_FILE, help="Path to adaptive skip state JSON file")
     parser.add_argument("--max-skip", type=int, default=DEFAULT_MAX_SKIP, help="Maximum skip count limit")
 
+    # サブコマンド側にも共通オプションを許容（前後どちらの位置に指定しても動作する）
+    shared_opts = argparse.ArgumentParser(add_help=False)
+    shared_opts.add_argument("--state-file", default=argparse.SUPPRESS, help="Path to adaptive skip state JSON file")
+    shared_opts.add_argument("--max-skip", type=int, default=argparse.SUPPRESS, help="Maximum skip count limit")
+
     subparsers = parser.add_subparsers(dest="command")
 
     # should-skip
-    p_check = subparsers.add_parser("should-skip", help="Check if user should be skipped and consume 1 skip")
+    p_check = subparsers.add_parser("should-skip", parents=[shared_opts], help="Check if user should be skipped and consume 1 skip")
     p_check.add_argument("-u", "--user", required=True, help="Target username")
     p_check.add_argument("--queue-remaining", type=int, default=None, help="Skip remaining value from queue")
     p_check.add_argument("--queue-count", type=int, default=None, help="Skip count value from queue")
     p_check.add_argument("--json-file", default=None, help="Queue JSON file to update done status if skipped")
 
     # record
-    p_record = subparsers.add_parser("record", help="Record crawl result and update skip counters")
+    p_record = subparsers.add_parser("record", parents=[shared_opts], help="Record crawl result and update skip counters")
     p_record.add_argument("-u", "--user", required=True, help="Target username")
     p_record.add_argument("-s", "--saved", type=int, required=True, help="Number of tweets saved")
     p_record.add_argument("--queue-count", type=int, default=None, help="Current skip count from queue")
     p_record.add_argument("--json-file", default=None, help="Queue JSON file to update")
 
     # reset-cycle
-    p_reset = subparsers.add_parser("reset-cycle", help="Reset done flags for next cycle while keeping counters")
+    p_reset = subparsers.add_parser("reset-cycle", parents=[shared_opts], help="Reset done flags for next cycle while keeping counters")
     p_reset.add_argument("--json-file", required=True, help="Queue JSON file")
 
     # status
-    p_status = subparsers.add_parser("status", help="Show adaptive skip statistics")
+    p_status = subparsers.add_parser("status", parents=[shared_opts], help="Show adaptive skip statistics")
     p_status.add_argument("-u", "--user", default=None, help="Filter for specific user")
 
     args = parser.parse_args()

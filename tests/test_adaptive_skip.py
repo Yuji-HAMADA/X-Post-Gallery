@@ -167,6 +167,41 @@ class TestAdaptiveSkipManager(unittest.TestCase):
         self.assertEqual(res_a["skip_count"], 1)
         self.assertEqual(res_a["skip_remaining"], 1)
 
+    def test_cli_accepts_state_file_before_and_after_subcommand(self):
+        """--state-file をサブコマンドの前後どちらに指定しても record / should-skip が正常動作すること"""
+        import subprocess
+        script_path = os.path.abspath(
+            os.path.join(os.path.dirname(__file__), "..", "scripts", "adaptive_skip.py")
+        )
+        # 1. サブコマンド前に指定して record (0件 → skip_count=1, skip_remaining=1)
+        res1 = subprocess.run(
+            [sys.executable, script_path, "--state-file", self.state_file, "record", "-u", "cli_user", "-s", "0"],
+            capture_output=True, text=True, check=True,
+        )
+        out1 = json.loads(res1.stdout)
+        self.assertEqual(out1["skip_count"], 1)
+        self.assertEqual(out1["skip_remaining"], 1)
+
+        # 2. サブコマンド後に指定して should-skip (skip=True, remaining=0, exit 0)
+        res2 = subprocess.run(
+            [sys.executable, script_path, "should-skip", "--state-file", self.state_file, "-u", "cli_user"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(res2.returncode, 0, msg=res2.stderr)
+        out2 = json.loads(res2.stdout)
+        self.assertTrue(out2["skip"])
+        self.assertEqual(out2["skip_remaining"], 0)
+        self.assertEqual(out2["skip_count"], 1)
+
+        # 3. サブコマンド後に指定して record (0件 → skip_count=2, skip_remaining=2)
+        res3 = subprocess.run(
+            [sys.executable, script_path, "record", "--state-file", self.state_file, "-u", "cli_user", "-s", "0"],
+            capture_output=True, text=True, check=True,
+        )
+        out3 = json.loads(res3.stdout)
+        self.assertEqual(out3["skip_count"], 2)
+        self.assertEqual(out3["skip_remaining"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

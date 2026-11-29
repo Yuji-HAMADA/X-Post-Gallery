@@ -346,12 +346,12 @@ process_slot() {
     # ※ Slot 0（定期巡回枠）かつ from_scratch でない場合のみ適用。
     # ※ Slot 1（ユーザーリクエスト枠）は明示的なオンデマンド実行のためスキップせず即時実行
     if [ "$slot_num" -eq 0 ] && [ "$FROM_SCRATCH" != "true" ]; then
-      local SHOULD_SKIP_ARGS=(should-skip --state-file "$PLATFORM_ADAPTIVE_STATE" -u "$USER")
+      local SHOULD_SKIP_ARGS=(--state-file "$PLATFORM_ADAPTIVE_STATE" should-skip -u "$USER")
       [ -n "$SKIP_COUNT" ] && SHOULD_SKIP_ARGS+=(--queue-count "$SKIP_COUNT")
       [ -n "$SKIP_REMAINING" ] && SHOULD_SKIP_ARGS+=(--queue-remaining "$SKIP_REMAINING")
 
       local SKIP_CHECK_OUTPUT
-      if SKIP_CHECK_OUTPUT=$(python3 "$PROJECT_DIR/scripts/adaptive_skip.py" "${SHOULD_SKIP_ARGS[@]}" 2>/dev/null); then
+      if SKIP_CHECK_OUTPUT=$(python3 "$PROJECT_DIR/scripts/adaptive_skip.py" "${SHOULD_SKIP_ARGS[@]}"); then
         # exit code 0: スキップ対象（スキップ残り回数を1消費）
         local rem cnt
         rem=$(echo "$SKIP_CHECK_OUTPUT" | jq -r '.skip_remaining // 0')
@@ -503,15 +503,17 @@ process_slot() {
     fi
 
     # アダプティブ・スキップ結果の記録・更新
-    local RECORD_ARGS=(record --state-file "$PLATFORM_ADAPTIVE_STATE" -u "$USER" -s "$SAVED_COUNT")
+    local RECORD_ARGS=(--state-file "$PLATFORM_ADAPTIVE_STATE" record -u "$USER" -s "$SAVED_COUNT")
     [ -n "$SKIP_COUNT" ] && RECORD_ARGS+=(--queue-count "$SKIP_COUNT")
 
     local RECORD_OUTPUT
-    RECORD_OUTPUT=$(python3 "$PROJECT_DIR/scripts/adaptive_skip.py" "${RECORD_ARGS[@]}" 2>/dev/null || echo "")
+    RECORD_OUTPUT=$(python3 "$PROJECT_DIR/scripts/adaptive_skip.py" "${RECORD_ARGS[@]}" || echo "")
     local NEW_SKIP_COUNT=0 NEW_SKIP_REMAINING=0
     if [ -n "$RECORD_OUTPUT" ]; then
       NEW_SKIP_COUNT=$(echo "$RECORD_OUTPUT" | jq -r '.skip_count // 0')
       NEW_SKIP_REMAINING=$(echo "$RECORD_OUTPUT" | jq -r '.skip_remaining // 0')
+    else
+      echo "⚠️ [Adaptive Skip] Failed to record crawl result for @$USER." >&2
     fi
 
     if [ "$SAVED_COUNT" -eq 0 ]; then
