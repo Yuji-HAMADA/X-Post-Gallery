@@ -9,9 +9,9 @@ import 'components/aspect_ratio_grid_view.dart';
 import 'components/dialog_helpers.dart';
 import 'components/tweet_grid_view.dart';
 import 'components/user_card.dart';
-import 'components/user_id_input_dialog.dart';
 import 'user_gallery_swipe_page.dart';
 import 'random_gallery_swipe_page.dart';
+import 'user_search_results_page.dart';
 
 /// [JA] メインギャラリー画面（お気に入り・ユーザー一覧・Gist連携）
 /// [EN] Main gallery screen (Favorites, Users list, Gist synchronization)
@@ -368,72 +368,12 @@ class _GalleryPageState extends State<GalleryPage> {
   }
 
   Future<void> _handleSearchUser() async {
-    final userIdInput = await showDialog<String>(
-      context: context,
-      builder: (context) => const UserIdInputDialog(),
-    );
-
-    if (userIdInput == null || userIdInput.isEmpty) return;
-    if (!mounted) return;
-
-    final vm = context.read<GalleryViewModel>();
-    var inputTrimmed = userIdInput.trim();
-    if (inputTrimmed.startsWith('@')) {
-      inputTrimmed = inputTrimmed.substring(1).trim();
-    }
-    final inputLower = inputTrimmed.toLowerCase();
-
-    // 1. userGists から検索 (case-insensitive)
-    String? matchedUsername;
-    for (final username in vm.userGists.keys) {
-      if (username.toLowerCase() == inputLower) {
-        matchedUsername = username;
-        break;
-      }
-    }
-
-    if (matchedUsername != null) {
-      _openUserGallery(matchedUsername);
-      return;
-    }
-
-    // 2. マスターアイテムから検索 (case-insensitive)
-    for (final item in vm.items) {
-      final username = item.extractedUsername;
-      if (username != null) {
-        if (username.toLowerCase() == inputLower) {
-          matchedUsername = username;
-          break;
-        }
-      }
-    }
-
-    if (matchedUsername != null) {
-      _openUserGallery(matchedUsername);
-      return;
-    }
-
-    // 3. 見つからない場合 → 対象プラットフォームで存在確認して新規追加
-    final l10n = AppLocalizations.of(context);
-    final username = inputTrimmed;
-    showProgressDialog(
+    await Navigator.push(
       context,
-      message: l10n.verifyingOnSource(vm.currentSource.displayName),
+      MaterialPageRoute(
+        builder: (_) => const UserSearchResultsPage(),
+      ),
     );
-
-    final exists = await vm.checkUserExistsOnX(username);
-    if (mounted) Navigator.pop(context);
-    if (!mounted) return;
-
-    if (!exists) {
-      showErrorSnackBar(
-        context,
-        l10n.userNotFoundOnSource(username, vm.currentSource.displayName),
-      );
-      return;
-    }
-
-    await queueUserWithConfigDialog(context, username, registerOnSuccess: true);
   }
 
   Future<void> _handleSwitchDataSource(DataSource newSource) async {
@@ -598,6 +538,11 @@ class _GalleryPageState extends State<GalleryPage> {
                   onPressed: _loadFavoritesFromGist,
                 ),
               ],
+              IconButton(
+                icon: const Icon(Icons.search),
+                tooltip: l10n.userSearch,
+                onPressed: _handleSearchUser,
+              ),
               IconButton(
                 icon: vm.status == GalleryStatus.loading
                     ? const SizedBox(

@@ -81,6 +81,10 @@ void main() {
         l10n.switchedDataSource('Instagram'),
         '取得元を Instagram に切り替えました',
       );
+      expect(l10n.userSearchHint, 'ユーザーIDを検索 (2文字以上)');
+      expect(l10n.minSearchQueryLengthError(2), '2文字以上入力してください');
+      expect(l10n.userSearchResultsTitle('aro', 3), '検索: aro (3件)');
+      expect(l10n.tooltipAddNewUser('aro'), '@aro を新規追加');
     });
 
     test('English locale returns accurate English strings', () {
@@ -160,6 +164,10 @@ void main() {
         l10n.switchedDataSource('Instagram'),
         'Switched source to Instagram',
       );
+      expect(l10n.userSearchHint, 'Search user ID (2+ chars)');
+      expect(l10n.minSearchQueryLengthError(2), 'Please enter at least 2 characters');
+      expect(l10n.userSearchResultsTitle('aro', 3), 'Search: aro (3)');
+      expect(l10n.tooltipAddNewUser('aro'), 'Add new user @aro');
     });
 
     testWidgets('AppLocalizations.delegate automatically resolves system language', (tester) async {
