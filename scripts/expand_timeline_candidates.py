@@ -207,6 +207,14 @@ def parse_args():
             args.timeline_url = "https://x.com/home"
     return args
 
+def is_x_home_rate_limit_url(url):
+    """X ホームタイムライン取得に必須の GraphQL エンドポイントか判定する（ViewerBadgeCounts 等の周辺APIを除外）"""
+    res_url = (url or "").split("?", 1)[0].lower()
+    return "/i/api/graphql/" in res_url and (
+        res_url.endswith("/hometimeline") or res_url.endswith("/homelatesttimeline")
+    )
+
+
 async def _log_scroll_stall_diagnostics(page, scroll_idx, scroll_batch_size):
     """スクロール停止時に原因特定用の最小診断ログを1行出力する"""
     try:
@@ -616,11 +624,9 @@ async def run_expansion_loop(args, gist_id):
         if platform == "x":
             def _on_x_response(response):
                 nonlocal x_rate_limit_hit
-                if response.status == 429:
-                    r_url = response.url.lower()
-                    if any(d in r_url for d in ("x.com/i/api/", "twitter.com/i/api/", "api.x.com", "api.twitter.com")):
-                        print(f"⚠️ X Home timeline rate limit (429) hit on: {response.url.split('?')[0]}")
-                        x_rate_limit_hit = True
+                if response.status == 429 and is_x_home_rate_limit_url(response.url):
+                    print(f"⚠️ X Home timeline rate limit (429) hit on: {response.url.split('?')[0]}")
+                    x_rate_limit_hit = True
 
             response_handler = _on_x_response
             page.on("response", response_handler)
@@ -769,6 +775,11 @@ async def run_expansion_loop(args, gist_id):
 
                 # 2. 収集したアカウントの画像取得
                 if batch_accounts:
+                    # アカウント個別処理・待機中に裏タブの定期ポーリング（ViewerBadgeCounts等）とメモリ消費を止める
+                    try:
+                        await page.goto("about:blank", wait_until="commit", timeout=5000)
+                    except Exception:
+                        pass
                     for idx, account in enumerate(batch_accounts, start=1):
                         acc_lower = account.lower()
                         processed_accounts_lower.add(acc_lower)

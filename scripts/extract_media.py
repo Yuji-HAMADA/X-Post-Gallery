@@ -27,6 +27,38 @@ JST = timezone(timedelta(hours=9))
 
 BLOCKED_RESOURCE_TYPES = frozenset({"image", "media", "font"})
 
+CORE_X_RATE_LIMIT_ENDPOINTS = (
+    "/usertweets",
+    "/usertweetsandreplies",
+    "/usermedia",
+    "/userbyscreenname",
+    "/tweetdetail",
+    "/hometimeline",
+    "/homelatesttimeline",
+    "/searchtimeline",
+)
+
+IGNORED_X_REST_RATE_LIMIT_TOKENS = (
+    "badge_count",
+    "notifications/",
+    "dm/",
+    "onboarding/",
+    "fleets/",
+    "live_pipeline",
+)
+
+
+def is_core_x_rate_limit_url(url):
+    """ツイート・プロフィール取得に必須の X API エンドポイントか判定する（ViewerBadgeCounts 等の周辺APIは除外）"""
+    res_url = (url or "").split("?", 1)[0].lower()
+    if not any(d in res_url for d in ("api.twitter.com", "api.x.com", "x.com/i/api/", "twitter.com/i/api/")):
+        return False
+    if "/i/api/graphql/" in res_url:
+        return any(res_url.endswith(ep) for ep in CORE_X_RATE_LIMIT_ENDPOINTS)
+    if any(tok in res_url for tok in IGNORED_X_REST_RATE_LIMIT_TOKENS):
+        return False
+    return True
+
 def to_jst_timestamp(ts_str):
     """タイムスタンプ文字列（ISO-8601 または Twitter RFC 2822 形式）を東京ローカルタイム（JST: YYYY-MM-DD HH:mm:ss JST）に変換"""
     if not ts_str:
@@ -1115,10 +1147,9 @@ async def run():
         async def handle_response(response):
             nonlocal rate_limit_hit, first_user_tweets_resp_seen, cursor_injection_failed, graphql_mode_active
             if response.status == 429:
-                res_url = response.url.lower()
-                # X (Twitter) の コア API エンドポイント (/i/api/ や api.x.com / api.twitter.com) の 429 のみを対象にする
-                # 広告・サードパーティ・アナリティクス等の 429 は無視する
-                if any(domain in res_url for domain in ["api.twitter.com", "api.x.com", "x.com/i/api/", "twitter.com/i/api/"]):
+                # ツイート・プロフィール取得に必須のコア API の 429 のみを対象にする
+                # ViewerBadgeCounts 等の通知バッジAPIやサードパーティの 429 は無視する
+                if is_core_x_rate_limit_url(response.url):
                     print(f"⚠️ X API Rate limit (429) hit on: {response.url.split('?')[0]}")
                     rate_limit_hit = True
                 return

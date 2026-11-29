@@ -167,18 +167,26 @@ class TestCandidateLogic(unittest.TestCase):
         self.assertEqual(len(users), 3)
 
     def test_rate_limit_url_filtering(self):
-        # サードパーティドメインの429は除外、X APIドメインの429は検知
-        valid_domains = ["api.twitter.com", "api.x.com", "x.com/i/api/", "twitter.com/i/api/"]
+        # ツイート・タイムライン取得のコアAPIのみ429検知し、ViewerBadgeCounts等の周辺APIやサードパーティは除外
+        import extract_media
+        import expand_timeline_candidates
 
-        def is_x_api_rate_limit(url):
-            url_lower = url.lower()
-            return any(d in url_lower for d in valid_domains)
+        self.assertTrue(extract_media.is_core_x_rate_limit_url("https://x.com/i/api/graphql/xxx/UserTweets?variables=%7B%7D"))
+        self.assertTrue(extract_media.is_core_x_rate_limit_url("https://x.com/i/api/graphql/xxx/UserMedia"))
+        self.assertTrue(extract_media.is_core_x_rate_limit_url("https://x.com/i/api/graphql/xxx/UserByScreenName"))
+        self.assertTrue(extract_media.is_core_x_rate_limit_url("https://x.com/i/api/graphql/xxx/HomeTimeline"))
+        self.assertTrue(extract_media.is_core_x_rate_limit_url("https://api.x.com/2/users/by/username/test"))
+        self.assertFalse(extract_media.is_core_x_rate_limit_url("https://x.com/i/api/graphql/I7FbT7Bfw_If9nT5q6PUQQ/ViewerBadgeCounts"))
+        self.assertFalse(extract_media.is_core_x_rate_limit_url("https://x.com/i/api/graphql/xxx/SidebarUserRecommendations"))
+        self.assertFalse(extract_media.is_core_x_rate_limit_url("https://x.com/i/api/2/badge_count/badge_count.json"))
+        self.assertFalse(extract_media.is_core_x_rate_limit_url("https://analytics.google.com/g/collect?v=2"))
+        self.assertFalse(extract_media.is_core_x_rate_limit_url("https://adservice.google.com/adsid/integrator.sync"))
+        self.assertFalse(extract_media.is_core_x_rate_limit_url("https://pbs.twimg.com/media/abc.jpg"))
 
-        self.assertTrue(is_x_api_rate_limit("https://x.com/i/api/graphql/xxx/UserTweets"))
-        self.assertTrue(is_x_api_rate_limit("https://api.x.com/2/users/by/username/test"))
-        self.assertFalse(is_x_api_rate_limit("https://analytics.google.com/g/collect?v=2"))
-        self.assertFalse(is_x_api_rate_limit("https://adservice.google.com/adsid/integrator.sync"))
-        self.assertFalse(is_x_api_rate_limit("https://pbs.twimg.com/media/abc.jpg"))
+        self.assertTrue(expand_timeline_candidates.is_x_home_rate_limit_url("https://x.com/i/api/graphql/abc/HomeTimeline?variables=%7B%7D"))
+        self.assertTrue(expand_timeline_candidates.is_x_home_rate_limit_url("https://x.com/i/api/graphql/abc/HomeLatestTimeline"))
+        self.assertFalse(expand_timeline_candidates.is_x_home_rate_limit_url("https://x.com/i/api/graphql/I7FbT7Bfw_If9nT5q6PUQQ/ViewerBadgeCounts"))
+        self.assertFalse(expand_timeline_candidates.is_x_home_rate_limit_url("https://x.com/i/api/graphql/abc/UserTweets"))
 
     def test_skip_already_registered_candidate_accounts(self):
         # マスターGist内に既に candidate アカウントが存在する場合のスキップ抽出ロジック検証
