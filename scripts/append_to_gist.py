@@ -336,6 +336,17 @@ def has_user_gists_id_changed(initial_gists_map, new_user_gists):
             return True
     return False
 
+def has_last_media_updated_changed(initial_updated_map, new_user_gists):
+    """
+    MASTER_GIST 内の user_gists の last_media_updated_at に変更があるかを判定する。
+    """
+    for u, new_entry in new_user_gists.items():
+        new_ts = int(new_entry.get("last_media_updated_at", 0) or 0) if isinstance(new_entry, dict) else 0
+        old_ts = int(initial_updated_map.get(u, 0) or 0)
+        if new_ts != old_ts:
+            return True
+    return False
+
 def has_master_tweets_changed(initial_tweets, new_tweets, target_user):
     """
     MASTER_GIST 内の対象ユーザーの最新サムネイル（id_str または created_at）に変更があるかを判定する。
@@ -812,6 +823,7 @@ def process_multi_user_append(master_data, new_tweets, promote_gist_id_override=
         entry_data = {
             "gist_id": final_id,
             "priority_updated_at": user_priority,
+            "last_media_updated_at": now_ms,
         }
         if user_is_candidate:
             entry_data["is_candidate"] = True
@@ -865,6 +877,8 @@ def process_multi_user_append(master_data, new_tweets, promote_gist_id_override=
                 e_dict["is_candidate"] = True
             if entry.get("has_video"):
                 e_dict["has_video"] = True
+            if entry.get("last_media_updated_at"):
+                e_dict["last_media_updated_at"] = int(entry["last_media_updated_at"])
             unified_user_gists[u] = e_dict
         else:
             unified_user_gists[u] = {
@@ -1039,9 +1053,13 @@ def main():
                 write_fetch_result(args.user, 0, status="cancelled_user_deleted")
                 sys.exit(0)
 
-    # 所属 Gist ID の変化および最新サムネイルツイートの変化を検知するため更新前の状態を記録
+    # 所属 Gist ID・最終メディア更新日時・最新サムネイルツイートの変化を検知するため更新前の状態を記録
     initial_user_gists = {
         u: get_gist_id_from_entry(e)
+        for u, e in fresh_master_data.get("user_gists", {}).items()
+    }
+    initial_media_updated_at = {
+        u: (int(e.get("last_media_updated_at", 0) or 0) if isinstance(e, dict) else 0)
         for u, e in fresh_master_data.get("user_gists", {}).items()
     }
     initial_master_tweets = list(fresh_master_data.get("tweets", []))
@@ -1062,14 +1080,15 @@ def main():
     else:
         output_file = "assets/data/data.json"
 
-    # 所属 Gist ID に変更がある場合、または対象ユーザーの最新ツイート（サムネイル/日時）が更新された場合に MASTER_GIST を更新
+    # 所属 Gist ID・最終メディア更新日時・対象ユーザーの最新ツイート（サムネイル/日時）に変化がある場合に MASTER_GIST を更新
     gists_changed = has_user_gists_id_changed(initial_user_gists, final_output.get("user_gists", {}))
+    media_updated_changed = has_last_media_updated_changed(initial_media_updated_at, final_output.get("user_gists", {}))
     if args.user:
         tweets_changed = has_master_tweets_changed(initial_master_tweets, final_output.get("tweets", []), args.user)
     else:
         tweets_changed = (final_output.get("tweets", []) != initial_master_tweets)
 
-    if gists_changed or tweets_changed:
+    if gists_changed or tweets_changed or media_updated_changed:
         ok, err_msg = validate_master_gist_update(initial_user_gists, final_output, platform=platform)
         if not ok:
             print(f"🚨 ABORTED Master Gist update: {err_msg}", file=sys.stderr)
@@ -1077,7 +1096,15 @@ def main():
         reason = (
             "User Gist ID changed"
             if gists_changed
-            else (f"Latest thumbnail updated for @{args.user}" if args.user else "Timeline batch posts updated")
+            else (
+                f"Latest thumbnail updated for @{args.user}"
+                if tweets_changed and args.user
+                else (
+                    f"Media timestamp updated for @{args.user}"
+                    if media_updated_changed and args.user
+                    else "Timeline batch posts updated"
+                )
+            )
         )
         write_master_gist_safely(args.gist_id, gist_filename, final_output, output_file)
         print(f"✅ Master Gist updated! ({reason})")

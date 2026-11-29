@@ -188,6 +188,10 @@ def parse_args():
     parser.add_argument("--scroll-batch-size", type=int, default=10, help="Number of scrolls per collection batch (default: 10)")
     parser.add_argument("--max-cycles", type=int, default=None, help="Maximum number of reload-and-collect cycles (default: unlimited)")
     parser.add_argument("--max-total-accounts", type=int, default=None, help="Max total accounts to process")
+    parser.add_argument("--new-accounts-only", action="store_true",
+                        help="Collect and process only brand-new accounts not yet in Master Gist")
+    parser.add_argument("--max-new-accounts", type=int, default=None,
+                        help="Max new accounts to collect per batch (stops early before scroll-batch-size when reached)")
     parser.add_argument("--rate-limit-wait", type=int, default=int(os.environ.get("RATE_LIMIT_WAIT", 900)),
                         help="Seconds to wait when rate limited (code 42, default: 900s / 15m)")
     parser.add_argument("--account-cooldown", type=int, default=3,
@@ -203,8 +207,8 @@ def parse_args():
             args.timeline_url = "https://x.com/home"
     return args
 
-async def collect_batch_accounts(page, scroll_batch_size=10, excluded_accounts_lower=None, scroll_delay=1.5):
-    """指定スクロール回数分のアカウントを広告除外しながら収集して返す"""
+async def collect_batch_accounts(page, scroll_batch_size=10, excluded_accounts_lower=None, scroll_delay=1.5, max_accounts=None):
+    """指定スクロール回数分のアカウントを広告除外しながら収集して返す（max_accounts 到達時は早期終了）"""
     excluded = excluded_accounts_lower or set()
     batch_accounts = []
     batch_set = set()
@@ -220,10 +224,16 @@ async def collect_batch_accounts(page, scroll_batch_size=10, excluded_accounts_l
                 batch_set.add(acc_lower)
                 batch_accounts.append(acc_clean)
                 print(f"  🎯 Found account from initial view: @{acc_clean} (Batch total: {len(batch_accounts)})")
+                if max_accounts and len(batch_accounts) >= max_accounts:
+                    print(f"🛑 Reached max accounts limit ({max_accounts}) on initial view.")
+                    return batch_accounts[:max_accounts]
     except Exception as e:
         print(f"⚠️ Initial extraction warning: {e}")
 
     for scroll_idx in range(1, scroll_batch_size + 1):
+        if max_accounts and len(batch_accounts) >= max_accounts:
+            break
+
         # スクロール実行
         prev_scroll_y = await page.evaluate("window.scrollY")
         await page.mouse.wheel(0, 2000)
@@ -246,6 +256,9 @@ async def collect_batch_accounts(page, scroll_batch_size=10, excluded_accounts_l
                 batch_accounts.append(acc_clean)
                 new_count += 1
                 print(f"  🎯 Found account (scroll {scroll_idx}/{scroll_batch_size}): @{acc_clean} (Batch total: {len(batch_accounts)})")
+                if max_accounts and len(batch_accounts) >= max_accounts:
+                    print(f"🛑 Reached max accounts limit ({max_accounts}) at scroll {scroll_idx}/{scroll_batch_size}.")
+                    return batch_accounts[:max_accounts]
 
         if curr_scroll_y == prev_scroll_y and new_count == 0:
             # スクロール停止時のみモーダル解除を試みて再スクロール確認
@@ -257,7 +270,7 @@ async def collect_batch_accounts(page, scroll_batch_size=10, excluded_accounts_l
                 print(f"⏳ Cannot scroll down further at scroll {scroll_idx}/{scroll_batch_size}.")
                 break
 
-    return batch_accounts
+    return batch_accounts[:max_accounts] if max_accounts else batch_accounts
 
 def process_account(gist_id, username, num, is_existing, platform="x"):
     """
@@ -365,7 +378,7 @@ def _print_auth_error_banner(platform, reason):
     print("!" * 60 + "\n", file=sys.stderr)
 
 
-async def collect_instagram_batch_accounts(page, ig_feed_usernames, scroll_batch_size=10, excluded_accounts_lower=None):
+async def collect_instagram_batch_accounts(page, ig_feed_usernames, scroll_batch_size=10, excluded_accounts_lower=None, max_accounts=None):
     """Instagram ホームフィードの SSR JSON + GraphQL 応答からアカウントを収集する"""
     excluded = excluded_accounts_lower or set()
     batch_accounts = []
@@ -383,6 +396,8 @@ async def collect_instagram_batch_accounts(page, ig_feed_usernames, scroll_batch
                 batch_accounts.append(acc)
                 added += 1
                 print(f"  🎯 Found Instagram account: @{acc} (Batch total: {len(batch_accounts)})")
+                if max_accounts and len(batch_accounts) >= max_accounts:
+                    break
         return raw_seen, added
 
     # 初期 SSR JSON からもユーザー名を回収
@@ -413,6 +428,9 @@ async def collect_instagram_batch_accounts(page, ig_feed_usernames, scroll_batch
     stalls = 0
     MAX_STALLS = 3
     for scroll_idx in range(1, scroll_batch_size + 1):
+        if max_accounts and len(batch_accounts) >= max_accounts:
+            print(f"🛑 Reached max accounts limit ({max_accounts}) before scroll {scroll_idx}/{scroll_batch_size}.")
+            break
         prev_scroll_y = await page.evaluate("window.scrollY")
         prev_scroll_h = await page.evaluate("document.body.scrollHeight")
         await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
@@ -420,6 +438,9 @@ async def collect_instagram_batch_accounts(page, ig_feed_usernames, scroll_batch
         curr_scroll_y = await page.evaluate("window.scrollY")
         curr_scroll_h = await page.evaluate("document.body.scrollHeight")
         raw_seen, _ = _drain()
+        if max_accounts and len(batch_accounts) >= max_accounts:
+            print(f"🛑 Reached max accounts limit ({max_accounts}) at scroll {scroll_idx}/{scroll_batch_size}.")
+            break
 
         if curr_scroll_y == prev_scroll_y and curr_scroll_h == prev_scroll_h and raw_seen == 0:
             stalls += 1
@@ -521,6 +542,8 @@ async def run_expansion_loop(args, gist_id):
         if isinstance(v, dict) and v.get("is_candidate") is True
     }
     processed_accounts_lower = set(candidate_users_lower)
+    if getattr(args, "new_accounts_only", False):
+        processed_accounts_lower.update(existing_users_lower.keys())
 
     cycle = 0
     total_processed = 0
@@ -654,19 +677,25 @@ async def run_expansion_loop(args, gist_id):
                     continue
 
                 # 1. スクロールでアカウント収集（X / Instagram）
-                print(f"\n📜 [Cycle {cycle}] Collecting accounts ({args.scroll_batch_size} scrolls limit)...")
+                max_new_limit = getattr(args, "max_new_accounts", None)
+                limit_info = f"{args.scroll_batch_size} scrolls" + (
+                    f", max {max_new_limit} new accounts" if max_new_limit else ""
+                )
+                print(f"\n📜 [Cycle {cycle}] Collecting accounts ({limit_info})...")
                 if platform == "instagram":
                     batch_accounts = await collect_instagram_batch_accounts(
                         page,
                         ig_feed_usernames,
                         scroll_batch_size=args.scroll_batch_size,
                         excluded_accounts_lower=processed_accounts_lower,
+                        max_accounts=max_new_limit,
                     )
                 else:
                     batch_accounts = await collect_batch_accounts(
                         page,
                         scroll_batch_size=args.scroll_batch_size,
                         excluded_accounts_lower=processed_accounts_lower,
+                        max_accounts=max_new_limit,
                     )
 
                 print(f"📋 [Cycle {cycle}] Discovered {len(batch_accounts)} new accounts in this batch.")
@@ -683,6 +712,9 @@ async def run_expansion_loop(args, gist_id):
                             continue
 
                         is_existing = acc_lower in existing_users_lower
+                        if getattr(args, "new_accounts_only", False) and is_existing:
+                            print(f"\n⏭️ Skipping @{account}: Existing account (--new-accounts-only).")
+                            continue
                         target_account = existing_users_lower[acc_lower] if is_existing else account
                         fetch_num = args.num_existing if is_existing else args.num
                         print(f"\n--- [Cycle {cycle} | Account {idx}/{len(batch_accounts)}] @{target_account} (Existing: {is_existing}, Fetch Count: {fetch_num}) ---")

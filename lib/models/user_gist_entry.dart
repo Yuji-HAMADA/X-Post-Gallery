@@ -5,35 +5,38 @@ class UserGistEntry {
   final int priorityUpdatedAt;
   final bool isCandidate;
   final bool hasVideo;
+  final int lastMediaUpdatedAt;
 
   const UserGistEntry({
     required this.gistId,
     this.priorityUpdatedAt = 0,
     this.isCandidate = false,
     this.hasVideo = false,
+    this.lastMediaUpdatedAt = 0,
   });
+
+  static int _parseIntTimestamp(dynamic raw) {
+    if (raw is int) return raw;
+    if (raw is num) return raw.toInt();
+    if (raw is String) {
+      return int.tryParse(raw) ??
+          DateTime.tryParse(raw)?.millisecondsSinceEpoch ??
+          0;
+    }
+    return 0;
+  }
 
   factory UserGistEntry.fromDynamic(dynamic value) {
     if (value is Map<String, dynamic>) {
       final gistId = (value['gist_id'] ?? '').toString();
-      final priority = value['priority_updated_at'];
       final isCandidate = value['is_candidate'] == true;
       final hasVideo = value['has_video'] == true;
-      int parsedPriority = 0;
-      if (priority is int) {
-        parsedPriority = priority;
-      } else if (priority is num) {
-        parsedPriority = priority.toInt();
-      } else if (priority is String) {
-        parsedPriority = int.tryParse(priority) ??
-            DateTime.tryParse(priority)?.millisecondsSinceEpoch ??
-            0;
-      }
       return UserGistEntry(
         gistId: gistId,
-        priorityUpdatedAt: parsedPriority,
+        priorityUpdatedAt: _parseIntTimestamp(value['priority_updated_at']),
         isCandidate: isCandidate,
         hasVideo: hasVideo,
+        lastMediaUpdatedAt: _parseIntTimestamp(value['last_media_updated_at']),
       );
     } else if (value is String) {
       return UserGistEntry(
@@ -41,6 +44,7 @@ class UserGistEntry {
         priorityUpdatedAt: 0,
         isCandidate: false,
         hasVideo: false,
+        lastMediaUpdatedAt: 0,
       );
     }
     return const UserGistEntry(
@@ -48,6 +52,7 @@ class UserGistEntry {
       priorityUpdatedAt: 0,
       isCandidate: false,
       hasVideo: false,
+      lastMediaUpdatedAt: 0,
     );
   }
 
@@ -56,12 +61,14 @@ class UserGistEntry {
     int? priorityUpdatedAt,
     bool? isCandidate,
     bool? hasVideo,
+    int? lastMediaUpdatedAt,
   }) {
     return UserGistEntry(
       gistId: gistId ?? this.gistId,
       priorityUpdatedAt: priorityUpdatedAt ?? this.priorityUpdatedAt,
       isCandidate: isCandidate ?? this.isCandidate,
       hasVideo: hasVideo ?? this.hasVideo,
+      lastMediaUpdatedAt: lastMediaUpdatedAt ?? this.lastMediaUpdatedAt,
     );
   }
 
@@ -70,6 +77,7 @@ class UserGistEntry {
     'priority_updated_at': priorityUpdatedAt,
     if (isCandidate) 'is_candidate': true,
     if (hasVideo) 'has_video': true,
+    if (lastMediaUpdatedAt > 0) 'last_media_updated_at': lastMediaUpdatedAt,
   };
 
   @override
@@ -80,13 +88,19 @@ class UserGistEntry {
           gistId == other.gistId &&
           priorityUpdatedAt == other.priorityUpdatedAt &&
           isCandidate == other.isCandidate &&
-          hasVideo == other.hasVideo;
+          hasVideo == other.hasVideo &&
+          lastMediaUpdatedAt == other.lastMediaUpdatedAt;
 
   @override
-  int get hashCode =>
-      Object.hash(gistId, priorityUpdatedAt, isCandidate, hasVideo);
+  int get hashCode => Object.hash(
+        gistId,
+        priorityUpdatedAt,
+        isCandidate,
+        hasVideo,
+        lastMediaUpdatedAt,
+      );
 
   @override
   String toString() =>
-      'UserGistEntry(gistId: $gistId, priorityUpdatedAt: $priorityUpdatedAt, isCandidate: $isCandidate, hasVideo: $hasVideo)';
+      'UserGistEntry(gistId: $gistId, priorityUpdatedAt: $priorityUpdatedAt, isCandidate: $isCandidate, hasVideo: $hasVideo, lastMediaUpdatedAt: $lastMediaUpdatedAt)';
 }

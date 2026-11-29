@@ -18,8 +18,11 @@ else
   exit 1
 fi
 
-# --- 引数の先読み（--help / --slot / --platform 対応） ---
+# --- 引数の先読み（--help / --slot / --platform / --min-stale-days / --num-existing / --account-cooldown 対応） ---
 TARGET_SLOT="auto"
+MIN_STALE_DAYS=""
+NUM_EXISTING_OVERRIDE=""
+ACCOUNT_COOLDOWN=5
 while [[ $# -gt 0 ]]; do
   case $1 in
     -h|--help)
@@ -31,6 +34,9 @@ Options:
   --slot <0|1|auto>         Target queue slot (default: auto)
   --platform <x|instagram|tiktok>
                             Target platform (default: $PLATFORM or x)
+  --min-stale-days <DAYS>   Only crawl Slot 0 users whose Master Gist last media update is >= DAYS old
+  --num-existing <N>        Override fetch count per user for Slot 0
+  --account-cooldown <SEC>  Cooldown seconds between accounts (default: 5)
 EOF
       exit 0
       ;;
@@ -38,9 +44,41 @@ EOF
       TARGET_SLOT="$2"
       shift 2
       ;;
+    --slot=*)
+      TARGET_SLOT="${1#*=}"
+      shift
+      ;;
     --platform)
       export PLATFORM="$2"
       shift 2
+      ;;
+    --platform=*)
+      export PLATFORM="${1#*=}"
+      shift
+      ;;
+    --min-stale-days)
+      MIN_STALE_DAYS="$2"
+      shift 2
+      ;;
+    --min-stale-days=*)
+      MIN_STALE_DAYS="${1#*=}"
+      shift
+      ;;
+    --num-existing)
+      NUM_EXISTING_OVERRIDE="$2"
+      shift 2
+      ;;
+    --num-existing=*)
+      NUM_EXISTING_OVERRIDE="${1#*=}"
+      shift
+      ;;
+    --account-cooldown)
+      ACCOUNT_COOLDOWN="$2"
+      shift 2
+      ;;
+    --account-cooldown=*)
+      ACCOUNT_COOLDOWN="${1#*=}"
+      shift
       ;;
     *)
       shift
@@ -228,6 +266,17 @@ process_slot() {
   local BATCH_SKIPS_FILE
   BATCH_SKIPS_FILE=$(mktemp /tmp/fq_pending_skips_XXXXXX.json)
 
+  local MASTER_TIMESTAMPS_FILE=""
+  if [ "$slot_num" -eq 0 ] && [ -n "$MIN_STALE_DAYS" ]; then
+    MASTER_TIMESTAMPS_FILE=$(mktemp /tmp/master_timestamps_XXXXXX.json)
+    echo "🕒 [Freshness Filter] Loading Master Gist timestamps once (min_stale_days=${MIN_STALE_DAYS})..."
+    if ! python3 "$PROJECT_DIR/scripts/master_freshness.py" dump -g "$MASTER_GIST_ID" -o "$MASTER_TIMESTAMPS_FILE" > /dev/null 2>&1; then
+      echo "⚠️ Warning: Failed to dump Master Gist timestamps. Freshness filter disabled for this slot."
+      rm -f "$MASTER_TIMESTAMPS_FILE"
+      MASTER_TIMESTAMPS_FILE=""
+    fi
+  fi
+
   flush_pending_skips() {
     if [ ! -s "$BATCH_SKIPS_FILE" ]; then
       return 0
@@ -242,7 +291,7 @@ process_slot() {
     if echo "$latest_json" | jq -e '.users' > /dev/null 2>&1; then
       latest_json=$(echo "$latest_json" | jq --slurpfile updates "$BATCH_SKIPS_FILE" '
         reduce $updates[] as $u (.;
-          .users = [.users[] | if (.user | ascii_downcase) == ($u.user | ascii_downcase) then . + {"done": true, "skip_count": $u.skip_count, "skip_remaining": $u.skip_remaining} else . end]
+          .users = [.users[] | if (.user | ascii_downcase) == ($u.user | ascii_downcase) then (if $u.skip_count != null then . + {"done": true, "skip_count": $u.skip_count, "skip_remaining": $u.skip_remaining} else . + {"done": true} end) else . end]
         )
       ')
       local tmp_batch
@@ -264,6 +313,9 @@ process_slot() {
     if [ -z "$COUNT" ]; then
       COUNT="$DEFAULT_COUNT"
     fi
+    if [ "$slot_num" -eq 0 ] && [ -n "$NUM_EXISTING_OVERRIDE" ]; then
+      COUNT="$NUM_EXISTING_OVERRIDE"
+    fi
     STOP=$(echo "$entry" | jq -r '(if .stop_on_existing == null then true else .stop_on_existing end | tostring)')
     FROM_SCRATCH=$(echo "$entry" | jq -r '(if .from_scratch == null then false else .from_scratch end | tostring)')
     SKIP_COUNT=$(echo "$entry" | jq -r '.skip_count // empty')
@@ -272,6 +324,22 @@ process_slot() {
     if [ -z "$USER" ]; then
       echo "⚠️ Warning: Entry has no user, skipping: $entry"
       continue
+    fi
+
+    # --- 最終メディア更新日時フィルタ（Master Gist 参照・子Gistアクセスなし） ---
+    if [ "$slot_num" -eq 0 ] && [ "$FROM_SCRATCH" != "true" ] && [ -n "$MASTER_TIMESTAMPS_FILE" ]; then
+      local FRESHNESS_OUTPUT
+      if ! FRESHNESS_OUTPUT=$(python3 "$PROJECT_DIR/scripts/master_freshness.py" check --timestamps-file "$MASTER_TIMESTAMPS_FILE" -u "$USER" --min-stale-days "$MIN_STALE_DAYS" 2>/dev/null); then
+        local elapsed_days
+        elapsed_days=$(echo "$FRESHNESS_OUTPUT" | jq -r '.elapsed_days // "?"' 2>/dev/null || echo "?")
+        echo ""
+        echo "⏭️ [Freshness Filter] Slot $slot_num [$((i+1))/$entry_count]: Skipping @$USER (last media update ${elapsed_days}d ago < ${MIN_STALE_DAYS}d)"
+        printf '{"user":"%s","skip_count":null,"skip_remaining":null}\n' "$USER" >> "$BATCH_SKIPS_FILE"
+        if [ "$(wc -l < "$BATCH_SKIPS_FILE")" -ge 25 ]; then
+          flush_pending_skips
+        fi
+        continue
+      fi
     fi
 
     # --- アダプティブ・スキップ（バックオフ）判定 ---
@@ -342,7 +410,7 @@ process_slot() {
     if [ $EXIT_CODE -eq 42 ]; then
       echo "🚨 [$(date '+%Y-%m-%d %H:%M:%S')] Rate limit detected (exit code 42). Pausing execution."
       flush_pending_skips
-      rm -f "$BATCH_SKIPS_FILE"
+      rm -f "$BATCH_SKIPS_FILE" "$MASTER_TIMESTAMPS_FILE"
       reset_all_slots
       exit 42
     fi
@@ -351,7 +419,7 @@ process_slot() {
     if [ $EXIT_CODE -eq 41 ]; then
       echo "🚨 [$(date '+%Y-%m-%d %H:%M:%S')] Session expired or login required (exit code 41). Pausing execution."
       flush_pending_skips
-      rm -f "$BATCH_SKIPS_FILE"
+      rm -f "$BATCH_SKIPS_FILE" "$MASTER_TIMESTAMPS_FILE"
       reset_all_slots
       exit 41
     fi
@@ -407,7 +475,7 @@ process_slot() {
         if [ $CONSECUTIVE_ERRORS -ge 3 ]; then
           echo "🚨 3 consecutive crawl errors encountered. Aborting to protect accounts and prevent stack."
           flush_pending_skips
-          rm -f "$BATCH_SKIPS_FILE"
+          rm -f "$BATCH_SKIPS_FILE" "$MASTER_TIMESTAMPS_FILE"
           reset_all_slots
           exit 1
         fi
@@ -474,12 +542,14 @@ process_slot() {
     fi
 
     # レート制限緩和のための待機
-    sleep 5
+    if [ "$ACCOUNT_COOLDOWN" -gt 0 ]; then
+      sleep "$ACCOUNT_COOLDOWN"
+    fi
   done
 
   # スロット走査終了時に未フラッシュの保留スキップを一括反映
   flush_pending_skips
-  rm -f "$BATCH_SKIPS_FILE"
+  rm -f "$BATCH_SKIPS_FILE" "$MASTER_TIMESTAMPS_FILE"
 
   # スロット終了時に status を idle に戻す
   local final_json

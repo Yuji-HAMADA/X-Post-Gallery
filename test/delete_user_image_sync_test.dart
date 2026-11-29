@@ -3,6 +3,7 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:x_post_gallery/models/tweet_item.dart';
+import 'package:x_post_gallery/models/user_gist_entry.dart';
 import 'package:x_post_gallery/services/gallery_repository.dart';
 import 'package:x_post_gallery/services/github_service.dart';
 import 'package:x_post_gallery/viewmodels/gallery_viewmodel.dart';
@@ -215,5 +216,32 @@ void main() {
       fakeGithub.updatedFiles.where((f) => f['gistId'] == 'master_gist_1'),
       isEmpty,
     );
+  });
+
+  test('Master Gist 保存時に UserGistEntry の last_media_updated_at と has_video が保持される', () {
+    final repo = GalleryRepository();
+    final raw = {
+      'gist_id': 'child_1',
+      'priority_updated_at': 12345,
+      'has_video': true,
+      'last_media_updated_at': 1795000000000,
+    };
+    final entry = UserGistEntry.fromDynamic(raw);
+    expect(entry.hasVideo, isTrue);
+    expect(entry.lastMediaUpdatedAt, 1795000000000);
+
+    final builtJson = repo.buildMasterGistJson(
+      const [],
+      userName: 'Master',
+      userGists: const {'sample_user': 'child_1'},
+      userPriorities: const {'sample_user': 12345},
+      userGistEntries: {'sample_user': entry},
+    );
+    final decoded = jsonDecode(builtJson) as Map<String, dynamic>;
+    final savedEntry =
+        (decoded['user_gists'] as Map<String, dynamic>)['sample_user']
+            as Map<String, dynamic>;
+    expect(savedEntry['has_video'], isTrue);
+    expect(savedEntry['last_media_updated_at'], 1795000000000);
   });
 }
