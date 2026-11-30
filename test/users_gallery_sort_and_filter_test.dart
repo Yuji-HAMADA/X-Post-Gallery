@@ -121,9 +121,21 @@ void main() {
 
     await tester.pumpAndSettle();
 
-    // 2番目のタブ「ユーザー」（Users）へスワイプ
+    // 2番目のタブ「その他」（Others）へスワイプ
     final pageView = find.byType(PageView);
     expect(pageView, findsOneWidget);
+    await tester.fling(pageView, const Offset(-400, 0), 1000);
+    await tester.pumpAndSettle();
+
+    // 「その他」タブ: Favorites(fav_user) と Candidates(candidate_user) の両方が除外され、最新ポスト順で表示されること
+    expect(find.text('その他'), findsWidgets);
+    final othersCards = tester.widgetList<UserCard>(find.byType(UserCard)).toList();
+    expect(
+      othersCards.map((c) => c.username).toList(),
+      equals(['normal_newer_user', 'pinned_older_user']),
+    );
+
+    // 3番目のタブ「ユーザー」（Users）へスワイプ
     await tester.fling(pageView, const Offset(-400, 0), 1000);
     await tester.pumpAndSettle();
 

@@ -78,6 +78,7 @@ class AppLocalizations {
   // --- Gallery & Navigation [JA: ギャラリー・ナビゲーション / EN: Gallery & Navigation] ---
 
   String get tabFavorites => isJapanese ? 'お気に入り' : 'Favorites';
+  String get tabOthers => isJapanese ? 'その他' : 'Others';
   String get tabUsers => isJapanese ? 'ユーザー' : 'Users';
   String get tabCandidate => isJapanese ? '候補' : 'Candidates';
   String get randomSelection => isJapanese ? 'ランダム選択' : 'Random selection';
@@ -90,6 +91,8 @@ class AppLocalizations {
       isJapanese ? 'お気に入りはまだありません\nユーザーカードのハートをタップして追加' : 'No favorites yet\nTap the heart icon on a user card to add';
   String get noCandidatesYet =>
       isJapanese ? '候補はまだありません' : 'No candidates yet';
+  String get noOthersYet =>
+      isJapanese ? '該当するアカウントはありません' : 'No other accounts yet';
   String get noPostsFound =>
       isJapanese ? 'ポストが見つかりませんでした' : 'No posts found';
   String get noVideosFound =>

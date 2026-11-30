@@ -40,8 +40,9 @@ class GalleryPage extends StatefulWidget {
 class _GalleryPageState extends State<GalleryPage> {
   final ScrollController _gridController = ScrollController();
   final ScrollController _favGridController = ScrollController();
+  final ScrollController _othersGridController = ScrollController();
   final ScrollController _candidateGridController = ScrollController();
-  static const int _kTabCount = 3;
+  static const int _kTabCount = 4;
   static const int _kLoopCenter = 3000;
   late final PageController _pageController;
   int _currentPage = 0;
@@ -63,6 +64,7 @@ class _GalleryPageState extends State<GalleryPage> {
     _gridController.dispose();
     _pageController.dispose();
     _favGridController.dispose();
+    _othersGridController.dispose();
     _candidateGridController.dispose();
     super.dispose();
   }
@@ -86,8 +88,10 @@ class _GalleryPageState extends State<GalleryPage> {
     if (t == null) return;
     const pageMap = {
       'favorite': 0,
-      'user': 1,
-      'candidate': 2,
+      'other': 1,
+      'others': 1,
+      'user': 2,
+      'candidate': 3,
     };
     final page = pageMap[t.toLowerCase()];
     if (page == null) return;
@@ -504,7 +508,12 @@ class _GalleryPageState extends State<GalleryPage> {
       return key != null && vm.isFavorite(key);
     }).toList();
 
-    final pageTitles = [l10n.tabFavorites, l10n.tabUsers, l10n.tabCandidate];
+    final pageTitles = [
+      l10n.tabFavorites,
+      l10n.tabOthers,
+      l10n.tabUsers,
+      l10n.tabCandidate,
+    ];
     final currentTitle = vm.isSelectionMode
         ? l10n.selectedCount(vm.selectedIds.length)
         : pageTitles[_currentPage];
@@ -654,10 +663,19 @@ class _GalleryPageState extends State<GalleryPage> {
                         vm.userGists,
                         vm.favoriteUsers,
                         vm.userPriorities,
-                        isCandidateView: false,
+                        isOthersView: true,
                       );
                       break;
                     case 2:
+                      content = _buildUserGroupedGrid(
+                        vm.items,
+                        vm.userGists,
+                        vm.favoriteUsers,
+                        vm.userPriorities,
+                        isCandidateView: false,
+                      );
+                      break;
+                    case 3:
                     default:
                       content = _buildUserGroupedGrid(
                         vm.items,
@@ -974,13 +992,14 @@ class _GalleryPageState extends State<GalleryPage> {
     );
   }
 
-  /// ユーザーグループ化したグリッド（メイン / 候補ギャラリー用）
+  /// ユーザーグループ化したグリッド（その他 / ユーザー / 候補ギャラリー用）
   Widget _buildUserGroupedGrid(
     List<TweetItem> items,
     Map<String, String> userGists,
     Set<String> favoriteUsers,
     Map<String, int> userPriorities, {
     bool isCandidateView = false,
+    bool isOthersView = false,
   }) {
     final vm = context.read<GalleryViewModel>();
     final entries = _buildOrderedUserEntries(
@@ -988,20 +1007,29 @@ class _GalleryPageState extends State<GalleryPage> {
       seedUsernames: userGists.keys.toList(),
       userPriorities: userPriorities,
       prioritizePinned: isCandidateView,
-      userFilter: (u) => isCandidateView
-          ? !favoriteUsers.contains(u) && vm.isCandidate(u)
-          : !vm.isCandidate(u),
+      userFilter: (u) {
+        if (isCandidateView) {
+          return !favoriteUsers.contains(u) && vm.isCandidate(u);
+        }
+        if (isOthersView) {
+          return !favoriteUsers.contains(u) && !vm.isCandidate(u);
+        }
+        return !vm.isCandidate(u);
+      },
     );
 
-    if (entries.isEmpty && isCandidateView) {
+    if (entries.isEmpty && (isCandidateView || isOthersView)) {
       final l10n = AppLocalizations.of(context);
-      return _buildScrollableEmptyPlaceholder(l10n.noCandidatesYet);
+      return _buildScrollableEmptyPlaceholder(
+        isCandidateView ? l10n.noCandidatesYet : l10n.noOthersYet,
+      );
     }
 
     return _buildUserCardsGrid(
       entries: entries,
-      scrollController:
-          isCandidateView ? _candidateGridController : _gridController,
+      scrollController: isCandidateView
+          ? _candidateGridController
+          : (isOthersView ? _othersGridController : _gridController),
       favoriteUsers: favoriteUsers,
       userPriorities: userPriorities,
     );
@@ -1077,7 +1105,7 @@ class _GalleryPageState extends State<GalleryPage> {
     );
   }
 
-  /// [JA] 現在アクティブなタブ（Favorites / Users / Candidates）のユーザーからランダム選択を開く
+  /// [JA] 現在アクティブなタブ（Favorites / Others / Users / Candidates）のユーザーからランダム選択を開く
   /// [EN] Opens random selection scoped to the currently active root gallery tab
   Future<void> _openCurrentTabRandomMode({required bool videosOnly}) {
     final l10n = AppLocalizations.of(context);
@@ -1091,6 +1119,21 @@ class _GalleryPageState extends State<GalleryPage> {
       );
     }
     if (_currentPage == 1) {
+      final usernames = _getAllUsernames(vm.items)
+          .where(
+            (username) =>
+                !vm.favoriteUsers.contains(username) &&
+                !vm.isCandidate(username),
+          )
+          .toList();
+      return _openRandomMode(
+        usernames: usernames,
+        emptyMessage: l10n.noOthersYet,
+        tabTitle: l10n.tabOthers,
+        videosOnly: videosOnly,
+      );
+    }
+    if (_currentPage == 2) {
       final usernames = _getAllUsernames(vm.items)
           .where((username) => !vm.isCandidate(username))
           .toList();
