@@ -60,20 +60,21 @@ def extract_master_media_timestamps(master_data):
     return result
 
 
-def is_user_stale(username, timestamps_map, min_stale_days, now_ms=None):
+def is_user_stale(username, timestamps_map, min_stale_days, now_ms=None, require_timestamp=False):
     """
     アカウントの最終メディア更新日時から min_stale_days 日以上経過しているかを判定する。
+    require_timestamp=True の場合、最終更新日時が未記録 (0) なら安全のため False を返す（自動解除誤爆防止）。
     戻り値: (is_stale: bool, elapsed_days: float | None, last_updated_ms: int)
     """
     if min_stale_days <= 0:
-        return True, None, 0
+        return (False, None, 0) if require_timestamp else (True, None, 0)
 
     now = int(time.time() * 1000) if now_ms is None else int(now_ms)
     key = (username or "").strip().lower()
     last_ms = int((timestamps_map or {}).get(key, 0) or 0)
 
     if last_ms <= 0:
-        return True, None, 0
+        return (False, None, 0) if require_timestamp else (True, None, 0)
 
     elapsed_ms = now - last_ms
     elapsed_days = round(elapsed_ms / MS_PER_DAY, 2)
@@ -101,6 +102,11 @@ def main():
     p_check.add_argument("--timestamps-file", required=True, help="JSON file created by dump")
     p_check.add_argument("-u", "--user", required=True, help="Target username")
     p_check.add_argument("--min-stale-days", type=float, required=True, help="Minimum days since last media update")
+    p_check.add_argument(
+        "--require-timestamp",
+        action="store_true",
+        help="Treat missing/zero timestamps as NOT stale (safe guard for auto-unfavorite)",
+    )
 
     args = parser.parse_args()
     if args.command == "dump":
@@ -117,7 +123,10 @@ def main():
             with open(args.timestamps_file, "r", encoding="utf-8") as f:
                 ts_map = json.load(f)
         stale, elapsed_days, last_ms = is_user_stale(
-            args.user, ts_map, args.min_stale_days
+            args.user,
+            ts_map,
+            args.min_stale_days,
+            require_timestamp=args.require_timestamp,
         )
         print(json.dumps({
             "user": args.user,

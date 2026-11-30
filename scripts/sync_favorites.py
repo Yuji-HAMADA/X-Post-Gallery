@@ -62,20 +62,52 @@ def cleanup_adaptive_skip_state(removed_users, state_path="data/adaptive_skip_st
     try:
         with open(p, "r", encoding="utf-8") as f:
             state = json.load(f)
-        
+
         modified = False
         lower_removed = {u.lower() for u in removed_users}
-        for u in list(state.keys()):
-            if u.lower() in lower_removed:
-                del state[u]
-                modified = True
-        
+        target_dict = state.get("users") if isinstance(state, dict) and isinstance(state.get("users"), dict) else state
+        if isinstance(target_dict, dict):
+            for u in list(target_dict.keys()):
+                if u.lower() in lower_removed:
+                    del target_dict[u]
+                    modified = True
+
         if modified:
             with open(p, "w", encoding="utf-8") as f:
                 json.dump(state, f, ensure_ascii=False, indent=2)
             print(f"🧹 Cleaned up adaptive skip state for {len(removed_users)} removed users.")
     except Exception as e:
         print(f"⚠️ Warning: Could not clean adaptive skip state: {e}", file=sys.stderr)
+
+
+def remove_user_from_favorites(fav_gist_id, username, state_path=None, dry_run=False):
+    """favorites.json から指定ユーザーを削除する（長期無更新アカウントの自動解除用）"""
+    if not fav_gist_id or not username:
+        return False
+
+    fav_data = get_gist_json(fav_gist_id, "favorites.json")
+    if not isinstance(fav_data, dict):
+        print("❌ Cannot remove favorite: favorites.json could not be loaded.")
+        return False
+
+    fav_users = fav_data.get("favorite_users", [])
+    target_lower = username.strip().lstrip("@").lower()
+    updated_users = [u for u in fav_users if str(u).strip().lstrip("@").lower() != target_lower]
+
+    if len(updated_users) == len(fav_users):
+        print(f"ℹ️ @{username} is not in favorites.json (already removed).")
+        return True
+
+    fav_data["favorite_users"] = updated_users
+    if not dry_run:
+        if not update_gist_json(fav_gist_id, "favorites.json", fav_data):
+            return False
+        effective_state_path = state_path or os.environ.get("PLATFORM_ADAPTIVE_STATE", "data/adaptive_skip_state.json")
+        cleanup_adaptive_skip_state([username], state_path=effective_state_path)
+        print(f"💔 Removed stale account @{username} from favorites.json.")
+    else:
+        print(f"🔍 Dry-run: would remove @{username} from favorites.json.")
+    return True
 
 
 def sync_favorites_to_queue(fav_gist_id, queue_gist_id, slot1_gist_id=None, dry_run=False):
@@ -183,6 +215,23 @@ def main():
         q1_id = os.environ.get("FETCH_QUEUE_SLOT1_GIST_ID")
 
     dry_run = "--dry-run" in sys.argv
+    remove_user = None
+    for i, arg in enumerate(sys.argv[1:], start=1):
+        if arg == "--remove-user" and i + 1 < len(sys.argv):
+            remove_user = sys.argv[i + 1]
+            break
+        if arg.startswith("--remove-user="):
+            remove_user = arg.split("=", 1)[1]
+            break
+
+    if remove_user:
+        if not fav_id:
+            print("❌ Error: FAVORITE_GIST_ID must be set in .env to remove a favorite user.")
+            sys.exit(1)
+        ok = remove_user_from_favorites(fav_id, remove_user, dry_run=dry_run)
+        if not ok:
+            sys.exit(1)
+        return
 
     if not fav_id or not q0_id:
         print("❌ Error: FAVORITE_GIST_ID and FETCH_QUEUE_GIST_ID must be set in .env")

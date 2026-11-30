@@ -192,6 +192,23 @@ class TestFastMasterLoop(unittest.TestCase):
         self.assertFalse(mf.is_user_stale("legacyfresh", ts_map, 7, now_ms=legacy_ts + 2 * mf.MS_PER_DAY)[0])
         self.assertTrue(mf.is_user_stale("legacyfresh", ts_map, 7, now_ms=legacy_ts + 9 * mf.MS_PER_DAY)[0])
 
+        # require_timestamp=True（自動Favorites解除用）: 未記録(0)は安全のため False、90日以上経過のみ True
+        self.assertFalse(
+            mf.is_user_stale("notimestampuser", ts_map, 90, now_ms=now_ms, require_timestamp=True)[0]
+        )
+        self.assertFalse(
+            mf.is_user_stale("staleuser", ts_map, 90, now_ms=now_ms, require_timestamp=True)[0]
+        )
+        self.assertTrue(
+            mf.is_user_stale(
+                "staleuser",
+                {"staleuser": now_ms - 95 * mf.MS_PER_DAY},
+                90,
+                now_ms=now_ms,
+                require_timestamp=True,
+            )[0]
+        )
+
     def test_append_and_sort_persist_last_media_updated_at(self):
         """append_to_gist が last_media_updated_at を記録し、既存ユーザー分や sort_master_gallery でも保持されること"""
         existing_ts = 1_700_000_000_000
@@ -283,7 +300,7 @@ class TestFastMasterLoop(unittest.TestCase):
                     "run_expand_timeline_local.sh:--max-cycles 1 --new-accounts-only --max-new-accounts 20",
                     "run_scheduled_fetch_local.sh:--slot 1",
                     "sync_favorites.py:",
-                    "run_scheduled_fetch_local.sh:--slot 0 --min-stale-days 7",
+                    "run_scheduled_fetch_local.sh:--slot 0 --min-stale-days 7 --unfavorite-stale-days 90",
                     "run_sort_master_local.sh:",
                 ],
             )
@@ -304,6 +321,7 @@ class TestFastMasterLoop(unittest.TestCase):
                     "--account-cooldown", "1",
                     "--max-new-accounts", "15",
                     "--min-stale-days", "14",
+                    "--unfavorite-stale-days", "120",
                 ],
                 capture_output=True,
                 text=True,
@@ -318,10 +336,25 @@ class TestFastMasterLoop(unittest.TestCase):
                     "run_expand_timeline_local.sh:--max-cycles 1 --new-accounts-only --max-new-accounts 15 -n 30 --rate-limit-wait 120 --scroll-batch-size 80 --account-cooldown 1",
                     "run_scheduled_fetch_local.sh:--slot 1 --account-cooldown 1",
                     "sync_favorites.py:",
-                    "run_scheduled_fetch_local.sh:--slot 0 --min-stale-days 14 --account-cooldown 1 --num-existing 300",
+                    "run_scheduled_fetch_local.sh:--slot 0 --min-stale-days 14 --unfavorite-stale-days 120 --account-cooldown 1 --num-existing 300",
                     "run_sort_master_local.sh:",
                 ],
             )
+
+    def test_fast_master_loop_unfavorite_stale_days_zero_disables_flag(self):
+        """--unfavorite-stale-days 0 指定時は Slot 0 へ自動解除オプションを渡さないこと"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            script_path, log_path = self._setup_stub_project(tmpdir)
+            res = subprocess.run(
+                ["bash", script_path, "--max-cycles", "1", "--unfavorite-stale-days", "0"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            with open(log_path, "r", encoding="utf-8") as f:
+                lines = [line.strip() for line in f if line.strip()]
+            self.assertIn("run_scheduled_fetch_local.sh:--slot 0 --min-stale-days 7", lines)
 
     def test_fast_master_loop_help_validation_and_auth_abort(self):
         """--help / 不正オプション検証 / 認証切れ(exit 41)即時停止が正しく機能すること"""

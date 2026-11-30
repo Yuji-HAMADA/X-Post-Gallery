@@ -18,9 +18,10 @@ else
   exit 1
 fi
 
-# --- 引数の先読み（--help / --slot / --platform / --min-stale-days / --num-existing / --account-cooldown 対応） ---
+# --- 引数の先読み（--help / --slot / --platform / --min-stale-days / --unfavorite-stale-days / --num-existing / --account-cooldown 対応） ---
 TARGET_SLOT="auto"
 MIN_STALE_DAYS=""
+UNFAVORITE_STALE_DAYS=""
 NUM_EXISTING_OVERRIDE=""
 ACCOUNT_COOLDOWN=5
 while [[ $# -gt 0 ]]; do
@@ -30,13 +31,14 @@ while [[ $# -gt 0 ]]; do
 Usage: run_scheduled_fetch_local.sh [OPTIONS]
 
 Options:
-  -h, --help                Show this help message and exit
-  --slot <0|1|auto>         Target queue slot (default: auto)
+  -h, --help                     Show this help message and exit
+  --slot <0|1|auto>              Target queue slot (default: auto)
   --platform <x|instagram|tiktok>
-                            Target platform (default: $PLATFORM or x)
-  --min-stale-days <DAYS>   Only crawl Slot 0 users whose Master Gist last media update is >= DAYS old
-  --num-existing <N>        Override fetch count per user for Slot 0
-  --account-cooldown <SEC>  Cooldown seconds between accounts (default: 5)
+                                 Target platform (default: $PLATFORM or x)
+  --min-stale-days <DAYS>        Only crawl Slot 0 users whose Master Gist last media update is >= DAYS old
+  --unfavorite-stale-days <DAYS> Remove Slot 0 user from Favorites if crawl yields 0 new posts and last update >= DAYS old
+  --num-existing <N>             Override fetch count per user for Slot 0
+  --account-cooldown <SEC>       Cooldown seconds between accounts (default: 5)
 EOF
       exit 0
       ;;
@@ -62,6 +64,14 @@ EOF
       ;;
     --min-stale-days=*)
       MIN_STALE_DAYS="${1#*=}"
+      shift
+      ;;
+    --unfavorite-stale-days)
+      UNFAVORITE_STALE_DAYS="$2"
+      shift 2
+      ;;
+    --unfavorite-stale-days=*)
+      UNFAVORITE_STALE_DAYS="${1#*=}"
       shift
       ;;
     --num-existing)
@@ -267,11 +277,11 @@ process_slot() {
   BATCH_SKIPS_FILE=$(mktemp /tmp/fq_pending_skips_XXXXXX.json)
 
   local MASTER_TIMESTAMPS_FILE=""
-  if [ "$slot_num" -eq 0 ] && [ -n "$MIN_STALE_DAYS" ]; then
+  if [ "$slot_num" -eq 0 ] && { [ -n "$MIN_STALE_DAYS" ] || [ -n "$UNFAVORITE_STALE_DAYS" ]; }; then
     MASTER_TIMESTAMPS_FILE=$(mktemp /tmp/master_timestamps_XXXXXX.json)
-    echo "🕒 [Freshness Filter] Loading Master Gist timestamps once (min_stale_days=${MIN_STALE_DAYS})..."
+    echo "🕒 [Freshness Filter] Loading Master Gist timestamps once (min_stale_days=${MIN_STALE_DAYS:-none}, unfavorite_stale_days=${UNFAVORITE_STALE_DAYS:-none})..."
     if ! python3 "$PROJECT_DIR/scripts/master_freshness.py" dump -g "$MASTER_GIST_ID" -o "$MASTER_TIMESTAMPS_FILE" > /dev/null 2>&1; then
-      echo "⚠️ Warning: Failed to dump Master Gist timestamps. Freshness filter disabled for this slot."
+      echo "⚠️ Warning: Failed to dump Master Gist timestamps. Freshness/unfavorite filters disabled for this slot."
       rm -f "$MASTER_TIMESTAMPS_FILE"
       MASTER_TIMESTAMPS_FILE=""
     fi
@@ -327,7 +337,7 @@ process_slot() {
     fi
 
     # --- 最終メディア更新日時フィルタ（Master Gist 参照・子Gistアクセスなし） ---
-    if [ "$slot_num" -eq 0 ] && [ "$FROM_SCRATCH" != "true" ] && [ -n "$MASTER_TIMESTAMPS_FILE" ]; then
+    if [ "$slot_num" -eq 0 ] && [ "$FROM_SCRATCH" != "true" ] && [ -n "$MIN_STALE_DAYS" ] && [ -n "$MASTER_TIMESTAMPS_FILE" ]; then
       local FRESHNESS_OUTPUT
       if ! FRESHNESS_OUTPUT=$(python3 "$PROJECT_DIR/scripts/master_freshness.py" check --timestamps-file "$MASTER_TIMESTAMPS_FILE" -u "$USER" --min-stale-days "$MIN_STALE_DAYS" 2>/dev/null); then
         local elapsed_days
@@ -500,6 +510,35 @@ process_slot() {
     if [ "$FETCH_STATUS" = "cancelled_user_deleted" ]; then
       echo "⚠️ [User Deleted] Crawl append was aborted because @$USER was deleted. Skipping queue update."
       continue
+    fi
+
+    # --- 長期無更新アカウントの Favorites 自動解除（0件確認後のみ実行） ---
+    if [ "$slot_num" -eq 0 ] && [ "$SAVED_COUNT" -eq 0 ] && [ "$FROM_SCRATCH" != "true" ] && [ -n "$UNFAVORITE_STALE_DAYS" ] && [ -n "$MASTER_TIMESTAMPS_FILE" ]; then
+      local UNFAV_CHECK_OUTPUT
+      if UNFAV_CHECK_OUTPUT=$(python3 "$PROJECT_DIR/scripts/master_freshness.py" check --timestamps-file "$MASTER_TIMESTAMPS_FILE" -u "$USER" --min-stale-days "$UNFAVORITE_STALE_DAYS" --require-timestamp 2>/dev/null); then
+        local unfaved_days
+        unfaved_days=$(echo "$UNFAV_CHECK_OUTPUT" | jq -r '.elapsed_days // "?"' 2>/dev/null || echo "?")
+        echo "💔 [Auto-Unfavorite] @$USER has 0 new tweets and last media update was ${unfaved_days}d ago (>= ${UNFAVORITE_STALE_DAYS}d). Removing from Favorites..."
+        if python3 "$PROJECT_DIR/scripts/sync_favorites.py" --remove-user "$USER"; then
+          local latest_unfav_json
+          latest_unfav_json=$(gh gist view "$slot_id" -f fetch_queue.json 2>/dev/null || echo "")
+          if echo "$latest_unfav_json" | jq -e '.users' > /dev/null 2>&1; then
+            latest_unfav_json=$(echo "$latest_unfav_json" | jq --arg user "$USER" \
+              '.users = [.users[] | select((.user | ascii_downcase) != ($user | ascii_downcase))]')
+            local tmp_unfav
+            tmp_unfav=$(mktemp /tmp/fq_unfav_XXXXXX.json)
+            printf '%s' "$latest_unfav_json" > "$tmp_unfav"
+            gh gist edit "$slot_id" -f fetch_queue.json "$tmp_unfav"
+            rm -f "$tmp_unfav"
+          fi
+          if [ "$ACCOUNT_COOLDOWN" -gt 0 ]; then
+            sleep "$ACCOUNT_COOLDOWN"
+          fi
+          continue
+        else
+          echo "⚠️ [Auto-Unfavorite] Failed to update favorites.json for @$USER. Falling back to normal Adaptive Skip." >&2
+        fi
+      fi
     fi
 
     # アダプティブ・スキップ結果の記録・更新

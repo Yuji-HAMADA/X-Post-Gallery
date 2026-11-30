@@ -51,5 +51,43 @@ class TestSyncFavorites(unittest.TestCase):
         self.assertIn("Bob", user_names)
         self.assertIn("Charlie", user_names)
 
+    @patch("sync_favorites.update_gist_json")
+    @patch("sync_favorites.get_gist_json")
+    def test_remove_user_from_favorites_updates_gist_and_cleans_adaptive_state(
+        self, mock_get_gist, mock_update_gist
+    ):
+        """長期無更新ユーザーを favorites.json から大文字小文字不問で削除し adaptive_skip_state も掃除すること"""
+        import tempfile
+
+        mock_get_gist.return_value = {"favorite_users": ["Alice", "StaleUser", "Bob"]}
+        mock_update_gist.return_value = True
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            state_path = os.path.join(tmpdir, "adaptive_skip_state.json")
+            with open(state_path, "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "version": 1,
+                        "users": {
+                            "staleuser": {"user": "StaleUser", "skip_count": 3, "skip_remaining": 0},
+                            "alice": {"user": "Alice", "skip_count": 0, "skip_remaining": 0},
+                        },
+                    },
+                    f,
+                )
+
+            ok = sync_favorites.remove_user_from_favorites(
+                "dummy_fav", "staleuser", state_path=state_path
+            )
+            self.assertTrue(ok)
+            mock_update_gist.assert_called_once()
+            saved_data = mock_update_gist.call_args[0][2]
+            self.assertEqual(saved_data["favorite_users"], ["Alice", "Bob"])
+
+            with open(state_path, "r", encoding="utf-8") as f:
+                cleaned_state = json.load(f)
+            self.assertNotIn("staleuser", cleaned_state["users"])
+            self.assertIn("alice", cleaned_state["users"])
+
 if __name__ == "__main__":
     unittest.main()

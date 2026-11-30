@@ -26,9 +26,11 @@ Fast Master Loop Options:
   --platform <x|instagram|tiktok>
                              Target platform (default: $PLATFORM or x)
   --max-cycles <N>           Stop loop after N full cycles (0 = unlimited)
-  --max-new-accounts <N>     Max brand-new accounts to collect from timeline per cycle (default: 20)
-  --min-stale-days <DAYS>    Only crawl Favorites whose last media update is >= DAYS old (default: 7)
-  --num-existing <N>         Fetch count per existing Favorite account (forwarded to Slot 0)
+  --max-new-accounts <N>        Max brand-new accounts to collect from timeline per cycle (default: 20)
+  --min-stale-days <DAYS>       Only crawl Favorites whose last media update is >= DAYS old (default: 7)
+  --unfavorite-stale-days <DAYS>
+                                Remove Favorite if 0 new posts found and last media update >= DAYS old (default: 90, 0 = disable)
+  --num-existing <N>            Fetch count per existing Favorite account (forwarded to Slot 0)
   --rate-limit-wait <SEC>    Seconds to wait on rate limit (exit 42, default: 900)
   --account-cooldown <SEC>   Cooldown seconds between accounts (forwarded to timeline & queue steps)
   --slot <0|1|auto>          Queue slot mode: auto (Slot 1 + Favorites Slot 0), 0 (Favorites only), 1 (Manual only)
@@ -45,6 +47,7 @@ FAV_SCHED_ARGS=()
 MAX_CYCLES=0
 MAX_NEW_ACCOUNTS=20
 MIN_STALE_DAYS=7
+UNFAVORITE_STALE_DAYS=90
 RATE_LIMIT_WAIT="${RATE_LIMIT_WAIT:-900}"
 TARGET_SLOT="auto"
 
@@ -96,6 +99,18 @@ while [[ $# -gt 0 ]]; do
       ;;
     --min-stale-days=*)
       MIN_STALE_DAYS="${1#*=}"
+      shift
+      ;;
+    --unfavorite-stale-days)
+      if [[ $# -lt 2 ]]; then
+        echo "❌ Error: --unfavorite-stale-days requires a numeric argument." >&2
+        exit 1
+      fi
+      UNFAVORITE_STALE_DAYS="$2"
+      shift 2
+      ;;
+    --unfavorite-stale-days=*)
+      UNFAVORITE_STALE_DAYS="${1#*=}"
       shift
       ;;
     --num-existing)
@@ -169,6 +184,10 @@ if ! [[ "$MIN_STALE_DAYS" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
   echo "❌ Error: --min-stale-days must be a non-negative number (got: '$MIN_STALE_DAYS')." >&2
   exit 1
 fi
+if ! [[ "$UNFAVORITE_STALE_DAYS" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+  echo "❌ Error: --unfavorite-stale-days must be a non-negative number (got: '$UNFAVORITE_STALE_DAYS')." >&2
+  exit 1
+fi
 if ! [[ "$RATE_LIMIT_WAIT" =~ ^[0-9]+$ ]]; then
   echo "❌ Error: --rate-limit-wait must be a non-negative integer (got: '$RATE_LIMIT_WAIT')." >&2
   exit 1
@@ -239,8 +258,13 @@ while true; do
       echo "⚠️ Warning: sync_favorites.py exited with code $SYNC_RC. Proceeding with existing Slot 0 queue."
     fi
 
+    UNFAV_ARGS=()
+    if [[ "$UNFAVORITE_STALE_DAYS" != "0" && "$UNFAVORITE_STALE_DAYS" != "0.0" ]]; then
+      UNFAV_ARGS=(--unfavorite-stale-days "$UNFAVORITE_STALE_DAYS")
+    fi
+
     set +e
-    "$SCRIPT_DIR/run_scheduled_fetch_local.sh" --slot 0 --min-stale-days "$MIN_STALE_DAYS" "${SCHED_COMMON_ARGS[@]}" "${FAV_SCHED_ARGS[@]}"
+    "$SCRIPT_DIR/run_scheduled_fetch_local.sh" --slot 0 --min-stale-days "$MIN_STALE_DAYS" "${UNFAV_ARGS[@]}" "${SCHED_COMMON_ARGS[@]}" "${FAV_SCHED_ARGS[@]}"
     STEP3_RC=$?
     set -e
     if [[ "$STEP3_RC" -eq 41 ]]; then
