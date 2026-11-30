@@ -72,6 +72,10 @@ class AppLocalizations {
   String get tooltipDeleteUser => isJapanese ? 'ユーザーを削除' : 'Delete user';
   String get tooltipOpenOriginalPost =>
       isJapanese ? '元の投稿を開く' : 'Open original post';
+  String postedAt(String dateStr) =>
+      isJapanese ? '投稿日時: $dateStr' : 'Posted: $dateStr';
+  String get viewOriginalPost =>
+      isJapanese ? '元の投稿を見る' : 'View original post';
   String get tooltipMute => isJapanese ? '消音' : 'Mute';
   String get tooltipUnmute => isJapanese ? '消音解除' : 'Unmute';
 

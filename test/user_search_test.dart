@@ -159,7 +159,7 @@ void main() {
 
   Future<GalleryViewModel> createLoadedVm() async {
     final favPost = makePost('10', 'fav_aro_user', '2026-11-29 10:00:00 JST');
-    final regPost = makePost('11', 'daro_1_1', '2026-11-28 10:00:00 JST');
+    final regPost = makePost('11', 'sample_aro_1', '2026-11-28 10:00:00 JST');
     final candPost = makePost('12', 'cand_aro', '2026-11-27 10:00:00 JST');
     final otherPost = makePost('13', 'unrelated', '2026-11-29 12:00:00 JST');
 
@@ -169,20 +169,20 @@ void main() {
         items: [favPost, regPost, candPost, otherPost],
         userGists: const {
           'fav_aro_user': 'g1',
-          'daro_1_1': 'g2',
+          'sample_aro_1': 'g2',
           'cand_aro': 'g3',
           'unrelated': 'g4',
         },
         userGistEntries: const {
           'fav_aro_user': UserGistEntry(gistId: 'g1'),
-          'daro_1_1': UserGistEntry(gistId: 'g2'),
+          'sample_aro_1': UserGistEntry(gistId: 'g2'),
           'cand_aro': UserGistEntry(gistId: 'g3', isCandidate: true),
           'unrelated': UserGistEntry(gistId: 'g4'),
         },
       ),
       {
         'fav_aro_user': [favPost],
-        'daro_1_1': [regPost],
+        'sample_aro_1': [regPost],
         'cand_aro': [candPost],
         'unrelated': [otherPost],
       },
@@ -198,7 +198,7 @@ void main() {
   group('findMatchingUserEntries', () {
     test('部分一致（大文字小文字・先頭@無視）で抽出し、完全一致 → 前方一致 → その他部分一致の順に並ぶ', () {
       final items = [
-        makePost('1', 'daro_1_1', '2026-11-29 10:00:00 JST'),
+        makePost('1', 'sample_aro_1', '2026-11-29 10:00:00 JST'),
         makePost('2', 'Aro_Prefix', '2026-11-28 10:00:00 JST'),
         makePost('3', 'aro', '2026-11-27 10:00:00 JST'),
         makePost('4', 'other_user', '2026-11-29 12:00:00 JST'),
@@ -206,11 +206,11 @@ void main() {
 
       final res = findMatchingUserEntries(
         query: ' @ARO ',
-        usernames: const ['daro_1_1', 'Aro_Prefix', 'aro', 'other_user'],
+        usernames: const ['sample_aro_1', 'Aro_Prefix', 'aro', 'other_user'],
         items: items,
       );
 
-      expect(res.map((e) => e.key).toList(), ['aro', 'Aro_Prefix', 'daro_1_1']);
+      expect(res.map((e) => e.key).toList(), ['aro', 'Aro_Prefix', 'sample_aro_1']);
     });
 
     test('2文字未満のクエリは空リストを返す', () {
@@ -250,21 +250,21 @@ void main() {
       await tester.enterText(find.byType(TextField), 'aro');
       await tester.pumpAndSettle();
       expect(find.byType(UserCard), findsNWidgets(3));
-      expect(find.text('@daro_1_1'), findsOneWidget);
+      expect(find.text('@sample_aro_1'), findsOneWidget);
       expect(find.text('@fav_aro_user'), findsOneWidget);
       expect(find.text('@cand_aro'), findsOneWidget);
       expect(find.text('@unrelated'), findsNothing);
       expect(find.byIcon(Icons.person_add_alt_1), findsOneWidget);
 
-      // さらに絞り込み（daro_1_1）: 1件に絞り込まれ、完全一致のため新規追加ボタンは非表示
-      await tester.enterText(find.byType(TextField), 'daro_1_1');
+      // さらに絞り込み（sample_aro_1）: 1件に絞り込まれ、完全一致のため新規追加ボタンは非表示
+      await tester.enterText(find.byType(TextField), 'sample_aro_1');
       await tester.pumpAndSettle();
       expect(find.byType(UserCard), findsOneWidget);
-      expect(find.text('@daro_1_1'), findsOneWidget);
+      expect(find.text('@sample_aro_1'), findsOneWidget);
       expect(find.byIcon(Icons.person_add_alt_1), findsNothing);
 
       // カードタップで UserGallerySwipePage へ遷移
-      await tester.tap(find.text('@daro_1_1'));
+      await tester.tap(find.text('@sample_aro_1'));
       await tester.pumpAndSettle();
       expect(find.byType(UserGallerySwipePage), findsOneWidget);
     });

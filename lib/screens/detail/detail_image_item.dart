@@ -7,6 +7,7 @@ import 'package:flutter_linkify/flutter_linkify.dart';
 import 'package:http/http.dart' as http;
 import 'package:linkify/linkify.dart' as linkify_pkg;
 import 'package:url_launcher/url_launcher.dart';
+import '../../l10n/app_localizations.dart';
 import '../../models/tweet_item.dart';
 import 'video_player_item.dart';
 
@@ -429,6 +430,7 @@ class _DetailImageItemState extends State<DetailImageItem>
       }
     }
 
+    final l10n = AppLocalizations.of(context);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20.0, vertical: 30.0),
       child: Column(
@@ -437,16 +439,16 @@ class _DetailImageItemState extends State<DetailImageItem>
           Text.rich(TextSpan(children: spans), style: defaultStyle),
           const SizedBox(height: 40),
           Text(
-            "Posted: ${widget.item.formattedCreatedAt}",
+            l10n.postedAt(widget.item.formattedCreatedAt),
             style: const TextStyle(color: Colors.grey, fontSize: 13),
           ),
           if (widget.item.postUrl != null) ...[
             const SizedBox(height: 8),
             GestureDetector(
               onTap: () => _onUrlTap(widget.item.postUrl!),
-              child: const Text(
-                "View on X",
-                style: TextStyle(
+              child: Text(
+                l10n.viewOriginalPost,
+                style: const TextStyle(
                   color: Colors.blueAccent,
                   fontSize: 13,
                   fontWeight: FontWeight.bold,

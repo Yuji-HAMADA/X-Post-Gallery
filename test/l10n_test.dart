@@ -52,6 +52,10 @@ void main() {
       expect(l10n.tooltipMute, '消音');
       expect(l10n.tooltipUnmute, '消音解除');
       expect(l10n.tooltipOpenOriginalPost, '元の投稿を開く');
+      expect(l10n.tooltipSaveToGist, 'Gistに保存');
+      expect(l10n.tooltipLoadFromGist, 'Gistから読込');
+      expect(l10n.postedAt('2026-11-30 10:00'), '投稿日時: 2026-11-30 10:00');
+      expect(l10n.viewOriginalPost, '元の投稿を見る');
       expect(l10n.videoLoadFailed, '動画の読み込みに失敗しました');
       expect(l10n.randomSelectionAll, 'ランダム選択（すべて）');
       expect(l10n.randomSelectionVideos, 'ランダム選択（動画のみ）');
@@ -135,6 +139,10 @@ void main() {
       expect(l10n.tooltipMute, 'Mute');
       expect(l10n.tooltipUnmute, 'Unmute');
       expect(l10n.tooltipOpenOriginalPost, 'Open original post');
+      expect(l10n.tooltipSaveToGist, 'Save to Gist');
+      expect(l10n.tooltipLoadFromGist, 'Load from Gist');
+      expect(l10n.postedAt('2026-11-30 10:00'), 'Posted: 2026-11-30 10:00');
+      expect(l10n.viewOriginalPost, 'View original post');
       expect(l10n.videoLoadFailed, 'Failed to load video');
       expect(l10n.randomSelectionAll, 'Random selection (All)');
       expect(l10n.randomSelectionVideos, 'Random selection (Videos)');

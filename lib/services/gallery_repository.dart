@@ -366,11 +366,7 @@ class GalleryRepository {
     List<TweetItem> remainingItems, {
     Set<String> deletedIds = const {},
   }) async {
-    final baseUrl = _gistRawBaseUrl(gistId);
-    final cacheBuster = DateTime.now().millisecondsSinceEpoch;
-    final response = await http.get(
-      Uri.parse('${baseUrl}data.json?t=$cacheBuster'),
-    );
+    final response = await _fetchGistRaw(gistId);
     if (response.statusCode != 200) {
       throw Exception(AppLocalizations.current.failedToFetchBatchGist(gistId));
     }

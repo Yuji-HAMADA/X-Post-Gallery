@@ -11,8 +11,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$PROJECT_DIR"
 
-if [ -d "$PROJECT_DIR/venv" ]; then
+if [ -x "$PROJECT_DIR/venv/bin/python" ]; then
   source "$PROJECT_DIR/venv/bin/activate"
+  PYTHON_BIN="$PROJECT_DIR/venv/bin/python"
 else
   echo "❌ Error: Virtual environment $PROJECT_DIR/venv not found."
   exit 1
@@ -295,7 +296,7 @@ process_slot() {
   if [ "$slot_num" -eq 0 ] && { [ -n "$MIN_STALE_DAYS" ] || [ -n "$UNFAVORITE_STALE_DAYS" ]; }; then
     MASTER_TIMESTAMPS_FILE=$(mktemp /tmp/master_timestamps_XXXXXX.json)
     echo "🕒 [Freshness Filter] Loading Master Gist timestamps once (min_stale_days=${MIN_STALE_DAYS:-none}, unfavorite_stale_days=${UNFAVORITE_STALE_DAYS:-none})..."
-    if ! python3 "$PROJECT_DIR/scripts/master_freshness.py" dump -g "$MASTER_GIST_ID" -o "$MASTER_TIMESTAMPS_FILE" > /dev/null 2>&1; then
+    if ! "$PYTHON_BIN" "$PROJECT_DIR/scripts/master_freshness.py" dump -g "$MASTER_GIST_ID" -o "$MASTER_TIMESTAMPS_FILE" > /dev/null 2>&1; then
       echo "⚠️ Warning: Failed to dump Master Gist timestamps. Freshness/unfavorite filters disabled for this slot."
       rm -f "$MASTER_TIMESTAMPS_FILE"
       MASTER_TIMESTAMPS_FILE=""
@@ -345,7 +346,7 @@ process_slot() {
     # --- 最終メディア更新日時フィルタ（Master Gist 参照・子Gistアクセスなし） ---
     if [ "$slot_num" -eq 0 ] && [ "$FROM_SCRATCH" != "true" ] && [ -n "$MIN_STALE_DAYS" ] && [ -n "$MASTER_TIMESTAMPS_FILE" ]; then
       local FRESHNESS_OUTPUT
-      if ! FRESHNESS_OUTPUT=$(python3 "$PROJECT_DIR/scripts/master_freshness.py" check --timestamps-file "$MASTER_TIMESTAMPS_FILE" -u "$USER" --min-stale-days "$MIN_STALE_DAYS" 2>/dev/null); then
+      if ! FRESHNESS_OUTPUT=$("$PYTHON_BIN" "$PROJECT_DIR/scripts/master_freshness.py" check --timestamps-file "$MASTER_TIMESTAMPS_FILE" -u "$USER" --min-stale-days "$MIN_STALE_DAYS" 2>/dev/null); then
         local elapsed_days
         elapsed_days=$(echo "$FRESHNESS_OUTPUT" | jq -r '.elapsed_days // "?"' 2>/dev/null || echo "?")
         echo ""
@@ -367,7 +368,7 @@ process_slot() {
       [ -n "$SKIP_REMAINING" ] && SHOULD_SKIP_ARGS+=(--queue-remaining "$SKIP_REMAINING")
 
       local SKIP_CHECK_OUTPUT
-      if SKIP_CHECK_OUTPUT=$(python3 "$PROJECT_DIR/scripts/adaptive_skip.py" "${SHOULD_SKIP_ARGS[@]}"); then
+      if SKIP_CHECK_OUTPUT=$("$PYTHON_BIN" "$PROJECT_DIR/scripts/adaptive_skip.py" "${SHOULD_SKIP_ARGS[@]}"); then
         # exit code 0: スキップ対象（スキップ残り回数を1消費）
         local rem cnt
         rem=$(echo "$SKIP_CHECK_OUTPUT" | jq -r '.skip_remaining // 0')
@@ -491,11 +492,11 @@ process_slot() {
     # --- 長期無更新アカウントの Favorites 自動解除（0件確認後のみ実行） ---
     if [ "$slot_num" -eq 0 ] && [ "$SAVED_COUNT" -eq 0 ] && [ "$FROM_SCRATCH" != "true" ] && [ -n "$UNFAVORITE_STALE_DAYS" ] && [ -n "$MASTER_TIMESTAMPS_FILE" ]; then
       local UNFAV_CHECK_OUTPUT
-      if UNFAV_CHECK_OUTPUT=$(python3 "$PROJECT_DIR/scripts/master_freshness.py" check --timestamps-file "$MASTER_TIMESTAMPS_FILE" -u "$USER" --min-stale-days "$UNFAVORITE_STALE_DAYS" --require-timestamp 2>/dev/null); then
+      if UNFAV_CHECK_OUTPUT=$("$PYTHON_BIN" "$PROJECT_DIR/scripts/master_freshness.py" check --timestamps-file "$MASTER_TIMESTAMPS_FILE" -u "$USER" --min-stale-days "$UNFAVORITE_STALE_DAYS" --require-timestamp 2>/dev/null); then
         local unfaved_days
         unfaved_days=$(echo "$UNFAV_CHECK_OUTPUT" | jq -r '.elapsed_days // "?"' 2>/dev/null || echo "?")
         echo "💔 [Auto-Unfavorite] @$USER has 0 new tweets and last media update was ${unfaved_days}d ago (>= ${UNFAVORITE_STALE_DAYS}d). Removing from Favorites..."
-        if python3 "$PROJECT_DIR/scripts/sync_favorites.py" --remove-user "$USER"; then
+        if "$PYTHON_BIN" "$PROJECT_DIR/scripts/sync_favorites.py" --remove-user "$USER"; then
           update_queue_gist_jq "$slot_id" "true" --arg user "$USER" \
             '.users = [.users[] | select((.user | ascii_downcase) != ($user | ascii_downcase))]' || true
           if [ "$ACCOUNT_COOLDOWN" -gt 0 ]; then
@@ -513,7 +514,7 @@ process_slot() {
     [ -n "$SKIP_COUNT" ] && RECORD_ARGS+=(--queue-count "$SKIP_COUNT")
 
     local RECORD_OUTPUT
-    RECORD_OUTPUT=$(python3 "$PROJECT_DIR/scripts/adaptive_skip.py" "${RECORD_ARGS[@]}" || echo "")
+    RECORD_OUTPUT=$("$PYTHON_BIN" "$PROJECT_DIR/scripts/adaptive_skip.py" "${RECORD_ARGS[@]}" || echo "")
     local NEW_SKIP_COUNT=0 NEW_SKIP_REMAINING=0
     if [ -n "$RECORD_OUTPUT" ]; then
       NEW_SKIP_COUNT=$(echo "$RECORD_OUTPUT" | jq -r '.skip_count // 0')

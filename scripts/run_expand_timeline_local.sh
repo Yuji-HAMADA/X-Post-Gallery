@@ -53,4 +53,4 @@ echo "  Master Gist ID : $MASTER_GIST_ID"
 echo "=================================================="
 
 # --- 4. タイムライン収集スクリプトの実行 ---
-python3 "$PROJECT_DIR/scripts/expand_timeline_candidates.py" --platform "$PLATFORM" -g "$MASTER_GIST_ID" "$@"
+"$PROJECT_DIR/venv/bin/python" "$PROJECT_DIR/scripts/expand_timeline_candidates.py" --platform "$PLATFORM" -g "$MASTER_GIST_ID" "$@"
