@@ -33,31 +33,42 @@ class AspectRatioGridView<T> extends StatelessWidget {
     final rowCount =
         (items.length + effectiveColumnCount - 1) ~/ effectiveColumnCount;
 
-    return ListView.builder(
+    return RawScrollbar(
       controller: scrollController,
-      physics: physics,
-      padding: padding,
-      itemCount: rowCount,
-      itemBuilder: (context, rowIndex) {
-        final startIndex = rowIndex * effectiveColumnCount;
-        final endIndex =
-            (startIndex + effectiveColumnCount).clamp(0, items.length);
-        final rowItems = items.sublist(startIndex, endIndex);
+      thumbVisibility: true,
+      trackVisibility: false,
+      interactive: true,
+      thickness: 4.0,
+      minThumbLength: 36.0,
+      radius: const Radius.circular(2.0),
+      thumbColor: Colors.white38,
+      crossAxisMargin: 1.0,
+      child: ListView.builder(
+        controller: scrollController,
+        physics: physics,
+        padding: padding,
+        itemCount: rowCount,
+        itemBuilder: (context, rowIndex) {
+          final startIndex = rowIndex * effectiveColumnCount;
+          final endIndex =
+              (startIndex + effectiveColumnCount).clamp(0, items.length);
+          final rowItems = items.sublist(startIndex, endIndex);
 
-        return Padding(
-          padding: EdgeInsets.only(
-            bottom: rowIndex < rowCount - 1 ? 4.0 : 0.0,
-          ),
-          child: _AspectGridRow<T>(
-            items: rowItems,
-            startIndex: startIndex,
-            columnCount: effectiveColumnCount,
-            rowHeightMode: rowHeightMode,
-            getImageUrl: getImageUrl,
-            itemBuilder: itemBuilder,
-          ),
-        );
-      },
+          return Padding(
+            padding: EdgeInsets.only(
+              bottom: rowIndex < rowCount - 1 ? 4.0 : 0.0,
+            ),
+            child: _AspectGridRow<T>(
+              items: rowItems,
+              startIndex: startIndex,
+              columnCount: effectiveColumnCount,
+              rowHeightMode: rowHeightMode,
+              getImageUrl: getImageUrl,
+              itemBuilder: itemBuilder,
+            ),
+          );
+        },
+      ),
     );
   }
 }
