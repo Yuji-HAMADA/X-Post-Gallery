@@ -5,7 +5,6 @@ import '../../models/data_source.dart';
 import '../../models/tweet_item.dart';
 import '../../utils/date_helper.dart';
 import '../../viewmodels/gallery_viewmodel.dart';
-import 'components/aspect_ratio_grid_view.dart';
 import 'components/dialog_helpers.dart';
 import 'components/user_card.dart';
 import 'user_gallery_swipe_page.dart';
@@ -68,26 +67,12 @@ List<MapEntry<String, List<TweetItem>>> findMatchingUserEntries({
     return 2;
   }
 
-  TweetItem representative(List<TweetItem> userItems) {
-    return userItems.firstWhere(
-      (i) => i.thumbnailUrl.isNotEmpty,
-      orElse: () => userItems.isNotEmpty
-          ? userItems.first
-          : TweetItem(
-              id: '',
-              fullText: '',
-              createdAt: '',
-              mediaUrls: const [],
-            ),
-    );
-  }
-
   matches.sort((a, b) {
     final rankCmp = matchRank(a.key).compareTo(matchRank(b.key));
     if (rankCmp != 0) return rankCmp;
     final tweetCmp = compareTweetsByNewest(
-      representative(a.value),
-      representative(b.value),
+      selectThumbnailTweetItem(a.value),
+      selectThumbnailTweetItem(b.value),
     );
     if (tweetCmp != 0) return tweetCmp;
     return a.key.toLowerCase().compareTo(b.key.toLowerCase());
@@ -129,20 +114,6 @@ class _UserSearchResultsPageState extends State<UserSearchResultsPage> {
     super.dispose();
   }
 
-  TweetItem _selectThumbnailItem(List<TweetItem> userItems) {
-    return userItems.firstWhere(
-      (i) => i.thumbnailUrl.isNotEmpty,
-      orElse: () => userItems.isNotEmpty
-          ? userItems.first
-          : TweetItem(
-              id: '',
-              fullText: '',
-              createdAt: '',
-              mediaUrls: const [],
-            ),
-    );
-  }
-
   void _openUserGallery(String username, List<String> scopeUsernames) {
     final vm = context.read<GalleryViewModel>();
     final initialIndex = scopeUsernames.indexOf(username);
@@ -159,38 +130,6 @@ class _UserSearchResultsPageState extends State<UserSearchResultsPage> {
         ),
       ),
     );
-  }
-
-  Future<void> _confirmDeleteUser(String username) async {
-    final l10n = AppLocalizations.of(context);
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(l10n.deleteUserConfirmTitle(username)),
-        content: Text(l10n.deleteAllDataWarning),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: Text(l10n.cancel),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(l10n.delete, style: const TextStyle(color: Colors.red)),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
-
-    showProgressDialog(context);
-    final success = await context.read<GalleryViewModel>().deleteUser(username);
-    if (mounted) Navigator.pop(context);
-    if (!mounted) return;
-    if (success) {
-      showSuccessSnackBar(context, l10n.deletedUserSuccess(username));
-    } else {
-      showErrorSnackBar(context, l10n.deleteFailedGeneric);
-    }
   }
 
   Future<void> _verifyAndAddNewUser(String username) async {
@@ -232,7 +171,6 @@ class _UserSearchResultsPageState extends State<UserSearchResultsPage> {
                 items: vm.items,
               )
             : const <MapEntry<String, List<TweetItem>>>[];
-        final scopeUsernames = entries.map((e) => e.key).toList();
         final queryLower = cleanedQuery.toLowerCase();
         final hasExactMatch =
             entries.any((e) => e.key.toLowerCase() == queryLower);
@@ -294,35 +232,14 @@ class _UserSearchResultsPageState extends State<UserSearchResultsPage> {
                         ],
                       ),
                     )
-                  : AspectRatioGridView<MapEntry<String, List<TweetItem>>>(
+                  : UserCardsGrid(
+                      entries: entries,
                       scrollController: _scrollController,
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      columnCount: vm.mainGridColumnCount,
-                      padding: const EdgeInsets.all(4),
-                      items: entries,
-                      getImageUrl: (entry) =>
-                          _selectThumbnailItem(entry.value).thumbnailUrl,
-                      itemBuilder: (context, entry, index) {
-                        final username = entry.key;
-                        final userItems = entry.value;
-                        final thumbItem = _selectThumbnailItem(userItems);
-                        final isPinned = (vm.userPriorities[username] ?? 0) > 0;
-                        final hasVideo =
-                            (vm.userGistEntries[username]?.hasVideo ?? false) ||
-                                userItems.any((i) => i.isVideo);
-                        return UserCard(
-                          username: username,
-                          thumbItem: thumbItem,
-                          isFavorite: vm.favoriteUsers.contains(username),
-                          isPinned: isPinned,
-                          columnCount: vm.mainGridColumnCount,
-                          hasVideo: hasVideo,
-                          onTap: () =>
-                              _openUserGallery(username, scopeUsernames),
-                          onFavoriteTap: () => vm.toggleFavorite(username),
-                          onLongPress: () => _confirmDeleteUser(username),
-                        );
-                      },
+                      favoriteUsers: vm.favoriteUsers,
+                      userPriorities: vm.userPriorities,
+                      onUserTap: _openUserGallery,
+                      onUserLongPress: (username) =>
+                          confirmAndDeleteUser(context, username),
                     ),
         );
       },

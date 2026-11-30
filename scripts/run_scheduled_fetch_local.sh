@@ -182,7 +182,43 @@ echo "📋 Slot 0 Gist    : $SLOT0_ID"
 [ -n "$SLOT1_ID" ] && echo "📋 Slot 1 Gist    : $SLOT1_ID"
 echo "=========================================="
 
-# --- 5. ステータスリセット関数 ---
+# --- 5. キューGist更新・ステータスリセット共通関数 ---
+update_queue_gist_jq() {
+  local gist_id="$1"
+  local require_users="$2"
+  shift 2
+  local latest_json
+  latest_json=$(gh gist view "$gist_id" -f fetch_queue.json 2>/dev/null || echo "")
+  local check_expr='.'
+  [ "$require_users" = "true" ] && check_expr='.users'
+  if ! echo "$latest_json" | jq -e "$check_expr" > /dev/null 2>&1; then
+    return 1
+  fi
+  local updated_json
+  updated_json=$(echo "$latest_json" | jq "$@")
+  if [ -z "$updated_json" ] || [ "$updated_json" = "null" ]; then
+    return 1
+  fi
+  local tmp_file
+  tmp_file=$(mktemp /tmp/fq_edit_XXXXXX.json)
+  printf '%s' "$updated_json" > "$tmp_file"
+  gh gist edit "$gist_id" -f fetch_queue.json "$tmp_file"
+  rm -f "$tmp_file"
+}
+
+mark_or_remove_queue_user() {
+  local slot_id="$1"
+  local slot_num="$2"
+  local user="$3"
+  if [ "$slot_num" -eq 1 ]; then
+    update_queue_gist_jq "$slot_id" "true" --arg user "$user" \
+      '.users = [.users[] | select((.user | ascii_downcase) != ($user | ascii_downcase))]' || true
+  else
+    update_queue_gist_jq "$slot_id" "true" --arg user "$user" \
+      '.users = [.users[] | if (.user | ascii_downcase) == ($user | ascii_downcase) then . + {"done": true} else . end]' || true
+  fi
+}
+
 reset_status() {
   local gist_id="$1"
   local json
@@ -195,16 +231,8 @@ reset_status() {
   current_status=$(echo "$json" | jq -r '.status // "idle"')
   if [ "$current_status" != "idle" ]; then
     echo "🔄 Resetting slot status to idle: $gist_id"
-    json=$(echo "$json" | jq '.status = "idle"')
-    if [ -z "$json" ] || [ "$json" = "null" ]; then
-      echo "⚠️ Warning: jq produced empty output for reset, skipping."
-      return 0
-    fi
-    local tmp_file
-    tmp_file=$(mktemp /tmp/fq_reset_XXXXXX.json)
-    printf '%s' "$json" > "$tmp_file"
-    gh gist edit "$gist_id" -f fetch_queue.json "$tmp_file"
-    rm -f "$tmp_file"
+    update_queue_gist_jq "$gist_id" "false" '.status = "idle"' || \
+      echo "⚠️ Warning: Failed to reset status for $gist_id, skipping."
   fi
 }
 
@@ -251,27 +279,14 @@ process_slot() {
     total_users=$(echo "$slot_json" | jq -r '(.users | length) // 0')
     if [ "$total_users" -gt 0 ] && [ "$slot_num" -eq 0 ] && { [ "$TARGET_SLOT" = "0" ] || [ -z "$SLOT1_ID" ]; }; then
       echo "🔄 [Adaptive Skip] All $total_users entries done in slot $slot_num. Resetting cycle (done=false) while keeping skip counters..."
-      slot_json=$(echo "$slot_json" | jq '.users = [.users[] | .done = false | .from_scratch = false]')
-      local tmp_cycle
-      tmp_cycle=$(mktemp /tmp/fq_cycle_reset_XXXXXX.json)
-      printf '%s' "$slot_json" > "$tmp_cycle"
-      gh gist edit "$slot_id" -f fetch_queue.json "$tmp_cycle"
-      rm -f "$tmp_cycle"
+      update_queue_gist_jq "$slot_id" "true" '.users = [.users[] | .done = false | .from_scratch = false]' || true
       echo "✅ Slot $slot_num cycle reset complete."
     fi
     return 1 # 未処理なし
   fi
 
   # status を "processing" に更新
-  slot_json=$(gh gist view "$slot_id" -f fetch_queue.json 2>/dev/null || echo "")
-  if echo "$slot_json" | jq -e '.' > /dev/null 2>&1; then
-    slot_json=$(echo "$slot_json" | jq '.status = "processing"')
-    local tmp_file
-    tmp_file=$(mktemp /tmp/fq_status_XXXXXX.json)
-    printf '%s' "$slot_json" > "$tmp_file"
-    gh gist edit "$slot_id" -f fetch_queue.json "$tmp_file"
-    rm -f "$tmp_file"
-  fi
+  update_queue_gist_jq "$slot_id" "false" '.status = "processing"' || true
 
   local BATCH_SKIPS_FILE
   BATCH_SKIPS_FILE=$(mktemp /tmp/fq_pending_skips_XXXXXX.json)
@@ -296,20 +311,11 @@ process_slot() {
     pending_count=$(wc -l < "$BATCH_SKIPS_FILE")
     echo "💾 [Batch Update] Flushing $pending_count skipped user updates to Gist..."
 
-    local latest_json
-    latest_json=$(gh gist view "$slot_id" -f fetch_queue.json 2>/dev/null || echo "")
-    if echo "$latest_json" | jq -e '.users' > /dev/null 2>&1; then
-      latest_json=$(echo "$latest_json" | jq --slurpfile updates "$BATCH_SKIPS_FILE" '
-        reduce $updates[] as $u (.;
-          .users = [.users[] | if (.user | ascii_downcase) == ($u.user | ascii_downcase) then (if $u.skip_count != null then . + {"done": true, "skip_count": $u.skip_count, "skip_remaining": $u.skip_remaining} else . + {"done": true} end) else . end]
-        )
-      ')
-      local tmp_batch
-      tmp_batch=$(mktemp /tmp/fq_batch_XXXXXX.json)
-      printf '%s' "$latest_json" > "$tmp_batch"
-      gh gist edit "$slot_id" -f fetch_queue.json "$tmp_batch"
-      rm -f "$tmp_batch"
-    fi
+    update_queue_gist_jq "$slot_id" "true" --slurpfile updates "$BATCH_SKIPS_FILE" '
+      reduce $updates[] as $u (.;
+        .users = [.users[] | if (.user | ascii_downcase) == ($u.user | ascii_downcase) then (if $u.skip_count != null then . + {"done": true, "skip_count": $u.skip_count, "skip_remaining": $u.skip_remaining} else . + {"done": true} end) else . end]
+      )
+    ' || true
     : > "$BATCH_SKIPS_FILE"
   }
 
@@ -438,43 +444,13 @@ process_slot() {
     if [ $EXIT_CODE -ne 0 ]; then
       if [ $EXIT_CODE -eq 44 ]; then
         echo "🗑️ Inaccessible or dead user @$USER (code 44). Removing from Slot 1 or marking as done in Slot 0."
-        local latest_json
-        latest_json=$(gh gist view "$slot_id" -f fetch_queue.json 2>/dev/null || echo "")
-        if echo "$latest_json" | jq -e '.users' > /dev/null 2>&1; then
-          if [ "$slot_num" -eq 1 ]; then
-            latest_json=$(echo "$latest_json" | jq --arg user "$USER" \
-              '.users = [.users[] | select((.user | ascii_downcase) != ($user | ascii_downcase))]')
-          else
-            latest_json=$(echo "$latest_json" | jq --arg user "$USER" \
-              '.users = [.users[] | if (.user | ascii_downcase) == ($user | ascii_downcase) then . + {"done": true} else . end]')
-          fi
-          local tmp_done
-          tmp_done=$(mktemp /tmp/scheduled_fq_done_XXXXXX.json)
-          printf '%s' "$latest_json" > "$tmp_done"
-          gh gist edit "$slot_id" -f fetch_queue.json "$tmp_done"
-          rm -f "$tmp_done"
-        fi
+        mark_or_remove_queue_user "$slot_id" "$slot_num" "$USER"
         CONSECUTIVE_ERRORS=0
         echo "⏩ Handled inaccessible user @$USER and proceeding to next entry."
 
       elif [ $EXIT_CODE -eq 43 ]; then
         echo "⚠️ Server-side or timeline DOM error (code 43) for target: @$USER"
-        local latest_json
-        latest_json=$(gh gist view "$slot_id" -f fetch_queue.json 2>/dev/null || echo "")
-        if echo "$latest_json" | jq -e '.users' > /dev/null 2>&1; then
-          if [ "$slot_num" -eq 1 ]; then
-            latest_json=$(echo "$latest_json" | jq --arg user "$USER" \
-              '.users = [.users[] | select((.user | ascii_downcase) != ($user | ascii_downcase))]')
-          else
-            latest_json=$(echo "$latest_json" | jq --arg user "$USER" \
-              '.users = [.users[] | if (.user | ascii_downcase) == ($user | ascii_downcase) then . + {"done": true} else . end]')
-          fi
-          local tmp_done
-          tmp_done=$(mktemp /tmp/scheduled_fq_done_XXXXXX.json)
-          printf '%s' "$latest_json" > "$tmp_done"
-          gh gist edit "$slot_id" -f fetch_queue.json "$tmp_done"
-          rm -f "$tmp_done"
-        fi
+        mark_or_remove_queue_user "$slot_id" "$slot_num" "$USER"
         CONSECUTIVE_ERRORS=0
         echo "⏩ Safely handled target in current queue and proceeding to next entry."
 
@@ -520,17 +496,8 @@ process_slot() {
         unfaved_days=$(echo "$UNFAV_CHECK_OUTPUT" | jq -r '.elapsed_days // "?"' 2>/dev/null || echo "?")
         echo "💔 [Auto-Unfavorite] @$USER has 0 new tweets and last media update was ${unfaved_days}d ago (>= ${UNFAVORITE_STALE_DAYS}d). Removing from Favorites..."
         if python3 "$PROJECT_DIR/scripts/sync_favorites.py" --remove-user "$USER"; then
-          local latest_unfav_json
-          latest_unfav_json=$(gh gist view "$slot_id" -f fetch_queue.json 2>/dev/null || echo "")
-          if echo "$latest_unfav_json" | jq -e '.users' > /dev/null 2>&1; then
-            latest_unfav_json=$(echo "$latest_unfav_json" | jq --arg user "$USER" \
-              '.users = [.users[] | select((.user | ascii_downcase) != ($user | ascii_downcase))]')
-            local tmp_unfav
-            tmp_unfav=$(mktemp /tmp/fq_unfav_XXXXXX.json)
-            printf '%s' "$latest_unfav_json" > "$tmp_unfav"
-            gh gist edit "$slot_id" -f fetch_queue.json "$tmp_unfav"
-            rm -f "$tmp_unfav"
-          fi
+          update_queue_gist_jq "$slot_id" "true" --arg user "$USER" \
+            '.users = [.users[] | select((.user | ascii_downcase) != ($user | ascii_downcase))]' || true
           if [ "$ACCOUNT_COOLDOWN" -gt 0 ]; then
             sleep "$ACCOUNT_COOLDOWN"
           fi
@@ -564,22 +531,13 @@ process_slot() {
     # キューを更新:
     # Slot 1（ユーザーリクエスト枠）は処理完了したためキューから完全に削除（消化）
     # Slot 0（定期巡回枠）は done: true と skip_count, skip_remaining を反映
-    local latest_json
-    latest_json=$(gh gist view "$slot_id" -f fetch_queue.json 2>/dev/null || echo "")
-    if echo "$latest_json" | jq -e '.users' > /dev/null 2>&1; then
-      if [ "$slot_num" -eq 1 ]; then
-        echo "🗑️ [Slot 1] Consumed and removed @$USER from manual fetch queue."
-        latest_json=$(echo "$latest_json" | jq --arg user "$USER" \
-          '.users = [.users[] | select((.user | ascii_downcase) != ($user | ascii_downcase))]')
-      else
-        latest_json=$(echo "$latest_json" | jq --arg user "$USER" --argjson sc "$NEW_SKIP_COUNT" --argjson sr "$NEW_SKIP_REMAINING" --argjson scnt "$SAVED_COUNT" \
-          '.users = [.users[] | if (.user | ascii_downcase) == ($user | ascii_downcase) then . + {"done": true, "skip_count": $sc, "skip_remaining": $sr, "last_saved_count": $scnt, "from_scratch": false} else . end]')
-      fi
-      local tmp_done
-      tmp_done=$(mktemp /tmp/fq_done_XXXXXX.json)
-      printf '%s' "$latest_json" > "$tmp_done"
-      gh gist edit "$slot_id" -f fetch_queue.json "$tmp_done"
-      rm -f "$tmp_done"
+    if [ "$slot_num" -eq 1 ]; then
+      echo "🗑️ [Slot 1] Consumed and removed @$USER from manual fetch queue."
+      update_queue_gist_jq "$slot_id" "true" --arg user "$USER" \
+        '.users = [.users[] | select((.user | ascii_downcase) != ($user | ascii_downcase))]' || true
+    else
+      update_queue_gist_jq "$slot_id" "true" --arg user "$USER" --argjson sc "$NEW_SKIP_COUNT" --argjson sr "$NEW_SKIP_REMAINING" --argjson scnt "$SAVED_COUNT" \
+        '.users = [.users[] | if (.user | ascii_downcase) == ($user | ascii_downcase) then . + {"done": true, "skip_count": $sc, "skip_remaining": $sr, "last_saved_count": $scnt, "from_scratch": false} else . end]' || true
     fi
 
     # レート制限緩和のための待機
@@ -593,16 +551,7 @@ process_slot() {
   rm -f "$BATCH_SKIPS_FILE" "$MASTER_TIMESTAMPS_FILE"
 
   # スロット終了時に status を idle に戻す
-  local final_json
-  final_json=$(gh gist view "$slot_id" -f fetch_queue.json 2>/dev/null || echo "")
-  if echo "$final_json" | jq -e '.' > /dev/null 2>&1; then
-    final_json=$(echo "$final_json" | jq '.status = "idle"')
-    local tmp_idle
-    tmp_idle=$(mktemp /tmp/fq_idle_XXXXXX.json)
-    printf '%s' "$final_json" > "$tmp_idle"
-    gh gist edit "$slot_id" -f fetch_queue.json "$tmp_idle"
-    rm -f "$tmp_idle"
-  fi
+  update_queue_gist_jq "$slot_id" "false" '.status = "idle"' || true
 
   return 0
 }

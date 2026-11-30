@@ -85,7 +85,6 @@ void main() {
       expect(l10n.minSearchQueryLengthError(2), '2文字以上入力してください');
       expect(l10n.tabOthers, 'その他');
       expect(l10n.noOthersYet, '該当するアカウントはありません');
-      expect(l10n.userSearchResultsTitle('aro', 3), '検索: aro (3件)');
       expect(l10n.tooltipAddNewUser('aro'), '@aro を新規追加');
     });
 
@@ -170,7 +169,6 @@ void main() {
       expect(l10n.minSearchQueryLengthError(2), 'Please enter at least 2 characters');
       expect(l10n.tabOthers, 'Others');
       expect(l10n.noOthersYet, 'No other accounts yet');
-      expect(l10n.userSearchResultsTitle('aro', 3), 'Search: aro (3)');
       expect(l10n.tooltipAddNewUser('aro'), 'Add new user @aro');
     });
 

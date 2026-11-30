@@ -204,6 +204,18 @@ fi
 
 CYCLE=0
 
+handle_step_exit() {
+  local step_name="$1"
+  local rc="$2"
+  if [[ "$rc" -eq 41 ]]; then
+    echo "🚨 [$(date '+%Y-%m-%d %H:%M:%S')] Auth session expired for $PLATFORM_LABEL in $step_name (exit 41). Stopping fast master loop immediately." >&2
+    exit 41
+  elif [[ "$rc" -eq 42 ]]; then
+    echo "🚨 [$(date '+%Y-%m-%d %H:%M:%S')] Rate limit detected in $step_name (exit 42). Waiting ${RATE_LIMIT_WAIT}s..."
+    sleep "$RATE_LIMIT_WAIT"
+  fi
+}
+
 trap 'echo -e "\n🛑 Fast master loop stopped."; exit 0' INT TERM
 
 while true; do
@@ -211,9 +223,9 @@ while true; do
   echo ""
   echo "=================================================="
   if [[ "$MAX_CYCLES" -gt 0 ]]; then
-    echo "⚡ [$(date '+%Y-%m-%d %H:%M:%S')] Starting Fast Loop Cycle #$CYCLE/$MAX_CYCLES (Platform: $PLATFORM_LABEL, MaxNew: $MAX_NEW_ACCOUNTS, MinStaleDays: ${MIN_STALE_DAYS}d)"
+    echo "⚡ [$(date '+%Y-%m-%d %H:%M:%S')] Starting Fast Loop Cycle #$CYCLE/$MAX_CYCLES (Platform: $PLATFORM_LABEL, MaxNew: $MAX_NEW_ACCOUNTS, MinStaleDays: ${MIN_STALE_DAYS}d, UnfavDays: ${UNFAVORITE_STALE_DAYS}d)"
   else
-    echo "⚡ [$(date '+%Y-%m-%d %H:%M:%S')] Starting Fast Loop Cycle #$CYCLE (Platform: $PLATFORM_LABEL, MaxNew: $MAX_NEW_ACCOUNTS, MinStaleDays: ${MIN_STALE_DAYS}d)"
+    echo "⚡ [$(date '+%Y-%m-%d %H:%M:%S')] Starting Fast Loop Cycle #$CYCLE (Platform: $PLATFORM_LABEL, MaxNew: $MAX_NEW_ACCOUNTS, MinStaleDays: ${MIN_STALE_DAYS}d, UnfavDays: ${UNFAVORITE_STALE_DAYS}d)"
   fi
   echo "=================================================="
 
@@ -223,13 +235,7 @@ while true; do
   "$SCRIPT_DIR/run_expand_timeline_local.sh" --max-cycles 1 --new-accounts-only --max-new-accounts "$MAX_NEW_ACCOUNTS" "${EXPAND_ARGS[@]}"
   STEP1_RC=$?
   set -e
-  if [[ "$STEP1_RC" -eq 41 ]]; then
-    echo "🚨 [$(date '+%Y-%m-%d %H:%M:%S')] Auth session expired for $PLATFORM_LABEL (exit 41). Stopping fast master loop immediately." >&2
-    exit 41
-  elif [[ "$STEP1_RC" -eq 42 ]]; then
-    echo "🚨 [$(date '+%Y-%m-%d %H:%M:%S')] Rate limit detected in Step 1 (exit 42). Waiting ${RATE_LIMIT_WAIT}s..."
-    sleep "$RATE_LIMIT_WAIT"
-  fi
+  handle_step_exit "Step 1" "$STEP1_RC"
 
   # 2. アプリ手動リクエスト枠 (Slot 1) の処理
   if [[ "$TARGET_SLOT" != "0" ]]; then
@@ -238,13 +244,7 @@ while true; do
     "$SCRIPT_DIR/run_scheduled_fetch_local.sh" --slot 1 "${SCHED_COMMON_ARGS[@]}"
     STEP2_RC=$?
     set -e
-    if [[ "$STEP2_RC" -eq 41 ]]; then
-      echo "🚨 [$(date '+%Y-%m-%d %H:%M:%S')] Auth session expired for $PLATFORM_LABEL (exit 41). Stopping fast master loop immediately." >&2
-      exit 41
-    elif [[ "$STEP2_RC" -eq 42 ]]; then
-      echo "🚨 [$(date '+%Y-%m-%d %H:%M:%S')] Rate limit detected in Step 2 (exit 42). Waiting ${RATE_LIMIT_WAIT}s..."
-      sleep "$RATE_LIMIT_WAIT"
-    fi
+    handle_step_exit "Step 2" "$STEP2_RC"
   fi
 
   # 3. Favorites 同期・反映 & 最終更新経過日数フィルタ + Adaptive Skip 巡回 (Slot 0)
@@ -267,13 +267,7 @@ while true; do
     "$SCRIPT_DIR/run_scheduled_fetch_local.sh" --slot 0 --min-stale-days "$MIN_STALE_DAYS" "${UNFAV_ARGS[@]}" "${SCHED_COMMON_ARGS[@]}" "${FAV_SCHED_ARGS[@]}"
     STEP3_RC=$?
     set -e
-    if [[ "$STEP3_RC" -eq 41 ]]; then
-      echo "🚨 [$(date '+%Y-%m-%d %H:%M:%S')] Auth session expired for $PLATFORM_LABEL (exit 41). Stopping fast master loop immediately." >&2
-      exit 41
-    elif [[ "$STEP3_RC" -eq 42 ]]; then
-      echo "🚨 [$(date '+%Y-%m-%d %H:%M:%S')] Rate limit detected in Step 3 (exit 42). Waiting ${RATE_LIMIT_WAIT}s..."
-      sleep "$RATE_LIMIT_WAIT"
-    fi
+    handle_step_exit "Step 3" "$STEP3_RC"
   fi
 
   # 4. Master ギャラリー軽量ソート

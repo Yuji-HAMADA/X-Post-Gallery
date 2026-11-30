@@ -146,21 +146,14 @@ class AppLocalizations {
       ? 'ユーザー @$username と、そのすべてのポストをマスターGistおよびローカルキャッシュから完全に削除しますか？\n(Gist自体の削除ではなく、インデックスからの除外です)'
       : 'Permanently remove @$username and all posts from Master Gist and local cache?\n(Removes from gallery index; does not delete the Gist itself)';
 
-  String get inputUserIdTitle =>
-      isJapanese ? 'User IDを入力' : 'Enter User ID';
-  String get inputUserIdHint =>
-      isJapanese ? 'User IDを入力してください' : 'Please enter User ID';
   String get userSearchHint =>
       isJapanese ? 'ユーザーIDを検索 (2文字以上)' : 'Search user ID (2+ chars)';
   String minSearchQueryLengthError(int minLength) => isJapanese
       ? '$minLength文字以上入力してください'
       : 'Please enter at least $minLength characters';
-  String userSearchResultsTitle(String query, int count) =>
-      isJapanese ? '検索: $query ($count件)' : 'Search: $query ($count)';
   String tooltipAddNewUser(String username) =>
       isJapanese ? '@$username を新規追加' : 'Add new user @$username';
   String get userIdLabel => isJapanese ? 'ユーザーID' : 'User ID';
-  String get userIdHintExample => 'example_user';
   String get unlockGalleryTitle =>
       isJapanese ? 'ギャラリーのロック解除' : 'Unlock Gallery';
   String get enterGistIdPrompt =>

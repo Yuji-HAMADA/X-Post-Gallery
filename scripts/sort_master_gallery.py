@@ -97,7 +97,12 @@ def fetch_gist_json(gist_id):
     if not target_name:
         return None, None
 
-    file_info = files[target_name]
+    file_info = files[target_name] or {}
+    if not file_info.get("truncated") and isinstance(file_info.get("content"), str):
+        try:
+            return target_name, json.loads(file_info["content"])
+        except Exception:
+            pass
     raw_url = file_info.get("raw_url")
     if not raw_url:
         return target_name, None

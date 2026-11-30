@@ -102,6 +102,42 @@ Future<int?> confirmAndDeleteSingleTweet(
   return remainingCount;
 }
 
+/// [JA] ユーザー削除の確認ダイアログ〜削除実行〜結果通知までの共通フロー
+/// [EN] Shared flow to confirm, delete a user, and display the result SnackBar
+Future<bool> confirmAndDeleteUser(BuildContext context, String username) async {
+  final l10n = AppLocalizations.of(context);
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: Text(l10n.deleteUserConfirmTitle(username)),
+      content: Text(l10n.deleteAllDataWarning),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: Text(l10n.cancel),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: Text(l10n.delete, style: const TextStyle(color: Colors.red)),
+        ),
+      ],
+    ),
+  );
+  if (confirmed != true || !context.mounted) return false;
+
+  showProgressDialog(context);
+  final success = await context.read<GalleryViewModel>().deleteUser(username);
+  if (context.mounted) Navigator.pop(context);
+  if (!context.mounted) return success;
+
+  if (success) {
+    showSuccessSnackBar(context, l10n.deletedUserSuccess(username));
+  } else {
+    showErrorSnackBar(context, l10n.deleteFailedGeneric);
+  }
+  return success;
+}
+
 /// [JA] 画面下部からスッとせり出すトースト通知を表示する（2〜3秒で自動消去）
 /// [EN] Displays a slide-in toast notification from the bottom (auto-dismissed in 2-3s)
 void showToastNotification(

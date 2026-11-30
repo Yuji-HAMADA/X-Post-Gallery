@@ -2,7 +2,83 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../../models/tweet_item.dart';
 import '../../../viewmodels/gallery_viewmodel.dart';
+import 'aspect_ratio_grid_view.dart';
 import 'thumbnail_video_player.dart';
+
+/// [JA] ユーザーのツイート一覧からサムネイル付きの代表アイテムを選択する共通ヘルパー
+/// [EN] Shared helper to pick the representative thumbnail tweet for a user
+TweetItem selectThumbnailTweetItem(List<TweetItem> userItems) {
+  return userItems.firstWhere(
+    (i) => i.thumbnailUrl.isNotEmpty,
+    orElse: () => userItems.isNotEmpty
+        ? userItems.first
+        : TweetItem(
+            id: '',
+            fullText: '',
+            createdAt: '',
+            mediaUrls: const [],
+          ),
+  );
+}
+
+/// [JA] UserCard グリッドの共通レンダラー（メイン4タブ・検索結果共通）
+/// [EN] Shared AspectRatioGridView renderer for user cards across main tabs and search results
+class UserCardsGrid extends StatelessWidget {
+  final List<MapEntry<String, List<TweetItem>>> entries;
+  final ScrollController scrollController;
+  final Set<String> favoriteUsers;
+  final Map<String, int> userPriorities;
+  final bool forceFavorite;
+  final void Function(String username, List<String> scopeUsernames) onUserTap;
+  final void Function(String username) onUserLongPress;
+
+  const UserCardsGrid({
+    super.key,
+    required this.entries,
+    required this.scrollController,
+    required this.favoriteUsers,
+    required this.userPriorities,
+    this.forceFavorite = false,
+    required this.onUserTap,
+    required this.onUserLongPress,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final scopeUsernames = entries.map((e) => e.key).toList();
+    final vm = context.watch<GalleryViewModel>();
+    final columnCount = vm.mainGridColumnCount;
+
+    return AspectRatioGridView<MapEntry<String, List<TweetItem>>>(
+      scrollController: scrollController,
+      physics: const AlwaysScrollableScrollPhysics(),
+      columnCount: columnCount,
+      padding: const EdgeInsets.all(4),
+      items: entries,
+      getImageUrl: (entry) =>
+          selectThumbnailTweetItem(entry.value).thumbnailUrl,
+      itemBuilder: (context, entry, index) {
+        final username = entry.key;
+        final userItems = entry.value;
+        final thumbItem = selectThumbnailTweetItem(userItems);
+        final isPinned = (userPriorities[username] ?? 0) > 0;
+        final hasVideo = (vm.userGistEntries[username]?.hasVideo ?? false) ||
+            userItems.any((i) => i.isVideo);
+        return UserCard(
+          username: username,
+          thumbItem: thumbItem,
+          isFavorite: forceFavorite || favoriteUsers.contains(username),
+          isPinned: isPinned,
+          columnCount: columnCount,
+          hasVideo: hasVideo,
+          onTap: () => onUserTap(username, scopeUsernames),
+          onFavoriteTap: () => vm.toggleFavorite(username),
+          onLongPress: () => onUserLongPress(username),
+        );
+      },
+    );
+  }
+}
 
 /// ユーザーグリッド上のカードウィジェット
 class UserCard extends StatelessWidget {

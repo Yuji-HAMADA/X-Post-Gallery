@@ -5,7 +5,6 @@ import '../../models/data_source.dart';
 import '../../models/tweet_item.dart';
 import '../../utils/date_helper.dart';
 import '../../viewmodels/gallery_viewmodel.dart';
-import 'components/aspect_ratio_grid_view.dart';
 import 'components/dialog_helpers.dart';
 import 'components/tweet_grid_view.dart';
 import 'components/user_card.dart';
@@ -323,53 +322,8 @@ class _GalleryPageState extends State<GalleryPage> {
     }
   }
 
-  /// 削除確認ダイアログの共通処理
-  Future<void> _confirmDelete({
-    required String title,
-    required Future<bool> Function() onDelete,
-    required String successMessage,
-  }) async {
-    final l10n = AppLocalizations.of(context);
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(title),
-        content: Text(l10n.deleteAllDataWarning),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: Text(l10n.cancel),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(l10n.delete, style: const TextStyle(color: Colors.red)),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
-
-    showProgressDialog(context);
-
-    final success = await onDelete();
-    if (mounted) Navigator.pop(context);
-    if (mounted) {
-      if (success) {
-        showSuccessSnackBar(context, successMessage);
-      } else {
-        showErrorSnackBar(context, l10n.deleteFailedGeneric);
-      }
-    }
-  }
-
-  Future<void> _confirmDeleteUser(String username) {
-    final l10n = AppLocalizations.of(context);
-    return _confirmDelete(
-      title: l10n.deleteUserConfirmTitle(username),
-      onDelete: () => context.read<GalleryViewModel>().deleteUser(username),
-      successMessage: l10n.deletedUserSuccess(username),
-    );
-  }
+  Future<void> _confirmDeleteUser(String username) =>
+      confirmAndDeleteUser(context, username);
 
   Future<void> _handleSearchUser() async {
     await Navigator.push(
@@ -837,21 +791,6 @@ class _GalleryPageState extends State<GalleryPage> {
     );
   }
 
-  /// ユーザーのツイート一覧からサムネイル付きの代表アイテムを選択する
-  TweetItem _selectThumbnailItem(List<TweetItem> userItems) {
-    return userItems.firstWhere(
-      (i) => i.thumbnailUrl.isNotEmpty,
-      orElse: () => userItems.isNotEmpty
-          ? userItems.first
-          : TweetItem(
-              id: '',
-              fullText: '',
-              createdAt: '',
-              mediaUrls: const [],
-            ),
-    );
-  }
-
   /// [JA] メインギャラリー表示順の比較関数
   /// 1. ピン留めされているグループ（priority_updated_at > 0）をピン留めされていないグループより優先して上に配置
   /// 2. ピン留め内外それぞれのグループ内において、「最新ポスト（代表アイテム）の時刻の新しい順（降順）」でソート
@@ -871,8 +810,8 @@ class _GalleryPageState extends State<GalleryPage> {
     }
 
     // 2. ピン留め内外それぞれのグループ内で、最新ポスト（代表アイテム）の投稿日時の新しい順
-    final thumbA = _selectThumbnailItem(a.value);
-    final thumbB = _selectThumbnailItem(b.value);
+    final thumbA = selectThumbnailTweetItem(a.value);
+    final thumbB = selectThumbnailTweetItem(b.value);
     final tweetCmp = compareTweetsByNewest(thumbA, thumbB);
     if (tweetCmp != 0) return tweetCmp;
 
@@ -944,8 +883,8 @@ class _GalleryPageState extends State<GalleryPage> {
         return _compareUserEntries(a, b, userPriorities, originalIndex);
       }
       final tweetCmp = compareTweetsByNewest(
-        _selectThumbnailItem(a.value),
-        _selectThumbnailItem(b.value),
+        selectThumbnailTweetItem(a.value),
+        selectThumbnailTweetItem(b.value),
       );
       if (tweetCmp != 0) return tweetCmp;
       final idxA = originalIndex[a.key] ?? -1;
@@ -956,8 +895,8 @@ class _GalleryPageState extends State<GalleryPage> {
     return entries;
   }
 
-  /// [JA] UserCard グリッドの共通レンダラー（Users / Candidate / Favorites 共通）
-  /// [EN] Shared AspectRatioGridView renderer for user cards
+  /// [JA] UserCard グリッドの共通レンダラー（Favorites / Others / Users / Candidates 共通）
+  /// [EN] Shared UserCardsGrid renderer
   Widget _buildUserCardsGrid({
     required List<MapEntry<String, List<TweetItem>>> entries,
     required ScrollController scrollController,
@@ -965,36 +904,14 @@ class _GalleryPageState extends State<GalleryPage> {
     required Map<String, int> userPriorities,
     bool forceFavorite = false,
   }) {
-    final scopeUsernames = entries.map((e) => e.key).toList();
-    final columnCount = context.watch<GalleryViewModel>().mainGridColumnCount;
-
-    return AspectRatioGridView<MapEntry<String, List<TweetItem>>>(
+    return UserCardsGrid(
+      entries: entries,
       scrollController: scrollController,
-      physics: const AlwaysScrollableScrollPhysics(),
-      columnCount: columnCount,
-      padding: const EdgeInsets.all(4),
-      items: entries,
-      getImageUrl: (entry) => _selectThumbnailItem(entry.value).thumbnailUrl,
-      itemBuilder: (context, entry, index) {
-        final username = entry.key;
-        final userItems = entry.value;
-        final thumbItem = _selectThumbnailItem(userItems);
-        final isPinned = (userPriorities[username] ?? 0) > 0;
-        final vm = context.read<GalleryViewModel>();
-        final hasVideo = (vm.userGistEntries[username]?.hasVideo ?? false) ||
-            userItems.any((i) => i.isVideo);
-        return UserCard(
-          username: username,
-          thumbItem: thumbItem,
-          isFavorite: forceFavorite || favoriteUsers.contains(username),
-          isPinned: isPinned,
-          columnCount: columnCount,
-          hasVideo: hasVideo,
-          onTap: () => _openUserGallery(username, scope: scopeUsernames),
-          onFavoriteTap: () => vm.toggleFavorite(username),
-          onLongPress: () => _confirmDeleteUser(username),
-        );
-      },
+      favoriteUsers: favoriteUsers,
+      userPriorities: userPriorities,
+      forceFavorite: forceFavorite,
+      onUserTap: (username, scope) => _openUserGallery(username, scope: scope),
+      onUserLongPress: _confirmDeleteUser,
     );
   }
 
