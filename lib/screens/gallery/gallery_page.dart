@@ -535,18 +535,12 @@ class _GalleryPageState extends State<GalleryPage> {
           actions: [
             if (!vm.isSelectionMode) ...[
               _buildDataSourceButton(vm, l10n),
-              if (isFavPage) ...[
+              if (isFavPage)
                 IconButton(
                   icon: const Icon(Icons.cloud_upload),
                   tooltip: l10n.tooltipSaveToGist,
                   onPressed: _saveFavoritesToGist,
                 ),
-                IconButton(
-                  icon: const Icon(Icons.cloud_download),
-                  tooltip: l10n.tooltipLoadFromGist,
-                  onPressed: _loadFavoritesFromGist,
-                ),
-              ],
               IconButton(
                 icon: const Icon(Icons.search),
                 tooltip: l10n.userSearch,
@@ -574,6 +568,9 @@ class _GalleryPageState extends State<GalleryPage> {
                   switch (value) {
                     case 'key':
                       _showPasswordDialog(canCancel: true);
+                      break;
+                    case 'load_favorites':
+                      _loadFavoritesFromGist();
                       break;
                     case 'search_user':
                       _handleSearchUser();
@@ -617,6 +614,15 @@ class _GalleryPageState extends State<GalleryPage> {
                       dense: true,
                     ),
                   ),
+                  if (isFavPage)
+                    PopupMenuItem(
+                      value: 'load_favorites',
+                      child: ListTile(
+                        leading: const Icon(Icons.cloud_download),
+                        title: Text(l10n.tooltipLoadFromGist),
+                        dense: true,
+                      ),
+                    ),
                   PopupMenuItem(
                     value: 'key',
                     child: ListTile(

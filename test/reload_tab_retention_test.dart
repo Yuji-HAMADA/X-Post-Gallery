@@ -223,4 +223,49 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('お気に入り'), findsWidgets);
   });
+
+  testWidgets('Favorites download action is in hamburger menu (not AppBar) and hidden on non-Favorites tabs', (tester) async {
+    final repo = _MockRepoForReload();
+    final github = _MockGitHubServiceForReload();
+    final vm = GalleryViewModel(repository: repo, githubService: github);
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: vm,
+        child: const MaterialApp(
+          locale: Locale('ja'),
+          localizationsDelegates: [
+            AppLocalizations.delegate,
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: GalleryPage(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Favorites タブ: AppBar にアップロードのみあり、ダウンロードは無いこと
+    expect(find.byIcon(Icons.cloud_upload), findsOneWidget);
+    expect(find.byIcon(Icons.cloud_download), findsNothing);
+
+    // ハンバーガーメニュー内にダウンロードがあること
+    await tester.tap(find.byIcon(Icons.menu));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.cloud_download), findsOneWidget);
+    expect(find.text('Gistから読込'), findsOneWidget);
+
+    // メニューを閉じて「その他」タブへ移動するとダウンロード項目が非表示になること
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+    await tester.fling(find.byType(PageView), const Offset(-400, 0), 1000);
+    await tester.pumpAndSettle();
+    expect(find.text('その他'), findsWidgets);
+
+    await tester.tap(find.byIcon(Icons.menu));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.cloud_download), findsNothing);
+  });
 }
