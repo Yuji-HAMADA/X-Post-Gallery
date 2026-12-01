@@ -200,6 +200,12 @@ update_queue_gist_jq() {
   if [ -z "$updated_json" ] || [ "$updated_json" = "null" ]; then
     return 1
   fi
+  local latest_compact updated_compact
+  latest_compact=$(echo "$latest_json" | jq -c .)
+  updated_compact=$(echo "$updated_json" | jq -c .)
+  if [ "$latest_compact" = "$updated_compact" ]; then
+    return 0
+  fi
   local tmp_file
   tmp_file=$(mktemp /tmp/fq_edit_XXXXXX.json)
   printf '%s' "$updated_json" > "$tmp_file"
@@ -245,17 +251,22 @@ reset_status() {
 }
 
 reset_all_slots() {
-  reset_status "$SLOT0_ID"
-  if [ -n "$SLOT1_ID" ]; then
-    reset_status "$SLOT1_ID"
-  fi
+  for s in "${ACTUAL_SLOTS[@]}"; do
+    if [ "$s" = "0" ]; then
+      reset_status "$SLOT0_ID"
+    elif [ "$s" = "1" ] && [ -n "$SLOT1_ID" ]; then
+      reset_status "$SLOT1_ID"
+    elif [ "$s" = "1" ] && [ -z "$SLOT1_ID" ]; then
+      reset_status "$SLOT0_ID"
+    fi
+  done
 }
 
 # 中断シグナル受信時の安全停止ハンドラ
 trap 'echo ""; echo "🛑 [$(date "+%Y-%m-%d %H:%M:%S")] Process interrupted by signal. Resetting status..."; reset_all_slots; exit 130' INT TERM
 
-# 開始時にステータスを idle にリセット（前回異常終了対策）
-reset_all_slots
+# 起動時に取得済みの SLOT0_JSON を1回目の process_slot で再利用するフラグ
+SLOT0_PREFETCHED_USED=false
 
 # --- 6. 1スロット処理関数 ---
 process_slot() {
@@ -268,7 +279,12 @@ process_slot() {
   echo "=========================================="
 
   local slot_json
-  slot_json=$(gh gist view "$slot_id" -f fetch_queue.json 2>/dev/null || echo "")
+  if [ "$slot_num" -eq 0 ] && [ "$SLOT0_PREFETCHED_USED" = "false" ]; then
+    slot_json="$SLOT0_JSON"
+    SLOT0_PREFETCHED_USED=true
+  else
+    slot_json=$(gh gist view "$slot_id" -f fetch_queue.json 2>/dev/null || echo "")
+  fi
   if ! echo "$slot_json" | jq -e '.users' > /dev/null 2>&1; then
     echo "⚠️ Warning: fetch_queue.json read failed for slot $slot_num, skipping."
     return 1
@@ -280,6 +296,13 @@ process_slot() {
   echo "📋 Unprocessed entries in slot $slot_num: $entry_count"
 
   if [ "$entry_count" -eq 0 ]; then
+    # 前回異常終了などで status が processing のまま残っていれば idle へ戻す
+    local cur_status
+    cur_status=$(echo "$slot_json" | jq -r '.status // "idle"')
+    if [ "$cur_status" != "idle" ]; then
+      echo "🔄 Resetting stale slot status to idle: $slot_id"
+      update_queue_gist_jq "$slot_id" "false" '.status = "idle"' || true
+    fi
     # 全エントリが処理済みの場合、明示的に --slot 0 で巡回指定された場合、
     # またはシングルスロット構成時のみ、アダプティブ・スキップカウンタを維持したまま done フラグをリセットして次周回に備える
     # （Slot 1 は使い切りキューのため周回リセット不要。2スロット構成の run_scheduled_fetch_local.sh では Slot 0 周回リセットを行わない）
@@ -293,29 +316,29 @@ process_slot() {
     return 1 # 未処理なし
   fi
 
-  # status を "processing" に更新
+  # status を "processing" に更新（既に processing なら update_queue_gist_jq 内で編集スキップ）
   update_queue_gist_jq "$slot_id" "false" '.status = "processing"' || true
 
   local BATCH_SKIPS_FILE
   BATCH_SKIPS_FILE=$(mktemp /tmp/fq_pending_skips_XXXXXX.json)
 
   local MASTER_TIMESTAMPS_FILE=""
-  if [ "$slot_num" -eq 0 ] && { [ -n "$MIN_STALE_DAYS" ] || [ -n "$UNFAVORITE_STALE_DAYS" ]; }; then
-    MASTER_TIMESTAMPS_FILE=$(mktemp /tmp/master_timestamps_XXXXXX.json)
-    echo "🕒 [Freshness Filter] Loading Master Gist timestamps once (min_stale_days=${MIN_STALE_DAYS:-none}, unfavorite_stale_days=${UNFAVORITE_STALE_DAYS:-none})..."
-    if ! "$PYTHON_BIN" "$PROJECT_DIR/scripts/master_freshness.py" dump -g "$MASTER_GIST_ID" -o "$MASTER_TIMESTAMPS_FILE" > /dev/null 2>&1; then
-      echo "⚠️ Warning: Failed to dump Master Gist timestamps. Freshness/unfavorite filters disabled for this slot."
-      rm -f "$MASTER_TIMESTAMPS_FILE"
-      MASTER_TIMESTAMPS_FILE=""
-    fi
-  fi
-
   local UNAVAILABLE_USERS_FILE=""
   if [ "$slot_num" -eq 0 ]; then
     UNAVAILABLE_USERS_FILE=$(mktemp /tmp/unavailable_users_XXXXXX.txt)
-    gh gist view "$MASTER_GIST_ID" -f data.json 2>/dev/null \
-      | jq -r '.user_gists // {} | to_entries[] | select((.value | type == "object") and (.value.is_unavailable == true)) | (.key | ascii_downcase)' \
-      > "$UNAVAILABLE_USERS_FILE" 2>/dev/null || true
+    local DUMP_ARGS=(-g "$MASTER_GIST_ID" --unavailable-output "$UNAVAILABLE_USERS_FILE")
+    if [ -n "$MIN_STALE_DAYS" ] || [ -n "$UNFAVORITE_STALE_DAYS" ]; then
+      MASTER_TIMESTAMPS_FILE=$(mktemp /tmp/master_timestamps_XXXXXX.json)
+      DUMP_ARGS+=(-o "$MASTER_TIMESTAMPS_FILE")
+      echo "🕒 [Freshness Filter] Loading Master Gist metadata once (min_stale_days=${MIN_STALE_DAYS:-none}, unfavorite_stale_days=${UNFAVORITE_STALE_DAYS:-none})..."
+    fi
+    if ! "$PYTHON_BIN" "$PROJECT_DIR/scripts/master_freshness.py" dump "${DUMP_ARGS[@]}" > /dev/null 2>&1; then
+      if [ -n "$MASTER_TIMESTAMPS_FILE" ]; then
+        echo "⚠️ Warning: Failed to dump Master Gist metadata. Freshness/unfavorite filters disabled for this slot."
+        rm -f "$MASTER_TIMESTAMPS_FILE"
+        MASTER_TIMESTAMPS_FILE=""
+      fi
+    fi
   fi
 
   flush_pending_skips() {
@@ -649,8 +672,6 @@ done
 if [ $LOOP_COUNT -ge $MAX_LOOPS ]; then
   echo "⚠️ Warning: Reached max loop count ($MAX_LOOPS). Exiting."
 fi
-
-reset_all_slots
 
 echo ""
 echo "=========================================="

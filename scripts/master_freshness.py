@@ -60,6 +60,20 @@ def extract_master_media_timestamps(master_data):
     return result
 
 
+def extract_unavailable_users(master_data):
+    """
+    Master Gist データから is_unavailable == True のアカウント名（小文字・ソート済み）を抽出する。
+    """
+    if not isinstance(master_data, dict):
+        return []
+    user_gists = master_data.get("user_gists", {}) or {}
+    return sorted(
+        u.lower()
+        for u, entry in user_gists.items()
+        if isinstance(entry, dict) and entry.get("is_unavailable") is True
+    )
+
+
 def is_user_stale(username, timestamps_map, min_stale_days, now_ms=None, require_timestamp=False):
     """
     アカウントの最終メディア更新日時から min_stale_days 日以上経過しているかを判定する。
@@ -90,10 +104,15 @@ def main():
 
     p_dump = subparsers.add_parser(
         "dump",
-        help="Fetch Master Gist once and write {user_lower: last_updated_ms} JSON",
+        help="Fetch Master Gist once and write timestamps JSON and/or unavailable users list",
     )
     p_dump.add_argument("-g", "--master-gist-id", required=True, help="Master Gist ID")
-    p_dump.add_argument("-o", "--output", required=True, help="Output JSON file path")
+    p_dump.add_argument("-o", "--output", default=None, help="Output JSON file path for timestamps")
+    p_dump.add_argument(
+        "--unavailable-output",
+        default=None,
+        help="Optional output text file path for is_unavailable usernames (one per line, lowercase)",
+    )
 
     p_check = subparsers.add_parser(
         "check",
@@ -110,11 +129,23 @@ def main():
 
     args = parser.parse_args()
     if args.command == "dump":
+        if not args.output and not args.unavailable_output:
+            print("❌ Error: At least one of --output or --unavailable-output is required.", file=sys.stderr)
+            sys.exit(2)
         _, master_data = fetch_gist_data(args.master_gist_id)
-        ts_map = extract_master_media_timestamps(master_data)
-        with open(args.output, "w", encoding="utf-8") as f:
-            json.dump(ts_map, f, ensure_ascii=False)
-        print(json.dumps({"count": len(ts_map)}))
+        summary = {}
+        if args.output:
+            ts_map = extract_master_media_timestamps(master_data)
+            with open(args.output, "w", encoding="utf-8") as f:
+                json.dump(ts_map, f, ensure_ascii=False)
+            summary["count"] = len(ts_map)
+        if args.unavailable_output:
+            unavailable_users = extract_unavailable_users(master_data)
+            with open(args.unavailable_output, "w", encoding="utf-8") as f:
+                if unavailable_users:
+                    f.write("\n".join(unavailable_users) + "\n")
+            summary["unavailable_count"] = len(unavailable_users)
+        print(json.dumps(summary))
         sys.exit(0)
 
     if args.command == "check":

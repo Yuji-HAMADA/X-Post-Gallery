@@ -506,6 +506,8 @@ def main():
         print(f"❌ Error: Failed to fetch valid master data from Gist ({gist_id}).")
         sys.exit(1)
 
+    original_json = json.dumps(master_data, ensure_ascii=False, indent=2)
+
     sorted_data, pinned, unpinned, sort_keys = sort_master_gallery(
         master_data,
         fetch_child=not args.no_fetch_child,
@@ -528,11 +530,16 @@ def main():
         print("\n✨ Dry-run completed. No changes written to Gist.")
         return
 
+    sorted_json = json.dumps(sorted_data, ensure_ascii=False, indent=2)
+    if sorted_json == original_json:
+        print("\nℹ️ Master Gist is already sorted and up-to-date. Skipped Gist update.")
+        return
+
     print(f"\n☁️ Master Gist ({gist_id}) を更新中 ({filename})...")
     fd, tmp_file = tempfile.mkstemp(suffix=".json")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(sorted_data, f, ensure_ascii=False, indent=2)
+            f.write(sorted_json)
         res = subprocess.run(
             ["gh", "gist", "edit", gist_id, "-f", filename, tmp_file],
             capture_output=True,
@@ -551,7 +558,7 @@ def main():
             if local_asset_path.parent.exists():
                 tmp_asset = local_asset_path.with_suffix(f".json.tmp.{os.getpid()}")
                 with open(tmp_asset, "w", encoding="utf-8") as f:
-                    json.dump(sorted_data, f, ensure_ascii=False, indent=2)
+                    f.write(sorted_json)
                 os.replace(tmp_asset, local_asset_path)
         else:
             print(f"❌ Failed to update Master Gist: {res.stderr}")

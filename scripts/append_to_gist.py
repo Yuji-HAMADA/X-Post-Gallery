@@ -452,9 +452,9 @@ def has_unavailable_changed(initial_unavailable_map, new_user_gists):
     """
     MASTER_GIST 内の user_gists の is_unavailable フラグに変更があるかを判定する。
     """
-    if len(initial_unavailable_map) != len(new_user_gists):
-        return True
-    for u, new_entry in new_user_gists.items():
+    all_keys = set(initial_unavailable_map.keys()) | set(new_user_gists.keys())
+    for u in all_keys:
+        new_entry = new_user_gists.get(u)
         new_val = bool(new_entry.get("is_unavailable", False)) if isinstance(new_entry, dict) else False
         old_val = bool(initial_unavailable_map.get(u, False))
         if new_val != old_val:
@@ -970,6 +970,12 @@ def process_multi_user_append(
             if observed_pinned_ids_by_user
             else None
         )
+        existing_entry = user_gists_map.get(canonical_user)
+        was_unavailable = (
+            bool(existing_entry.get("is_unavailable", False))
+            if isinstance(existing_entry, dict)
+            else False
+        )
         pin_only_update = False
 
         if from_scratch:
@@ -998,7 +1004,10 @@ def process_multi_user_append(
                 or current_master.get("media_urls") != desired_master.get("media_urls")
                 or bool(current_master.get("is_pinned", False)) != bool(desired_master.get("is_pinned", False))
             )
-            if merged == existing and not master_thumb_differs:
+            # 新規投稿0件・ピン状態変化なし・URLリフレッシュなし・取得不可解除なしなら無変更としてスキップ
+            if merged == existing and not was_unavailable and (
+                (len(tweets) == 0 and not pin_changed) or not master_thumb_differs
+            ):
                 continue
             pin_only_update = (added_new == 0 and len(tweets) == 0)
             migrated_count += added_new
@@ -1019,7 +1028,6 @@ def process_multi_user_append(
         else:
             final_id = promote_gist_id
 
-        existing_entry = user_gists_map.get(canonical_user)
         now_ms = int(time.time() * 1000)
         user_is_candidate = False
         if isinstance(existing_entry, dict):
@@ -1041,12 +1049,13 @@ def process_multi_user_append(
         entry_data = {
             "gist_id": final_id,
             "priority_updated_at": user_priority,
-            "last_media_updated_at": (
-                old_last_media_updated_at
-                if (pin_only_update and old_last_media_updated_at)
-                else now_ms
-            ),
         }
+        if pin_only_update:
+            # 0件保存（ピン変更・取得不可解除のみ）では last_media_updated_at を新規時刻へ進めない
+            if old_last_media_updated_at:
+                entry_data["last_media_updated_at"] = old_last_media_updated_at
+        else:
+            entry_data["last_media_updated_at"] = now_ms
         if user_is_candidate:
             entry_data["is_candidate"] = True
         if user_has_video:
@@ -1180,12 +1189,17 @@ def main():
     refresh_urls = False
     skip_ids_file = None
     prefetched_child_gists = {}
+    prefetched_existing_tweets = None
+    prefetched_user_entry = None
     if not skip_extract:
         if args.from_scratch:
             args.stop_on_existing = False
             skip_ids_file = write_skip_ids_file([])
+            if args.user:
+                _, prefetched_user_entry = find_user_gist_entry(full_data.get("user_gists", {}), args.user)
         elif args.user:
             canonical_user, user_entry = find_user_gist_entry(full_data.get("user_gists", {}), args.user)
+            prefetched_user_entry = user_entry
             ug_id = get_gist_id_from_entry(user_entry)
             if ug_id:
                 p_filename, p_data = fetch_gist_data(ug_id)
@@ -1195,8 +1209,15 @@ def main():
                     "is_modified": False,
                 }
                 existing = get_user_tweets(p_data, canonical_user)
+                deleted_ids_set = {str(x) for x in (p_data.get("deleted_ids") or []) if x}
+                prefetched_existing_tweets = (
+                    [t for t in existing if str(t.get("id_str") or t.get("id") or "") not in deleted_ids_set]
+                    if deleted_ids_set
+                    else existing
+                )
             else:
                 existing = []
+                prefetched_existing_tweets = []
             if args.platform == "instagram" and needs_instagram_url_refresh(existing, check_limit=args.num):
                 print(f"🔄 [Instagram] Expiring signed CDN URLs detected for @{args.user}. Refreshing URLs in-place...")
                 refresh_urls = True
@@ -1232,12 +1253,6 @@ def main():
         else False
     )
 
-    platform = getattr(args, "platform", "x")
-    if platform not in ("x", "instagram", "tiktok"):
-        platform = "x"
-    if platform in ("instagram", "tiktok"):
-        os.environ["PLATFORM"] = platform
-
     observed_pinned_ids = None
     if not skip_extract:
         try:
@@ -1249,15 +1264,26 @@ def main():
             observed_pinned_ids = read_observed_pinned_ids(platform, args.user)
 
     new_tweets = parse_tweets_js(platform=platform) if platform in ("instagram", "tiktok") else parse_tweets_js()
+    was_unavailable = (
+        isinstance(prefetched_user_entry, dict)
+        and bool(prefetched_user_entry.get("is_unavailable", False))
+    )
+    pin_would_change = False
+    if args.user and observed_pinned_ids is not None and prefetched_existing_tweets is not None:
+        _, pin_would_change = sync_pinned_flags(prefetched_existing_tweets, observed_pinned_ids)
+
+    # 0件保存時は、事前取得済みの既存データと照合してピン変更・取得不可解除のいずれも不要なら即座に終了（無駄な Master/Queue Gist 再フェッチを削減）
+    if not new_tweets and not args.from_scratch:
+        if not args.user or (not pin_would_change and not was_unavailable):
+            print("✅ No new tweets.")
+            write_fetch_result(args.user, 0, status="no_new_tweets")
+            sys.exit(0)
+
     observed_pinned_map = (
         {args.user.lower(): observed_pinned_ids}
-        if (args.user and observed_pinned_ids is not None)
+        if (args.user and (observed_pinned_ids is not None or was_unavailable))
         else None
     )
-    if not new_tweets and not observed_pinned_map:
-        print("✅ No new tweets.")
-        write_fetch_result(args.user, 0, status="no_new_tweets")
-        sys.exit(0)
 
     # --- 防御策: 保存直前の最新マスターGist再フェッチと削除検知 ---
     # クロール中に他ユーザーの追加・削除があった場合の上書き競合を防ぐため最新マスターGistを取得
@@ -1333,12 +1359,16 @@ def main():
             "User Gist ID changed"
             if gists_changed
             else (
-                f"Latest thumbnail updated for @{args.user}"
-                if tweets_changed and args.user
+                f"Cleared unavailable flag for @{args.user}"
+                if unavailable_changed and args.user and not tweets_changed and not media_updated_changed
                 else (
-                    f"Media timestamp updated for @{args.user}"
-                    if media_updated_changed and args.user
-                    else "Timeline batch posts updated"
+                    f"Latest thumbnail updated for @{args.user}"
+                    if tweets_changed and args.user
+                    else (
+                        f"Media timestamp updated for @{args.user}"
+                        if media_updated_changed and args.user
+                        else "Timeline batch posts updated"
+                    )
                 )
             )
         )
