@@ -124,6 +124,28 @@ class GalleryViewModel extends ChangeNotifier {
   Map<String, int> _userPriorities = {};
   Map<String, int> get userPriorities => _userPriorities;
 
+  /// [JA] 現在ピン留め中のアカウント一覧（favorites.json 同期用）
+  /// [EN] List of currently pinned accounts (synced via favorites.json)
+  List<String> get pinnedUsers => _userPriorities.entries
+      .where((e) => e.value > 0)
+      .map((e) => e.key)
+      .toList();
+
+  Map<String, int> _remapPrioritiesToCanonical(
+    Map<String, int> raw,
+    Iterable<String> canonicalKeys,
+  ) {
+    final canonicalByLower = <String, String>{
+      for (final k in canonicalKeys) k.toLowerCase(): k,
+    };
+    final result = <String, int>{};
+    for (final entry in raw.entries) {
+      final canonical = canonicalByLower[entry.key.toLowerCase()] ?? entry.key;
+      result[canonical] = entry.value;
+    }
+    return result;
+  }
+
   MapEntry<String, V>? _findEntryIgnoreCase<V>(Map<String, V> map, String key) {
     if (map.containsKey(key)) {
       return MapEntry(key, map[key] as V);
@@ -316,9 +338,25 @@ class GalleryViewModel extends ChangeNotifier {
       _items = data.items;
       _userName = data.userName;
       _userGists = data.userGists;
-      _userPriorities = data.userPriorities;
       _userGistEntries = data.userGistEntries;
-      await _repository.saveUserPriorities(_userPriorities);
+
+      // ピン留めは SharedPreferences + favorites.json を正とする。
+      // ローカル未保存の初回のみマスターGistの priority_updated_at > 0 を自動移行する。
+      final hasLocalPins = await _repository.hasSavedUserPriorities();
+      if (hasLocalPins) {
+        final localPins = await _repository.loadUserPriorities();
+        _userPriorities = _remapPrioritiesToCanonical(
+          localPins,
+          data.userGists.keys,
+        );
+      } else {
+        _userPriorities = {
+          for (final e in data.userPriorities.entries)
+            if (e.value > 0) e.key: e.value,
+        };
+        await _repository.saveUserPriorities(_userPriorities);
+      }
+
       _favoriteUsers = await _repository.loadFavoriteUsers();
       _manuallyAddedFavorites = await _repository.loadManuallyAddedFavorites();
       _status = GalleryStatus.authenticated;
@@ -501,6 +539,7 @@ class GalleryViewModel extends ChangeNotifier {
 
       final payload = <String, dynamic>{
         'favorite_users': mergedFavorites.toList(),
+        'pinned_users': pinnedUsers,
         if (remainingAutoUnfavorited.isNotEmpty)
           'auto_unfavorited_users': remainingAutoUnfavorited,
       };
@@ -525,7 +564,10 @@ class GalleryViewModel extends ChangeNotifier {
         return gistId;
       }
     } else {
-      final content = jsonEncode({'favorite_users': _favoriteUsers.toList()});
+      final content = jsonEncode({
+        'favorite_users': _favoriteUsers.toList(),
+        'pinned_users': pinnedUsers,
+      });
       gistId = await _githubService.createGist(
         filename: 'favorites.json',
         content: content,
@@ -564,6 +606,26 @@ class GalleryViewModel extends ChangeNotifier {
       _manuallyAddedFavorites = {};
       await _repository.saveFavoriteUsers(users);
       await _repository.saveManuallyAddedFavorites(const {});
+
+      // favorites.json に pinned_users が含まれている場合はピン留め状態も同期復元する
+      // （未対応の旧 favorites.json 読み込み時は既存のローカルピン留めを保持）
+      if (data.containsKey('pinned_users') && data['pinned_users'] is List) {
+        final rawPinned = (data['pinned_users'] as List)
+            .map((e) => e.toString().trim().replaceFirst(RegExp(r'^@+'), ''))
+            .where((u) => u.isNotEmpty);
+        final nextPriorities = <String, int>{};
+        final seenLower = <String>{};
+        for (final u in rawPinned) {
+          final lower = u.toLowerCase();
+          if (seenLower.add(lower)) {
+            final canonical = getCanonicalUsername(u) ?? u;
+            nextPriorities[canonical] = 1;
+          }
+        }
+        _userPriorities = nextPriorities;
+        await _repository.saveUserPriorities(_userPriorities);
+      }
+
       await _repository.saveFavoritesGistId(gistId);
       await cleanupCandidateFlagsForFavorites();
       notifyListeners();
@@ -925,8 +987,9 @@ class GalleryViewModel extends ChangeNotifier {
   bool isPinned(String username) =>
       (_findEntryIgnoreCase(_userPriorities, username)?.value ?? 0) > 0;
 
-  /// [JA] ユーザーの優先順位タイムスタンプを更新してマスターGistへ反映する共通処理
-  /// [EN] Shared helper to update a user's priority timestamp and persist to master Gist
+  /// [JA] ユーザーのピン留め状態をローカル SharedPreferences へ保存する共通処理
+  ///      （マスターGistは書き換えず、favorites.json 経由で同期する）
+  /// [EN] Shared helper to update a user's pin state locally in SharedPreferences
   Future<bool> _setUserPriority(String username, int newPriority) async {
     final canonical = getCanonicalUsername(username) ?? username;
     final lower = canonical.toLowerCase();
@@ -934,16 +997,9 @@ class GalleryViewModel extends ChangeNotifier {
       _userPriorities.entries.where((e) => e.key.toLowerCase() != lower),
     )..[canonical] = newPriority;
 
-    final currentEntry = _userGistEntries[canonical];
-    _userGistEntries = Map<String, UserGistEntry>.fromEntries(
-      _userGistEntries.entries.where((e) => e.key.toLowerCase() != lower),
-    )..[canonical] =
-        (currentEntry ?? UserGistEntry(gistId: _userGists[canonical] ?? ''))
-            .copyWith(priorityUpdatedAt: newPriority);
-
     await _repository.saveUserPriorities(_userPriorities);
     notifyListeners();
-    return await _saveMasterGist();
+    return true;
   }
 
   /// [JA] ピン留めのトグル処理: ピン留め中なら解除（0にリセット）、未ピン留めなら最上位に固定

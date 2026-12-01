@@ -97,8 +97,7 @@ class GalleryRepository {
         final cached = await getCachedData();
         if (cached != null) {
           debugPrint("Using cached data (updated_at: $remoteUpdatedAt)");
-          final galleryData = _parseGalleryData(cached);
-          return await _mergeLocalPriorities(galleryData);
+          return _parseGalleryData(cached);
         }
       }
     }
@@ -121,40 +120,10 @@ class GalleryRepository {
           debugPrint("Cache save failed: $e");
         }
       }
-      final galleryData = _parseGalleryData(jsonStr);
-      return await _mergeLocalPriorities(galleryData);
+      return _parseGalleryData(jsonStr);
     } else {
       throw Exception(AppLocalizations.current.invalidGistIdError);
     }
-  }
-
-  /// [JA] ローカル SharedPreferences のピン留め状態をマスターデータとマージする
-  /// マスターGist（リモート）の priority_updated_at を優先し、リモートに存在しないキーのみローカルで補完する
-  Future<GalleryData> _mergeLocalPriorities(GalleryData data) async {
-    final localPriorities = await loadUserPriorities();
-    if (localPriorities.isEmpty) {
-      return data;
-    }
-    final mergedPriorities = Map<String, int>.from(data.userPriorities);
-    final localLowerMap = {
-      for (final e in localPriorities.entries) e.key.toLowerCase(): e.value,
-    };
-    for (final key in data.userGists.keys) {
-      final lower = key.toLowerCase();
-      // リモート側に priority が未設定の場合のみローカルから補完
-      if (!data.userPriorities.containsKey(key) && localLowerMap.containsKey(lower)) {
-        mergedPriorities[key] = localLowerMap[lower]!;
-      }
-    }
-    // ローカル SharedPreferences もリモートの最新状態に同期
-    await saveUserPriorities(mergedPriorities);
-    return GalleryData(
-      userName: data.userName,
-      items: data.items,
-      userGists: data.userGists,
-      userPriorities: mergedPriorities,
-      userGistEntries: data.userGistEntries,
-    );
   }
 
   GalleryData _parseGalleryData(String jsonStr) {
@@ -501,6 +470,12 @@ class GalleryRepository {
   Future<void> saveFavoritesGistId(String gistId) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_scopedKey(_keyFavoritesGistId), gistId);
+  }
+
+  /// [JA] ローカル SharedPreferences にピン留め状態が既に保存されているか（初回移行判定用）
+  Future<bool> hasSavedUserPriorities() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.containsKey(_scopedKey(_keyUserPriorities));
   }
 
   /// [JA] ローカル SharedPreferences からピン留め（優先度）マップを読み込む
