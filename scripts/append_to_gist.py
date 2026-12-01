@@ -32,7 +32,13 @@ TIKTOK_URL_REFRESH_BUFFER_SECONDS = 12 * 3600    # TikTokサムネイル/画像U
 TIKTOK_VIDEO_URL_REFRESH_BUFFER_SECONDS = 3 * 3600  # TikTok動画URL (寿命~6時間) の事前リフレッシュ閾値（残り3時間）
 USER_PATTERN = re.compile(r"^@([^:]+):")
 
+def normalize_platform(platform="x"):
+    """プラットフォーム識別子を x / instagram / tiktok に正規化する"""
+    p = str(platform or "x").strip().lower()
+    return p if p in ("x", "instagram", "tiktok") else "x"
+
 def get_result_file_for_platform(platform="x"):
+    platform = normalize_platform(platform)
     if platform == "instagram":
         return IG_RESULT_FILE
     if platform == "tiktok":
@@ -40,11 +46,21 @@ def get_result_file_for_platform(platform="x"):
     return RESULT_FILE
 
 def get_tweets_js_for_platform(platform="x"):
+    platform = normalize_platform(platform)
     if platform == "instagram":
         return IG_TWEETS_JS
     if platform == "tiktok":
         return TIKTOK_TWEETS_JS
     return TWEETS_JS
+
+def get_master_asset_path_for_platform(platform="x"):
+    """プラットフォーム別のローカルマスターミラーパスを返す"""
+    platform = normalize_platform(platform)
+    if platform == "instagram":
+        return "assets/data/data_instagram.json"
+    if platform == "tiktok":
+        return "assets/data/data_tiktok.json"
+    return "assets/data/data.json"
 
 def write_fetch_result(user, tweets_saved, status="ok", platform=None):
     """クローラーの取得結果（保存ツイート数など）をメタデータファイルに書き出す"""
@@ -500,12 +516,7 @@ def mark_user_unavailable(master_gist_id, username, platform="x"):
         print(f"🚨 ABORTED Master Gist unavailable update: {err_msg}", file=sys.stderr)
         return False
 
-    if platform == "instagram":
-        output_file = "assets/data/data_instagram.json"
-    elif platform == "tiktok":
-        output_file = "assets/data/data_tiktok.json"
-    else:
-        output_file = "assets/data/data.json"
+    output_file = get_master_asset_path_for_platform(platform)
     write_master_gist_safely(master_gist_id, gist_filename, master_data, output_file)
     print(f"🚫 Marked @{canonical_user} as is_unavailable=True in Master Gist.")
     return True
@@ -1159,9 +1170,7 @@ def write_master_gist_safely(gist_id, gist_filename, final_output, local_asset_p
 
 def main():
     args = parse_args()
-    platform = getattr(args, "platform", "x")
-    if platform not in ("x", "instagram", "tiktok"):
-        platform = "x"
+    platform = normalize_platform(getattr(args, "platform", "x"))
     if platform in ("instagram", "tiktok"):
         os.environ["PLATFORM"] = platform
 
@@ -1334,12 +1343,7 @@ def main():
         initial_gist_cache=prefetched_child_gists,
         observed_pinned_ids_by_user=observed_pinned_map,
     )
-    if platform == "instagram":
-        output_file = "assets/data/data_instagram.json"
-    elif platform == "tiktok":
-        output_file = "assets/data/data_tiktok.json"
-    else:
-        output_file = "assets/data/data.json"
+    output_file = get_master_asset_path_for_platform(platform)
 
     # 所属 Gist ID・最終メディア更新日時・is_unavailable・対象ユーザーの最新ツイート（サムネイル/日時）に変化がある場合に MASTER_GIST を更新
     gists_changed = has_user_gists_id_changed(initial_user_gists, final_output.get("user_gists", {}))

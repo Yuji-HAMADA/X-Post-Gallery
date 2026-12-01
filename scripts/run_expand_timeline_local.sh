@@ -9,16 +9,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$PROJECT_DIR"
 
-# --- 1. 仮想環境の有効化 ---
-if [ -d "$PROJECT_DIR/venv" ]; then
-  source "$PROJECT_DIR/venv/bin/activate"
-else
-  echo "❌ Error: Virtual environment $PROJECT_DIR/venv not found."
-  exit 1
-fi
-
-# --- 2. 環境変数・プラットフォーム解決 ---
+# --- 1. 環境変数・プラットフォーム・仮想環境の解決 ---
 source "$SCRIPT_DIR/platform_env.sh"
+resolve_venv_python "$PROJECT_DIR"
 load_project_env "$PROJECT_DIR"
 resolve_platform_env "$PROJECT_DIR"
 
@@ -53,4 +46,4 @@ echo "  Master Gist ID : $MASTER_GIST_ID"
 echo "=================================================="
 
 # --- 4. タイムライン収集スクリプトの実行 ---
-"$PROJECT_DIR/venv/bin/python" "$PROJECT_DIR/scripts/expand_timeline_candidates.py" --platform "$PLATFORM" -g "$MASTER_GIST_ID" "$@"
+"$PYTHON_BIN" "$PROJECT_DIR/scripts/expand_timeline_candidates.py" --platform "$PLATFORM" -g "$MASTER_GIST_ID" "$@"

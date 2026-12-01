@@ -516,38 +516,58 @@ class GalleryRepository {
     );
   }
 
-  Future<int> _loadColumnCount(String key, {String? fallbackKey}) async {
+  /// [JA] SharedPreferences から安全に設定値を読み込む共通ヘルパー
+  /// [EN] Shared helper to safely read a preference with fallback
+  Future<T> _readPrefs<T>(
+    T defaultValue,
+    String label,
+    T? Function(SharedPreferences prefs) reader,
+  ) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final count = prefs.getInt(key) ??
-          (fallbackKey != null ? prefs.getInt(fallbackKey) : null);
-      if (count != null && count >= 1 && count <= 3) {
-        return count;
-      }
+      final value = reader(prefs);
+      if (value != null) return value;
     } catch (e) {
       if (!e.toString().contains('Binding has not yet been initialized')) {
-        debugPrint(
-            'Error loading column count ($key) from SharedPreferences: $e');
+        debugPrint('Error loading $label from SharedPreferences: $e');
       }
     }
-    return defaultGridColumnCount;
+    return defaultValue;
   }
 
-  Future<void> _saveColumnCount(String key, int count,
-      {String? mirrorKey}) async {
+  /// [JA] SharedPreferences へ安全に設定値を書き込む共通ヘルパー
+  /// [EN] Shared helper to safely write a preference
+  Future<void> _writePrefs(
+    String label,
+    Future<void> Function(SharedPreferences prefs) writer,
+  ) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setInt(key, count);
-      if (mirrorKey != null) {
-        await prefs.setInt(mirrorKey, count);
-      }
+      await writer(prefs);
     } catch (e) {
       if (!e.toString().contains('Binding has not yet been initialized')) {
-        debugPrint(
-            'Error saving column count ($key) to SharedPreferences: $e');
+        debugPrint('Error saving $label to SharedPreferences: $e');
       }
     }
   }
+
+  Future<int> _loadColumnCount(String key, {String? fallbackKey}) => _readPrefs(
+    defaultGridColumnCount,
+    'column count ($key)',
+    (prefs) {
+      final count = prefs.getInt(key) ??
+          (fallbackKey != null ? prefs.getInt(fallbackKey) : null);
+      return (count != null && count >= 1 && count <= 3) ? count : null;
+    },
+  );
+
+  Future<void> _saveColumnCount(String key, int count, {String? mirrorKey}) =>
+      _writePrefs('column count ($key)', (prefs) async {
+        await prefs.setInt(key, count);
+        if (mirrorKey != null) {
+          await prefs.setInt(mirrorKey, count);
+        }
+      });
 
   /// [JA] メインギャラリー（Favorite, Users, Candidate）のグリッド列数を読み込む（1, 2, 3 のいずれか。デフォルト2）
   Future<int> loadMainGridColumnCount() => _loadColumnCount(
@@ -572,130 +592,86 @@ class GalleryRepository {
   Future<void> saveGridColumnCount(int count) => saveMainGridColumnCount(count);
 
   /// [JA] 行の高さ基準（'shortest' または 'tallest'）を読み込む
-  Future<String> loadRowHeightMode() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
+  Future<String> loadRowHeightMode() => _readPrefs(
+    defaultRowHeightMode,
+    'row height mode',
+    (prefs) {
       final mode = prefs.getString(_keyRowHeightMode);
-      if (mode == 'shortest' || mode == 'tallest') {
-        return mode!;
-      }
-    } catch (e) {
-      if (!e.toString().contains('Binding has not yet been initialized')) {
-        debugPrint('Error loading row height mode from SharedPreferences: $e');
-      }
-    }
-    return defaultRowHeightMode;
-  }
+      return (mode == 'shortest' || mode == 'tallest') ? mode : null;
+    },
+  );
 
   /// [JA] 行の高さ基準をローカル SharedPreferences に保存する
-  Future<void> saveRowHeightMode(String mode) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_keyRowHeightMode, mode);
-    } catch (e) {
-      if (!e.toString().contains('Binding has not yet been initialized')) {
-        debugPrint('Error saving row height mode to SharedPreferences: $e');
-      }
-    }
-  }
+  Future<void> saveRowHeightMode(String mode) =>
+      _writePrefs('row height mode', (prefs) => prefs.setString(_keyRowHeightMode, mode));
 
   /// [JA] ランダム表示形式（'horizontal' または 'vertical'）を読み込む
-  Future<String> loadRandomViewMode() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
+  Future<String> loadRandomViewMode() => _readPrefs(
+    defaultRandomViewMode,
+    'random view mode',
+    (prefs) {
       final mode = prefs.getString(_keyRandomViewMode);
-      if (mode == randomViewModeHorizontal || mode == randomViewModeVertical) {
-        return mode!;
-      }
-    } catch (e) {
-      if (!e.toString().contains('Binding has not yet been initialized')) {
-        debugPrint('Error loading random view mode from SharedPreferences: $e');
-      }
-    }
-    return defaultRandomViewMode;
-  }
+      return (mode == randomViewModeHorizontal || mode == randomViewModeVertical)
+          ? mode
+          : null;
+    },
+  );
 
   /// [JA] ランダム表示形式をローカル SharedPreferences に保存する
-  Future<void> saveRandomViewMode(String mode) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_keyRandomViewMode, mode);
-    } catch (e) {
-      if (!e.toString().contains('Binding has not yet been initialized')) {
-        debugPrint('Error saving random view mode to SharedPreferences: $e');
-      }
-    }
-  }
+  Future<void> saveRandomViewMode(String mode) => _writePrefs(
+    'random view mode',
+    (prefs) => prefs.setString(_keyRandomViewMode, mode),
+  );
 
   /// [JA] ランダム表示の期間フィルタ条件を読み込む
-  Future<RandomDateFilter> loadRandomDateFilter() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
+  Future<RandomDateFilter> loadRandomDateFilter() => _readPrefs(
+    const RandomDateFilter.all(),
+    'random date filter',
+    (prefs) {
       final raw = prefs.getString(_keyRandomDateFilter);
-      if (raw != null && raw.isNotEmpty) {
-        final decoded = json.decode(raw);
-        if (decoded is Map<String, dynamic>) {
-          return RandomDateFilter.fromJson(decoded);
-        }
-      }
-    } catch (e) {
-      if (!e.toString().contains('Binding has not yet been initialized')) {
-        debugPrint('Error loading random date filter from SharedPreferences: $e');
-      }
-    }
-    return const RandomDateFilter.all();
-  }
+      if (raw == null || raw.isEmpty) return null;
+      final decoded = json.decode(raw);
+      return decoded is Map<String, dynamic>
+          ? RandomDateFilter.fromJson(decoded)
+          : null;
+    },
+  );
 
   /// [JA] ランダム表示の期間フィルタ条件をローカル SharedPreferences に保存する
-  Future<void> saveRandomDateFilter(RandomDateFilter filter) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_keyRandomDateFilter, json.encode(filter.toJson()));
-    } catch (e) {
-      if (!e.toString().contains('Binding has not yet been initialized')) {
-        debugPrint('Error saving random date filter to SharedPreferences: $e');
-      }
-    }
-  }
+  Future<void> saveRandomDateFilter(RandomDateFilter filter) => _writePrefs(
+    'random date filter',
+    (prefs) => prefs.setString(_keyRandomDateFilter, json.encode(filter.toJson())),
+  );
 
   /// [JA] 非表示に設定されているギャラリータブ一覧を読み込む（Favorites は常に除外）
   /// [EN] Loads hidden gallery tabs from SharedPreferences (Favorites is never hidden)
-  Future<Set<GalleryTab>> loadHiddenGalleryTabs() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
+  Future<Set<GalleryTab>> loadHiddenGalleryTabs() => _readPrefs(
+    <GalleryTab>{},
+    'hidden gallery tabs',
+    (prefs) {
       final keys = prefs.getStringList(_keyHiddenGalleryTabs);
-      if (keys != null) {
-        final result = <GalleryTab>{};
-        for (final key in keys) {
-          final tab = GalleryTab.fromKey(key);
-          if (tab != null && !tab.isAlwaysVisible) {
-            result.add(tab);
-          }
+      if (keys == null) return null;
+      final result = <GalleryTab>{};
+      for (final key in keys) {
+        final tab = GalleryTab.fromKey(key);
+        if (tab != null && !tab.isAlwaysVisible) {
+          result.add(tab);
         }
-        return result;
       }
-    } catch (e) {
-      if (!e.toString().contains('Binding has not yet been initialized')) {
-        debugPrint('Error loading hidden gallery tabs from SharedPreferences: $e');
-      }
-    }
-    return {};
-  }
+      return result;
+    },
+  );
 
   /// [JA] 非表示ギャラリータブ一覧をローカル SharedPreferences に保存する（Favorites は常に除外）
   /// [EN] Saves hidden gallery tabs to SharedPreferences (Favorites is never hidden)
-  Future<void> saveHiddenGalleryTabs(Set<GalleryTab> hiddenTabs) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
+  Future<void> saveHiddenGalleryTabs(Set<GalleryTab> hiddenTabs) => _writePrefs(
+    'hidden gallery tabs',
+    (prefs) {
       final keys = hiddenTabs
           .where((tab) => !tab.isAlwaysVisible)
           .map((tab) => tab.key)
           .toList();
-      await prefs.setStringList(_keyHiddenGalleryTabs, keys);
-    } catch (e) {
-      if (!e.toString().contains('Binding has not yet been initialized')) {
-        debugPrint('Error saving hidden gallery tabs to SharedPreferences: $e');
-      }
-    }
-  }
+      return prefs.setStringList(_keyHiddenGalleryTabs, keys);
+    },
+  );
 }

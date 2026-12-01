@@ -13,12 +13,7 @@ cd "$PROJECT_DIR"
 source "$SCRIPT_DIR/platform_env.sh"
 load_project_env "$PROJECT_DIR"
 resolve_platform_env "$PROJECT_DIR"
-
-# 仮想環境の Python を優先利用
-PYTHON="$PROJECT_DIR/venv/bin/python"
-if [ ! -f "$PYTHON" ]; then
-  PYTHON="python3"
-fi
+resolve_venv_python "$PROJECT_DIR"
 
 # RAM4GB環境に配慮した並列スレッド数（デフォルト2並列）
 SORT_THREADS="${SORT_THREADS:-2}"
@@ -51,5 +46,5 @@ else
 fi
 
 echo "🔄 [$(date '+%Y-%m-%d %H:%M:%S')] Starting Master Gallery Sort ($PLATFORM_LABEL, Memory-optimized)..."
-"$PYTHON" "$SCRIPT_DIR/sort_master_gallery.py" "${ARGS[@]}"
+"$PYTHON_BIN" "$SCRIPT_DIR/sort_master_gallery.py" "${ARGS[@]}"
 echo "✅ [$(date '+%Y-%m-%d %H:%M:%S')] Master Gallery Sort finished."

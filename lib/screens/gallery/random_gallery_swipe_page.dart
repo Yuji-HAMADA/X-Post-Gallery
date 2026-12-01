@@ -976,7 +976,7 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
                 ? const NeverScrollableScrollPhysics()
                 : const BouncingScrollPhysics(),
             onPageChanged: _onPageChanged,
-            itemCount: _historyItems.length + 1, // +1 is the loading indicator/next placeholder
+            itemCount: _historyItems.length + 1, // +1 は次アイテム読込用のローディング枠
             itemBuilder: (context, index) {
               if (index < _historyItems.length) {
                 return DetailImageItem(

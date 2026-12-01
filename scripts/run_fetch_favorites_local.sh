@@ -12,14 +12,7 @@ cd "$PROJECT_DIR"
 source "$SCRIPT_DIR/platform_env.sh"
 load_project_env "$PROJECT_DIR"
 resolve_platform_env "$PROJECT_DIR"
-
-if [ -x "$PROJECT_DIR/venv/bin/python" ]; then
-  source "$PROJECT_DIR/venv/bin/activate"
-  PYTHON_BIN="$PROJECT_DIR/venv/bin/python"
-else
-  echo "❌ Error: Virtual environment $PROJECT_DIR/venv not found."
-  exit 1
-fi
+resolve_venv_python "$PROJECT_DIR"
 
 echo "=========================================="
 echo "🌟 [$(date '+%Y-%m-%d %H:%M:%S')] Favorites Sync & Crawl Started ($PLATFORM_LABEL)"

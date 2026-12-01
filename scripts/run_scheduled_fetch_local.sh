@@ -11,13 +11,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$PROJECT_DIR"
 
-if [ -x "$PROJECT_DIR/venv/bin/python" ]; then
-  source "$PROJECT_DIR/venv/bin/activate"
-  PYTHON_BIN="$PROJECT_DIR/venv/bin/python"
-else
-  echo "❌ Error: Virtual environment $PROJECT_DIR/venv not found."
-  exit 1
-fi
+source "$SCRIPT_DIR/platform_env.sh"
+resolve_venv_python "$PROJECT_DIR"
 
 # --- 引数の先読み（--help / --slot / --platform / --min-stale-days / --unfavorite-stale-days / --num-existing / --account-cooldown 対応） ---
 TARGET_SLOT="auto"
@@ -98,7 +93,6 @@ EOF
 done
 
 # --- 2. .env 読み込み & プラットフォーム解決 ---
-source "$SCRIPT_DIR/platform_env.sh"
 load_project_env "$PROJECT_DIR"
 resolve_platform_env "$PROJECT_DIR"
 

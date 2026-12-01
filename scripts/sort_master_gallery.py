@@ -8,17 +8,35 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone, timedelta
+from datetime import datetime
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
-import time
 
-USER_PATTERN = re.compile(r"^@([^:]+):")
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+
+from append_to_gist import (
+    USER_PATTERN,
+    build_master_thumbnail_entry,
+    check_user_has_video,
+    extract_username,
+    get_gist_id_from_entry,
+    get_master_asset_path_for_platform,
+    get_tweet_sort_key,
+    get_user_tweets,
+    has_media,
+    is_instagram_tweet,
+    is_non_x_tweet,
+    is_tiktok_tweet,
+    select_latest_thumbnail_tweet,
+    select_pinned_or_latest_thumbnail_tweet,
+    snowflake_to_jst_str,
+)
 
 
 def load_token():
@@ -120,191 +138,6 @@ def fetch_gist_json(gist_id):
         return target_name, None
 
 
-def extract_username(tweet):
-    if tweet.get("username"):
-        return tweet["username"]
-    m = USER_PATTERN.match(tweet.get("full_text", ""))
-    if m:
-        return m.group(1).strip()
-    post_url = tweet.get("post_url", "")
-    m2 = re.search(r"x\.com/([^/]+)/status/", post_url)
-    if m2:
-        return m2.group(1)
-    return "Unknown"
-
-
-def snowflake_to_jst_str(snowflake_id):
-    """Snowflake ID から JST 日時文字列 (YYYY-MM-DD HH:mm:ss JST) を生成"""
-    if not snowflake_id:
-        return ""
-    try:
-        val = int(str(snowflake_id))
-        if val > 100000000000:
-            ms = (val >> 22) + 1288834974650
-            jst = timezone(timedelta(hours=9))
-            dt = datetime.fromtimestamp(ms / 1000, tz=jst)
-            return dt.strftime("%Y-%m-%d %H:%M:%S JST")
-    except Exception:
-        pass
-    return ""
-
-
-def is_instagram_tweet(tweet):
-    """投稿オブジェクトが Instagram 由来かどうかを判定する"""
-    if not isinstance(tweet, dict):
-        return False
-    post_url = str(tweet.get("post_url") or "")
-    if "instagram.com/" in post_url:
-        return True
-    for u in tweet.get("media_urls") or []:
-        if "cdninstagram.com" in str(u):
-            return True
-    return False
-
-
-def is_tiktok_tweet(tweet):
-    """投稿オブジェクトが TikTok 由来かどうかを判定する"""
-    if not isinstance(tweet, dict):
-        return False
-    post_url = str(tweet.get("post_url") or "")
-    if "tiktok.com/" in post_url:
-        return True
-    for u in list(tweet.get("media_urls") or []) + list(tweet.get("video_urls") or []):
-        s = str(u)
-        if "tiktokcdn.com" in s or "tiktok.com/" in s:
-            return True
-    return False
-
-
-def is_non_x_tweet(tweet):
-    return is_instagram_tweet(tweet) or is_tiktok_tweet(tweet)
-
-
-def get_tweet_sort_key(tweet):
-    """ツイートの投稿時刻ソートキー（ミリ秒タイムスタンプ）を算出"""
-    if not tweet or not isinstance(tweet, dict):
-        return 0
-    id_str = str(tweet.get("id_str") or tweet.get("id") or "")
-    # Instagram / TikTok、およびピン留めサムネイル代表エントリ（created_at が最新投稿時刻）は created_at を優先
-    prefer_created_at = is_non_x_tweet(tweet) or bool(tweet.get("is_pinned", False))
-    if not prefer_created_at and id_str.isdigit():
-        val = int(id_str)
-        # Snowflake ID のタイムスタンプ部分を抽出 (41 bits)
-        if val > 100000000000:
-            return (val >> 22) + 1288834974650
-    created_at = tweet.get("created_at", "")
-    if created_at:
-        # 1. "YYYY-MM-DD HH:mm:ss JST"
-        m = re.match(r"^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})\s+JST$", created_at)
-        if m:
-            try:
-                dt = datetime.strptime(created_at.replace(" JST", " +0900"), "%Y-%m-%d %H:%M:%S %z")
-                return int(dt.timestamp() * 1000)
-            except Exception:
-                pass
-        # 2. "Wed Oct 10 20:19:24 +0000 2018"
-        try:
-            dt = datetime.strptime(created_at, "%a %b %d %H:%M:%S %z %Y")
-            return int(dt.timestamp() * 1000)
-        except Exception:
-            pass
-        # 3. ISO-8601 (例: "2026-11-15T21:40:33.000Z")
-        try:
-            iso_str = created_at.replace("Z", "+00:00")
-            dt = datetime.fromisoformat(iso_str)
-            return int(dt.timestamp() * 1000)
-        except Exception:
-            pass
-    if not is_non_x_tweet(tweet) and id_str.isdigit():
-        val = int(id_str)
-        if val > 100000000000:
-            return (val >> 22) + 1288834974650
-    return 0
-
-
-def has_media(tweet):
-    if not isinstance(tweet, dict):
-        return False
-    if tweet.get("media_urls") and len(tweet["media_urls"]) > 0:
-        return True
-    if tweet.get("image_url") or tweet.get("media_url") or tweet.get("video_url") or tweet.get("video_urls"):
-        return True
-    return False
-
-
-def check_user_has_video(tweets):
-    """ユーザーのツイート群に動画が含まれているか判定"""
-    if not tweets:
-        return False
-    for t in tweets:
-        if not isinstance(t, dict):
-            continue
-        if t.get("video_url") or t.get("video_urls"):
-            return True
-        media = (t.get("tweet", {}).get("extended_entities", {}).get("media") or
-                 t.get("tweet", {}).get("entities", {}).get("media"))
-        if isinstance(media, list):
-            for m in media:
-                if isinstance(m, dict) and m.get("type") in ("video", "animated_gif"):
-                    return True
-    return False
-
-
-def select_latest_thumbnail_tweet(tweets):
-    """ユーザーの全ツイート群から最新メディアツイートを選出"""
-    if not tweets:
-        return {}
-    media_tweets = [t for t in tweets if has_media(t)]
-    candidate_list = media_tweets if media_tweets else tweets
-    return max(candidate_list, key=get_tweet_sort_key)
-
-
-def select_pinned_or_latest_thumbnail_tweet(tweets):
-    """ピン留めメディア投稿があればその最新、なければ最新メディアツイートを選出"""
-    if not tweets:
-        return {}
-    pinned_media = [t for t in tweets if t.get("is_pinned") is True and has_media(t)]
-    if pinned_media:
-        return max(pinned_media, key=get_tweet_sort_key)
-    return select_latest_thumbnail_tweet(tweets)
-
-
-def build_master_thumbnail_entry(user, tweets):
-    """サムネイルはピン留め優先、並び順用 created_at は最新投稿日時を維持した代表エントリを構築"""
-    if not tweets:
-        return {}
-    latest = select_latest_thumbnail_tweet(tweets)
-    thumb = select_pinned_or_latest_thumbnail_tweet(tweets)
-    if not thumb:
-        return {}
-    master_entry = {
-        "id_str": thumb.get("id_str") or thumb.get("id", ""),
-        "username": user,
-        "media_urls": thumb.get("media_urls", [])[:1],
-    }
-    latest_id = latest.get("id_str") or latest.get("id", "")
-    created_at = latest.get("created_at") or (
-        "" if is_non_x_tweet(latest) else snowflake_to_jst_str(latest_id)
-    )
-    if created_at:
-        master_entry["created_at"] = created_at
-    if thumb.get("post_url"):
-        master_entry["post_url"] = thumb["post_url"]
-    if thumb.get("video_url"):
-        master_entry["video_url"] = thumb["video_url"]
-    if thumb.get("video_urls"):
-        master_entry["video_urls"] = thumb["video_urls"]
-    if thumb.get("is_pinned") is True:
-        master_entry["is_pinned"] = True
-    return master_entry
-
-
-def get_gist_id_from_entry(entry):
-    if isinstance(entry, dict):
-        return entry.get("gist_id")
-    return entry
-
-
 def fetch_child_user_tweets(username, gist_id):
     """子Gistから当該ユーザーの全ツイートを取得"""
     if not gist_id:
@@ -312,17 +145,7 @@ def fetch_child_user_tweets(username, gist_id):
     _, child_data = fetch_gist_json(gist_id)
     if not child_data:
         return []
-    users = child_data.get("users", {})
-    if isinstance(users, dict) and username in users:
-        return users[username].get("tweets", [])
-    # 大文字小文字不問フォールバック
-    u_lower = username.lower()
-    for k, v in users.items():
-        if k.lower() == u_lower and isinstance(v, dict):
-            return v.get("tweets", [])
-    if "tweets" in child_data and isinstance(child_data["tweets"], list):
-        return [t for t in child_data["tweets"] if extract_username(t).lower() == u_lower]
-    return []
+    return get_user_tweets(child_data, username)
 
 
 def sort_master_gallery(master_data, fetch_child=True, max_threads=2):
@@ -548,13 +371,7 @@ def main():
         if res.returncode == 0:
             print("✅ Master Gist のソートおよび最新サムネイル更新が正常に完了しました！")
             platform = os.environ.get("PLATFORM", "x").strip().lower()
-            if platform == "instagram":
-                asset_filename = "data_instagram.json"
-            elif platform == "tiktok":
-                asset_filename = "data_tiktok.json"
-            else:
-                asset_filename = "data.json"
-            local_asset_path = Path("assets/data") / asset_filename
+            local_asset_path = Path(get_master_asset_path_for_platform(platform))
             if local_asset_path.parent.exists():
                 tmp_asset = local_asset_path.with_suffix(f".json.tmp.{os.getpid()}")
                 with open(tmp_asset, "w", encoding="utf-8") as f:

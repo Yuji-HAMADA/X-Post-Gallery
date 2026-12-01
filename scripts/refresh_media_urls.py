@@ -32,6 +32,7 @@ from append_to_gist import (
     fetch_gist_data,
     find_user_gist_entry,
     get_gist_id_from_entry,
+    get_master_asset_path_for_platform,
     get_user_tweets,
     needs_instagram_url_refresh,
     needs_tiktok_url_refresh,
@@ -260,7 +261,10 @@ def persist_refreshed_tiktok_urls(master_gist_id, child_gist_id, canonical_user,
         ok, err_msg = validate_master_gist_update(initial_user_gists, fresh_master_data, platform="tiktok")
         if ok:
             write_master_gist_safely(
-                master_gist_id, master_filename, fresh_master_data, "assets/data/data_tiktok.json"
+                master_gist_id,
+                master_filename,
+                fresh_master_data,
+                get_master_asset_path_for_platform("tiktok"),
             )
             print(f"✅ Master Gist thumbnail updated for @{canonical_user}.")
         else:
