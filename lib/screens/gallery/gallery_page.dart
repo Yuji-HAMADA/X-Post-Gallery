@@ -526,6 +526,9 @@ class _GalleryPageState extends State<GalleryPage> {
                     case 'load_favorites':
                       _loadFavoritesFromGist();
                       break;
+                    case 'refresh_urls':
+                      _handleRefreshCurrentTabUrls();
+                      break;
                     case 'search_user':
                       _handleSearchUser();
                       break;
@@ -574,6 +577,15 @@ class _GalleryPageState extends State<GalleryPage> {
                       child: ListTile(
                         leading: const Icon(Icons.cloud_download),
                         title: Text(l10n.tooltipLoadFromGist),
+                        dense: true,
+                      ),
+                    ),
+                  if (vm.currentSource.supportsUrlRefresh)
+                    PopupMenuItem(
+                      value: 'refresh_urls',
+                      child: ListTile(
+                        leading: const Icon(Icons.sync),
+                        title: Text(l10n.refreshMediaUrls),
                         dense: true,
                       ),
                     ),
@@ -665,6 +677,10 @@ class _GalleryPageState extends State<GalleryPage> {
     required Set<String> selectedIds,
   }) {
     final l10n = AppLocalizations.of(context);
+    final currentSource = context.select<GalleryViewModel, DataSource>(
+      (vm) => vm.currentSource,
+    );
+    final canFetchUser = currentSource.supportsUserFetch;
     final String currentTitle = widget.title ?? '';
     final bool isUserFilter = currentTitle.contains('@');
 
@@ -755,10 +771,14 @@ class _GalleryPageState extends State<GalleryPage> {
             ],
             IconButton(
               icon: const Icon(Icons.add),
-              tooltip: l10n.add,
-              onPressed: () => _handleAppend(
-                user: twitterId,
-              ),
+              tooltip: canFetchUser
+                  ? l10n.add
+                  : l10n.userFetchUnsupported(currentSource.displayName),
+              onPressed: canFetchUser
+                  ? () => _handleAppend(
+                        user: twitterId,
+                      )
+                  : null,
             ),
           ],
         ],
@@ -1030,53 +1050,69 @@ class _GalleryPageState extends State<GalleryPage> {
 
   /// [JA] 現在アクティブなタブ（Favorites / Others / Users / Candidates）のユーザーからランダム選択を開く
   /// [EN] Opens random selection scoped to the currently active root gallery tab
-  Future<void> _openCurrentTabRandomMode({required bool videosOnly}) {
-    final l10n = AppLocalizations.of(context);
-    final vm = context.read<GalleryViewModel>();
+  ({List<String> usernames, String emptyMessage, String tabTitle})
+      _currentTabScope(GalleryViewModel vm, AppLocalizations l10n) {
     if (_currentPage == 0) {
-      return _openRandomMode(
+      return (
         usernames: vm.favoriteUsers.toList(),
         emptyMessage: l10n.noFavoriteUsersRegistered,
         tabTitle: l10n.tabFavorites,
-        videosOnly: videosOnly,
       );
     }
     if (_currentPage == 1) {
-      final usernames = _getAllUsernames(vm.items)
-          .where(
-            (username) =>
-                !vm.favoriteUsers.contains(username) &&
-                !vm.isCandidate(username),
-          )
-          .toList();
-      return _openRandomMode(
-        usernames: usernames,
+      return (
+        usernames: _getAllUsernames(vm.items)
+            .where(
+              (username) =>
+                  !vm.favoriteUsers.contains(username) &&
+                  !vm.isCandidate(username),
+            )
+            .toList(),
         emptyMessage: l10n.noOthersYet,
         tabTitle: l10n.tabOthers,
-        videosOnly: videosOnly,
       );
     }
     if (_currentPage == 2) {
-      final usernames = _getAllUsernames(vm.items)
-          .where((username) => !vm.isCandidate(username))
-          .toList();
-      return _openRandomMode(
-        usernames: usernames,
+      return (
+        usernames: _getAllUsernames(vm.items)
+            .where((username) => !vm.isCandidate(username))
+            .toList(),
         emptyMessage: l10n.userNotFound,
         tabTitle: l10n.tabUsers,
-        videosOnly: videosOnly,
       );
     }
-    final usernames = _getAllUsernames(vm.items)
-        .where(
-          (username) =>
-              !vm.favoriteUsers.contains(username) && vm.isCandidate(username),
-        )
-        .toList();
-    return _openRandomMode(
-      usernames: usernames,
+    return (
+      usernames: _getAllUsernames(vm.items)
+          .where(
+            (username) =>
+                !vm.favoriteUsers.contains(username) &&
+                vm.isCandidate(username),
+          )
+          .toList(),
       emptyMessage: l10n.noCandidatesYet,
       tabTitle: l10n.tabCandidate,
+    );
+  }
+
+  Future<void> _handleRefreshCurrentTabUrls() {
+    final l10n = AppLocalizations.of(context);
+    final vm = context.read<GalleryViewModel>();
+    final scope = _currentTabScope(vm, l10n);
+    return confirmAndQueueUrlRefresh(
+      context,
+      targetLabel: scope.tabTitle,
+      usernames: scope.usernames,
+    );
+  }
+
+  Future<void> _openCurrentTabRandomMode({required bool videosOnly}) {
+    final l10n = AppLocalizations.of(context);
+    final vm = context.read<GalleryViewModel>();
+    final scope = _currentTabScope(vm, l10n);
+    return _openRandomMode(
+      usernames: scope.usernames,
+      emptyMessage: scope.emptyMessage,
+      tabTitle: scope.tabTitle,
       videosOnly: videosOnly,
     );
   }

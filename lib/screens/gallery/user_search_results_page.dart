@@ -174,6 +174,7 @@ class _UserSearchResultsPageState extends State<UserSearchResultsPage> {
         final queryLower = cleanedQuery.toLowerCase();
         final hasExactMatch =
             entries.any((e) => e.key.toLowerCase() == queryLower);
+        final canFetchUser = vm.currentSource.supportsUserFetch;
 
         return Scaffold(
           appBar: AppBar(
@@ -202,8 +203,12 @@ class _UserSearchResultsPageState extends State<UserSearchResultsPage> {
               if (isQueryReady && !hasExactMatch)
                 IconButton(
                   icon: const Icon(Icons.person_add_alt_1),
-                  tooltip: l10n.tooltipAddNewUser(cleanedQuery),
-                  onPressed: () => _verifyAndAddNewUser(cleanedQuery),
+                  tooltip: canFetchUser
+                      ? l10n.tooltipAddNewUser(cleanedQuery)
+                      : l10n.userFetchUnsupported(vm.currentSource.displayName),
+                  onPressed: canFetchUser
+                      ? () => _verifyAndAddNewUser(cleanedQuery)
+                      : null,
                 ),
             ],
           ),
@@ -227,7 +232,9 @@ class _UserSearchResultsPageState extends State<UserSearchResultsPage> {
                           ElevatedButton.icon(
                             icon: const Icon(Icons.person_add_alt_1),
                             label: Text(l10n.tooltipAddNewUser(cleanedQuery)),
-                            onPressed: () => _verifyAndAddNewUser(cleanedQuery),
+                            onPressed: canFetchUser
+                                ? () => _verifyAndAddNewUser(cleanedQuery)
+                                : null,
                           ),
                         ],
                       ),

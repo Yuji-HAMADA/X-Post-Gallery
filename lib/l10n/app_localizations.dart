@@ -46,6 +46,21 @@ class AppLocalizations {
   String get add => isJapanese ? '追加' : 'Add';
   String get load => isJapanese ? '読込' : 'Load';
   String get fetchImages => isJapanese ? '画像取得' : 'Fetch images';
+  String get refreshMediaUrls => isJapanese ? 'URLを更新' : 'Refresh URLs';
+  String get refreshMediaUrlsConfirmTitle =>
+      isJapanese ? 'URL更新を予約' : 'Queue URL Refresh';
+  String refreshMediaUrlsConfirmMessage(String target, int accountCount) =>
+      isJapanese
+          ? '$target（$accountCount件のアカウント）の期限切れメディアURL更新をキューに登録します。次回のクロール実行時に反映されます。'
+          : 'Queue expired media URL refresh for $target ($accountCount account${accountCount == 1 ? '' : 's'}). Updates will be applied on the next crawl.';
+  String refreshMediaUrlsQueued(int accountCount) => isJapanese
+      ? '$accountCount件のアカウントのURL更新をキューに登録しました（次回クロールで反映）'
+      : 'Queued URL refresh for $accountCount account${accountCount == 1 ? '' : 's'} (applied on next crawl)';
+  String get refreshMediaUrlsNoTargets =>
+      isJapanese ? '更新対象のアカウントがありません' : 'No accounts to refresh';
+  String userFetchUnsupported(String source) => isJapanese
+      ? '$source では個別取得に非対応です'
+      : 'Individual fetch is not supported on $source';
   String get gridColumnsLabel => isJapanese ? '列数' : 'Columns';
   String columnsCount(int count) =>
       isJapanese ? '$count列' : '$count Column${count > 1 ? 's' : ''}';

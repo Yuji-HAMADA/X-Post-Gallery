@@ -366,6 +366,8 @@ def has_master_tweets_changed(initial_tweets, new_tweets, target_user):
             return True
         if old_tweet.get("media_urls") != new_tweet.get("media_urls"):
             return True
+        if old_tweet.get("video_url") != new_tweet.get("video_url"):
+            return True
     return False
 
 def find_user_gist_entry(user_gists, user):

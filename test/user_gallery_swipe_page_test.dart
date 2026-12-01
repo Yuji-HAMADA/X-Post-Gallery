@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:x_post_gallery/l10n/app_localizations.dart';
+import 'package:x_post_gallery/models/data_source.dart';
 import 'package:x_post_gallery/models/tweet_item.dart';
 import 'package:x_post_gallery/screens/gallery/user_gallery_swipe_page.dart';
 import 'package:x_post_gallery/services/gallery_repository.dart';
@@ -81,5 +82,64 @@ void main() {
     final addPos = tester.getCenter(find.text('画像取得'));
     expect(addPos.dy < colPos.dy, isTrue);
     expect(colPos.dy < deletePos.dy, isTrue);
+
+    // X では「画像取得」メニュー項目が有効であること
+    final fetchMenuItem = tester.widget<PopupMenuItem<String>>(
+      find.ancestor(
+        of: find.text('画像取得'),
+        matching: find.byType(PopupMenuItem<String>),
+      ),
+    );
+    expect(fetchMenuItem.enabled, isTrue);
+  });
+
+  testWidgets('TikTok ではハンバーガーメニューの「画像取得」が無効化されトーンダウン表示される', (tester) async {
+    final vm = GalleryViewModel(
+      repository: MockGalleryRepoForSwipe(),
+      githubService: MockGitHubServiceForSwipe(),
+    );
+    await vm.switchSource(DataSource.tiktok);
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<GalleryViewModel>.value(
+        value: vm,
+        child: const MaterialApp(
+          locale: Locale('ja'),
+          localizationsDelegates: [
+            AppLocalizations.delegate,
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: UserGallerySwipePage(
+            usernames: ['tiktok_user'],
+            userGistIds: ['tiktok_gist'],
+            initialIndex: 0,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Icons.menu));
+    await tester.pumpAndSettle();
+
+    final fetchTextFinder = find.text('画像取得');
+    expect(fetchTextFinder, findsOneWidget);
+    final fetchMenuItem = tester.widget<PopupMenuItem<String>>(
+      find.ancestor(
+        of: fetchTextFinder,
+        matching: find.byType(PopupMenuItem<String>),
+      ),
+    );
+    expect(fetchMenuItem.enabled, isFalse);
+
+    final ctx = tester.element(fetchTextFinder);
+    final disabledColor = Theme.of(ctx).disabledColor;
+    final fetchIcon = tester.widget<Icon>(find.byIcon(Icons.add));
+    final fetchText = tester.widget<Text>(fetchTextFinder);
+    expect(fetchIcon.color, disabledColor);
+    expect(fetchText.style?.color, disabledColor);
   });
 }

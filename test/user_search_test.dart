@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:x_post_gallery/l10n/app_localizations.dart';
+import 'package:x_post_gallery/models/data_source.dart';
 import 'package:x_post_gallery/models/tweet_item.dart';
 import 'package:x_post_gallery/models/user_gist_entry.dart';
 import 'package:x_post_gallery/screens/gallery/components/user_card.dart';
@@ -286,6 +287,34 @@ void main() {
       await tester.tap(find.byIcon(Icons.close));
       await tester.pumpAndSettle();
       expect(find.text('2文字以上入力してください'), findsOneWidget);
+    });
+
+    testWidgets('TikTok では検索画面の新規ユーザー追加ボタンが無効化（トーンダウン）される', (tester) async {
+      final vm = await createLoadedVm();
+      await vm.switchSource(DataSource.tiktok);
+
+      await tester.pumpWidget(
+        _wrapLocalized(const UserSearchResultsPage(), vm: vm),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField), 'zzz_new');
+      await tester.pumpAndSettle();
+
+      // AppBar の新規追加アイコンボタンが無効であること
+      final appBarAddBtn = tester.widget<IconButton>(
+        find.widgetWithIcon(IconButton, Icons.person_add_alt_1),
+      );
+      expect(appBarAddBtn.onPressed, isNull);
+
+      // 0件時の新規追加ボタンも無効であること
+      final bodyAddBtn = tester.widget<ButtonStyleButton>(
+        find.ancestor(
+          of: find.text('@zzz_new を新規追加'),
+          matching: find.bySubtype<ButtonStyleButton>(),
+        ),
+      );
+      expect(bodyAddBtn.onPressed, isNull);
     });
   });
 }

@@ -395,6 +395,15 @@ class GalleryViewModel extends ChangeNotifier {
     );
   }
 
+  /// [JA] 期限切れ署名付きメディア URL の更新ジョブをフェッチキューへ登録する（Instagram / TikTok）
+  /// [EN] Queues expired signed media URL refresh jobs for the given accounts
+  Future<bool> queueUsersForUrlRefresh(List<String> usernames) async {
+    if (!_currentSource.supportsUrlRefresh || usernames.isEmpty) {
+      return false;
+    }
+    return _githubService.addUsersToRefreshQueue(usernames);
+  }
+
   // --- 選択・削除アクション ---
 
   void toggleSelection(String id) {

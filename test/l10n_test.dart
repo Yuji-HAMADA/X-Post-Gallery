@@ -12,6 +12,21 @@ void main() {
       expect(l10n.cancel, 'キャンセル');
       expect(l10n.delete, '削除');
       expect(l10n.fetchImages, '画像取得');
+      expect(l10n.refreshMediaUrls, 'URLを更新');
+      expect(l10n.refreshMediaUrlsConfirmTitle, 'URL更新を予約');
+      expect(
+        l10n.refreshMediaUrlsConfirmMessage('Favorites', 3),
+        'Favorites（3件のアカウント）の期限切れメディアURL更新をキューに登録します。次回のクロール実行時に反映されます。',
+      );
+      expect(
+        l10n.refreshMediaUrlsQueued(3),
+        '3件のアカウントのURL更新をキューに登録しました（次回クロールで反映）',
+      );
+      expect(l10n.refreshMediaUrlsNoTargets, '更新対象のアカウントがありません');
+      expect(
+        l10n.userFetchUnsupported('TikTok'),
+        'TikTok では個別取得に非対応です',
+      );
       expect(l10n.rowHeightStandardLabel, '行の高さ基準');
       expect(l10n.rowHeightShortest, '最小縦幅');
       expect(l10n.rowHeightTallest, '最大縦幅');
@@ -99,6 +114,25 @@ void main() {
       expect(l10n.cancel, 'Cancel');
       expect(l10n.delete, 'Delete');
       expect(l10n.fetchImages, 'Fetch images');
+      expect(l10n.refreshMediaUrls, 'Refresh URLs');
+      expect(l10n.refreshMediaUrlsConfirmTitle, 'Queue URL Refresh');
+      expect(
+        l10n.refreshMediaUrlsConfirmMessage('Favorites', 3),
+        'Queue expired media URL refresh for Favorites (3 accounts). Updates will be applied on the next crawl.',
+      );
+      expect(
+        l10n.refreshMediaUrlsConfirmMessage('@sample', 1),
+        'Queue expired media URL refresh for @sample (1 account). Updates will be applied on the next crawl.',
+      );
+      expect(
+        l10n.refreshMediaUrlsQueued(1),
+        'Queued URL refresh for 1 account (applied on next crawl)',
+      );
+      expect(l10n.refreshMediaUrlsNoTargets, 'No accounts to refresh');
+      expect(
+        l10n.userFetchUnsupported('TikTok'),
+        'Individual fetch is not supported on TikTok',
+      );
       expect(l10n.rowHeightStandardLabel, 'Row Height Basis');
       expect(l10n.rowHeightShortest, 'Minimum Height');
       expect(l10n.rowHeightTallest, 'Maximum Height');

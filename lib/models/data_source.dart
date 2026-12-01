@@ -46,6 +46,15 @@ extension DataSourceX on DataSource {
     }
   }
 
+  /// [JA] 個別アカウント単位の手動画像取得（フェッチキュー投入）に対応しているか
+  /// [EN] Whether per-account manual fetch queueing is supported on this source
+  bool get supportsUserFetch => this != DataSource.tiktok;
+
+  /// [JA] 期限切れ署名付きメディア URL の更新キュー登録に対応しているか
+  /// [EN] Whether queueing expired signed media URL refreshes is supported on this source
+  bool get supportsUrlRefresh =>
+      this == DataSource.instagram || this == DataSource.tiktok;
+
   /// [JA] ユーザープロフィールURLを生成
   String profileUrl(String username) {
     final cleaned = username.startsWith('@') ? username.substring(1) : username;

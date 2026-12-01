@@ -268,6 +268,9 @@ class _UserGallerySwipePageState extends State<UserGallerySwipePage> {
         final username = _currentUsername;
         final gistId = _currentGistId;
         final isSelectionMode = vm.isSelectionMode;
+        final canFetchUser = vm.currentSource.supportsUserFetch;
+        final canRefreshUrls = vm.currentSource.supportsUrlRefresh;
+        final disabledColor = Theme.of(context).disabledColor;
         final l10n = AppLocalizations.of(context);
 
         return Scaffold(
@@ -333,7 +336,18 @@ class _UserGallerySwipePageState extends State<UserGallerySwipePage> {
                   onSelected: (value) {
                     switch (value) {
                       case 'append':
-                        _handleAppend(username);
+                        if (canFetchUser) {
+                          _handleAppend(username);
+                        }
+                        break;
+                      case 'refresh_urls':
+                        if (canRefreshUrls) {
+                          confirmAndQueueUrlRefresh(
+                            context,
+                            targetLabel: '@$username',
+                            usernames: [username],
+                          );
+                        }
                         break;
                       case 'random_all':
                         _openAccountRandomMode(username, videosOnly: false);
@@ -355,14 +369,34 @@ class _UserGallerySwipePageState extends State<UserGallerySwipePage> {
                   itemBuilder: (context) => [
                     PopupMenuItem(
                       value: 'append',
+                      enabled: canFetchUser,
                       child: Row(
                         children: [
-                          const Icon(Icons.add),
+                          Icon(
+                            Icons.add,
+                            color: canFetchUser ? null : disabledColor,
+                          ),
                           const SizedBox(width: 8),
-                          Text(l10n.fetchImages),
+                          Text(
+                            l10n.fetchImages,
+                            style: canFetchUser
+                                ? null
+                                : TextStyle(color: disabledColor),
+                          ),
                         ],
                       ),
                     ),
+                    if (canRefreshUrls)
+                      PopupMenuItem(
+                        value: 'refresh_urls',
+                        child: Row(
+                          children: [
+                            const Icon(Icons.sync),
+                            const SizedBox(width: 8),
+                            Text(l10n.refreshMediaUrls),
+                          ],
+                        ),
+                      ),
                     PopupMenuItem(
                       value: 'random_all',
                       child: Row(

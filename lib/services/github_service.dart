@@ -339,13 +339,19 @@ class GitHubService {
     );
   }
 
-  /// 対象スロット内の未処理エントリで重複チェック
-  bool _isDuplicateInTarget(List<Map<String, dynamic>> users, String username) {
+  /// 対象スロット内の未処理エントリで重複チェック（action も区別）
+  bool _isDuplicateInTarget(
+    List<Map<String, dynamic>> users,
+    String username, {
+    String? action,
+  }) {
     final lower = username.toLowerCase();
+    final targetAction = action ?? '';
     return users.any(
       (u) =>
           u['user'] != null &&
           (u['user'] as String).toLowerCase() == lower &&
+          ((u['action'] as String?) ?? '') == targetAction &&
           u['done'] != true,
     );
   }
@@ -381,6 +387,58 @@ class GitHubService {
     target.data['users'] = target.users;
 
     debugPrint('GitHubService: addUserToFetchQueue writing to gistId=${target.gistId}');
+    return updateGistFile(
+      gistId: target.gistId,
+      filename: 'fetch_queue.json',
+      content: jsonEncode(target.data),
+    );
+  }
+
+  /// 期限切れ署名付きメディア URL 更新ジョブを fetch_queue.json へ一括追加する
+  Future<bool> addUsersToRefreshQueue(List<String> usernames) async {
+    final cleaned = <String>[];
+    final seen = <String>{};
+    for (final raw in usernames) {
+      final u = raw.trim();
+      if (u.isEmpty) continue;
+      final lower = u.toLowerCase();
+      if (seen.add(lower)) {
+        cleaned.add(u);
+      }
+    }
+    if (cleaned.isEmpty) return false;
+
+    debugPrint(
+      'GitHubService: addUsersToRefreshQueue count=${cleaned.length} source=${_source.displayName}',
+    );
+    final slots = await _loadQueueSlots();
+    if (slots == null) {
+      debugPrint('GitHubService: addUsersToRefreshQueue FAILED to load slots');
+      return false;
+    }
+
+    final target = slots.writeTarget(activeFetchQueueGistId);
+    var addedCount = 0;
+    for (final username in cleaned) {
+      if (_isDuplicateInTarget(target.users, username, action: 'refresh_urls')) {
+        continue;
+      }
+      target.users.add(<String, dynamic>{
+        'user': username,
+        'action': 'refresh_urls',
+      });
+      addedCount++;
+    }
+
+    if (addedCount == 0) {
+      debugPrint('GitHubService: addUsersToRefreshQueue all users already queued');
+      return true;
+    }
+
+    target.data['users'] = target.users;
+    debugPrint(
+      'GitHubService: addUsersToRefreshQueue writing $addedCount entries to gistId=${target.gistId}',
+    );
     return updateGistFile(
       gistId: target.gistId,
       filename: 'fetch_queue.json',

@@ -213,11 +213,18 @@ mark_or_remove_queue_user() {
   local user="$3"
   if [ "$slot_num" -eq 1 ]; then
     update_queue_gist_jq "$slot_id" "true" --arg user "$user" \
-      '.users = [.users[] | select((.user | ascii_downcase) != ($user | ascii_downcase))]' || true
+      '.users = [.users[] | select(((.user | ascii_downcase) != ($user | ascii_downcase)) or ((.action // "") == "refresh_urls"))]' || true
   else
     update_queue_gist_jq "$slot_id" "true" --arg user "$user" \
-      '.users = [.users[] | if (.user | ascii_downcase) == ($user | ascii_downcase) then . + {"done": true} else . end]' || true
+      '.users = [.users[] | if (.user | ascii_downcase) == ($user | ascii_downcase) and ((.action // "") != "refresh_urls") then . + {"done": true} else . end]' || true
   fi
+}
+
+remove_refresh_queue_entry() {
+  local slot_id="$1"
+  local user="$2"
+  update_queue_gist_jq "$slot_id" "true" --arg user "$user" \
+    '.users = [.users[] | select(((.user | ascii_downcase) != ($user | ascii_downcase)) or ((.action // "") != "refresh_urls"))]' || true
 }
 
 reset_status() {
@@ -322,10 +329,11 @@ process_slot() {
 
   for i in "${!ENTRIES[@]}"; do
     local entry="${ENTRIES[$i]}"
-    local USER COUNT STOP FROM_SCRATCH EXIT_CODE=0
+    local USER COUNT STOP FROM_SCRATCH ACTION EXIT_CODE=0
     local SKIP_COUNT="" SKIP_REMAINING=""
 
     USER=$(echo "$entry" | jq -r '.user // empty')
+    ACTION=$(echo "$entry" | jq -r '.action // empty')
     COUNT=$(echo "$entry" | jq -r --arg def "$DEFAULT_COUNT" '(.count // ($def | tonumber) | tostring)')
     if [ -z "$COUNT" ]; then
       COUNT="$DEFAULT_COUNT"
@@ -344,7 +352,7 @@ process_slot() {
     fi
 
     # --- 最終メディア更新日時フィルタ（Master Gist 参照・子Gistアクセスなし） ---
-    if [ "$slot_num" -eq 0 ] && [ "$FROM_SCRATCH" != "true" ] && [ -n "$MIN_STALE_DAYS" ] && [ -n "$MASTER_TIMESTAMPS_FILE" ]; then
+    if [ "$slot_num" -eq 0 ] && [ "$ACTION" != "refresh_urls" ] && [ "$FROM_SCRATCH" != "true" ] && [ -n "$MIN_STALE_DAYS" ] && [ -n "$MASTER_TIMESTAMPS_FILE" ]; then
       local FRESHNESS_OUTPUT
       if ! FRESHNESS_OUTPUT=$("$PYTHON_BIN" "$PROJECT_DIR/scripts/master_freshness.py" check --timestamps-file "$MASTER_TIMESTAMPS_FILE" -u "$USER" --min-stale-days "$MIN_STALE_DAYS" 2>/dev/null); then
         local elapsed_days
@@ -360,9 +368,9 @@ process_slot() {
     fi
 
     # --- アダプティブ・スキップ（バックオフ）判定 ---
-    # ※ Slot 0（定期巡回枠）かつ from_scratch でない場合のみ適用。
+    # ※ Slot 0（定期巡回枠）かつ from_scratch / refresh_urls でない場合のみ適用。
     # ※ Slot 1（ユーザーリクエスト枠）は明示的なオンデマンド実行のためスキップせず即時実行
-    if [ "$slot_num" -eq 0 ] && [ "$FROM_SCRATCH" != "true" ]; then
+    if [ "$slot_num" -eq 0 ] && [ "$ACTION" != "refresh_urls" ] && [ "$FROM_SCRATCH" != "true" ]; then
       local SHOULD_SKIP_ARGS=(--state-file "$PLATFORM_ADAPTIVE_STATE" should-skip -u "$USER")
       [ -n "$SKIP_COUNT" ] && SHOULD_SKIP_ARGS+=(--queue-count "$SKIP_COUNT")
       [ -n "$SKIP_REMAINING" ] && SHOULD_SKIP_ARGS+=(--queue-remaining "$SKIP_REMAINING")
@@ -405,22 +413,32 @@ process_slot() {
       fi
     fi
 
-    # --- クロール実行 ---
-    echo ""
-    echo "▶️ Slot $slot_num [$((i+1))/$entry_count]: @$USER (platform=$PLATFORM, count=$COUNT, stop_on_existing=$STOP, from_scratch=$FROM_SCRATCH)"
-    rm -f "$PLATFORM_RESULT_FILE"
-
-    local PLATFORM_FLAGS=()
-    if [ "$PLATFORM" = "instagram" ] || [ "$PLATFORM" = "tiktok" ]; then
-      PLATFORM_FLAGS=(--platform "$PLATFORM")
-    fi
-
-    if [ "$FROM_SCRATCH" = "true" ]; then
-      ./append_gist.sh "${PLATFORM_FLAGS[@]}" -g "$MASTER_GIST_ID" -u "$USER" -n "$COUNT" --from-scratch || EXIT_CODE=$?
-    elif [ "$STOP" = "true" ]; then
-      ./append_gist.sh "${PLATFORM_FLAGS[@]}" -g "$MASTER_GIST_ID" -u "$USER" -n "$COUNT" -s || EXIT_CODE=$?
+    # --- クロール / URLリフレッシュ実行 ---
+    if [ "$ACTION" = "refresh_urls" ]; then
+      echo ""
+      echo "🔄 Slot $slot_num [$((i+1))/$entry_count]: @$USER (platform=$PLATFORM, action=refresh_urls)"
+      if [ "$PLATFORM" = "instagram" ] || [ "$PLATFORM" = "tiktok" ]; then
+        "$PYTHON_BIN" "$PROJECT_DIR/scripts/refresh_media_urls.py" --platform "$PLATFORM" -g "$MASTER_GIST_ID" -u "$USER" || EXIT_CODE=$?
+      else
+        echo "ℹ️ Skipping refresh_urls for @$USER on platform=$PLATFORM (signed URL refresh not required)."
+      fi
     else
-      ./append_gist.sh "${PLATFORM_FLAGS[@]}" -g "$MASTER_GIST_ID" -u "$USER" -n "$COUNT" || EXIT_CODE=$?
+      echo ""
+      echo "▶️ Slot $slot_num [$((i+1))/$entry_count]: @$USER (platform=$PLATFORM, count=$COUNT, stop_on_existing=$STOP, from_scratch=$FROM_SCRATCH)"
+      rm -f "$PLATFORM_RESULT_FILE"
+
+      local PLATFORM_FLAGS=()
+      if [ "$PLATFORM" = "instagram" ] || [ "$PLATFORM" = "tiktok" ]; then
+        PLATFORM_FLAGS=(--platform "$PLATFORM")
+      fi
+
+      if [ "$FROM_SCRATCH" = "true" ]; then
+        ./append_gist.sh "${PLATFORM_FLAGS[@]}" -g "$MASTER_GIST_ID" -u "$USER" -n "$COUNT" --from-scratch || EXIT_CODE=$?
+      elif [ "$STOP" = "true" ]; then
+        ./append_gist.sh "${PLATFORM_FLAGS[@]}" -g "$MASTER_GIST_ID" -u "$USER" -n "$COUNT" -s || EXIT_CODE=$?
+      else
+        ./append_gist.sh "${PLATFORM_FLAGS[@]}" -g "$MASTER_GIST_ID" -u "$USER" -n "$COUNT" || EXIT_CODE=$?
+      fi
     fi
 
     # レートリミット (42) 検知
@@ -445,13 +463,21 @@ process_slot() {
     if [ $EXIT_CODE -ne 0 ]; then
       if [ $EXIT_CODE -eq 44 ]; then
         echo "🗑️ Inaccessible or dead user @$USER (code 44). Removing from Slot 1 or marking as done in Slot 0."
-        mark_or_remove_queue_user "$slot_id" "$slot_num" "$USER"
+        if [ "$ACTION" = "refresh_urls" ]; then
+          remove_refresh_queue_entry "$slot_id" "$USER"
+        else
+          mark_or_remove_queue_user "$slot_id" "$slot_num" "$USER"
+        fi
         CONSECUTIVE_ERRORS=0
         echo "⏩ Handled inaccessible user @$USER and proceeding to next entry."
 
       elif [ $EXIT_CODE -eq 43 ]; then
         echo "⚠️ Server-side or timeline DOM error (code 43) for target: @$USER"
-        mark_or_remove_queue_user "$slot_id" "$slot_num" "$USER"
+        if [ "$ACTION" = "refresh_urls" ]; then
+          remove_refresh_queue_entry "$slot_id" "$USER"
+        else
+          mark_or_remove_queue_user "$slot_id" "$slot_num" "$USER"
+        fi
         CONSECUTIVE_ERRORS=0
         echo "⏩ Safely handled target in current queue and proceeding to next entry."
 
@@ -473,6 +499,16 @@ process_slot() {
 
     # 成功時はエラーカウントをリセット
     CONSECUTIVE_ERRORS=0
+
+    # URL リフレッシュジョブはワンショット消費（Adaptive Skip・自動Favorites解除の対象外）
+    if [ "$ACTION" = "refresh_urls" ]; then
+      echo "🗑️ [Slot $slot_num] Consumed refresh_urls job for @$USER."
+      remove_refresh_queue_entry "$slot_id" "$USER"
+      if [ "$ACCOUNT_COOLDOWN" -gt 0 ]; then
+        sleep "$ACCOUNT_COOLDOWN"
+      fi
+      continue
+    fi
 
     # 保存されたツイート数の取得
     local SAVED_COUNT=0
@@ -535,10 +571,10 @@ process_slot() {
     if [ "$slot_num" -eq 1 ]; then
       echo "🗑️ [Slot 1] Consumed and removed @$USER from manual fetch queue."
       update_queue_gist_jq "$slot_id" "true" --arg user "$USER" \
-        '.users = [.users[] | select((.user | ascii_downcase) != ($user | ascii_downcase))]' || true
+        '.users = [.users[] | select(((.user | ascii_downcase) != ($user | ascii_downcase)) or ((.action // "") == "refresh_urls"))]' || true
     else
       update_queue_gist_jq "$slot_id" "true" --arg user "$USER" --argjson sc "$NEW_SKIP_COUNT" --argjson sr "$NEW_SKIP_REMAINING" --argjson scnt "$SAVED_COUNT" \
-        '.users = [.users[] | if (.user | ascii_downcase) == ($user | ascii_downcase) then . + {"done": true, "skip_count": $sc, "skip_remaining": $sr, "last_saved_count": $scnt, "from_scratch": false} else . end]' || true
+        '.users = [.users[] | if (.user | ascii_downcase) == ($user | ascii_downcase) and ((.action // "") != "refresh_urls") then . + {"done": true, "skip_count": $sc, "skip_remaining": $sr, "last_saved_count": $scnt, "from_scratch": false} else . end]' || true
     fi
 
     # レート制限緩和のための待機

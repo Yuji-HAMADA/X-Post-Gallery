@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../l10n/app_localizations.dart';
+import '../../../models/data_source.dart';
 import '../../../models/tweet_item.dart';
 import '../../../viewmodels/gallery_viewmodel.dart';
 import 'append_config_dialog.dart';
@@ -243,12 +244,13 @@ Future<bool> queueUserWithConfigDialog(
   bool registerOnSuccess = false,
 }) async {
   if (username.isEmpty) return false;
+  final vm = context.read<GalleryViewModel>();
+  if (!vm.currentSource.supportsUserFetch) return false;
 
   final result = await AppendConfigDialog.show(context);
   if (result == null || !context.mounted) return false;
 
   final l10n = AppLocalizations.of(context);
-  final vm = context.read<GalleryViewModel>();
   if (!await vm.isAdminAuthenticated()) {
     if (context.mounted) {
       showErrorSnackBar(context, l10n.pleaseLoginWithMasterGist);
@@ -268,6 +270,73 @@ Future<bool> queueUserWithConfigDialog(
   if (context.mounted) {
     if (success) {
       showSuccessSnackBar(context, l10n.addedToQueue(username));
+    } else {
+      showErrorSnackBar(context, l10n.failedToAddToQueue);
+    }
+  }
+  return success;
+}
+
+/// [JA] 期限切れメディア URL 更新の確認ダイアログ〜認証確認〜キュー登録までの共通フロー
+/// [EN] Shared flow: confirm, check admin auth, and enqueue expired media URL refresh jobs
+Future<bool> confirmAndQueueUrlRefresh(
+  BuildContext context, {
+  required String targetLabel,
+  required List<String> usernames,
+}) async {
+  final l10n = AppLocalizations.of(context);
+  final vm = context.read<GalleryViewModel>();
+  if (!vm.currentSource.supportsUrlRefresh) return false;
+
+  final uniqueUsers = <String>[];
+  final seen = <String>{};
+  for (final raw in usernames) {
+    final u = raw.trim();
+    if (u.isEmpty) continue;
+    if (seen.add(u.toLowerCase())) {
+      uniqueUsers.add(u);
+    }
+  }
+  if (uniqueUsers.isEmpty) {
+    showErrorSnackBar(context, l10n.refreshMediaUrlsNoTargets);
+    return false;
+  }
+
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: Text(l10n.refreshMediaUrlsConfirmTitle),
+      content: Text(
+        l10n.refreshMediaUrlsConfirmMessage(targetLabel, uniqueUsers.length),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(dialogContext, false),
+          child: Text(l10n.cancel),
+        ),
+        ElevatedButton(
+          onPressed: () => Navigator.pop(dialogContext, true),
+          child: Text(l10n.execute),
+        ),
+      ],
+    ),
+  );
+  if (confirmed != true || !context.mounted) return false;
+
+  if (!await vm.isAdminAuthenticated()) {
+    if (context.mounted) {
+      showErrorSnackBar(context, l10n.pleaseLoginWithMasterGist);
+    }
+    return false;
+  }
+
+  final success = await vm.queueUsersForUrlRefresh(uniqueUsers);
+  if (context.mounted) {
+    if (success) {
+      showSuccessSnackBar(
+        context,
+        l10n.refreshMediaUrlsQueued(uniqueUsers.length),
+      );
     } else {
       showErrorSnackBar(context, l10n.failedToAddToQueue);
     }
