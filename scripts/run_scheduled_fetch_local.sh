@@ -310,6 +310,14 @@ process_slot() {
     fi
   fi
 
+  local UNAVAILABLE_USERS_FILE=""
+  if [ "$slot_num" -eq 0 ]; then
+    UNAVAILABLE_USERS_FILE=$(mktemp /tmp/unavailable_users_XXXXXX.txt)
+    gh gist view "$MASTER_GIST_ID" -f data.json 2>/dev/null \
+      | jq -r '.user_gists // {} | to_entries[] | select((.value | type == "object") and (.value.is_unavailable == true)) | (.key | ascii_downcase)' \
+      > "$UNAVAILABLE_USERS_FILE" 2>/dev/null || true
+  fi
+
   flush_pending_skips() {
     if [ ! -s "$BATCH_SKIPS_FILE" ]; then
       return 0
@@ -349,6 +357,19 @@ process_slot() {
     if [ -z "$USER" ]; then
       echo "⚠️ Warning: Entry has no user, skipping: $entry"
       continue
+    fi
+
+    # --- 取得不可 (is_unavailable) アカウントの定期巡回スキップ ---
+    if [ "$slot_num" -eq 0 ] && [ "$ACTION" != "refresh_urls" ] && [ "$FROM_SCRATCH" != "true" ] && [ -n "$UNAVAILABLE_USERS_FILE" ] && [ -s "$UNAVAILABLE_USERS_FILE" ]; then
+      if grep -Fxqi "$USER" "$UNAVAILABLE_USERS_FILE"; then
+        echo ""
+        echo "🚫 [Unavailable] Slot $slot_num [$((i+1))/$entry_count]: Skipping @$USER (marked is_unavailable in Master Gist)"
+        printf '{"user":"%s","skip_count":null,"skip_remaining":null}\n' "$USER" >> "$BATCH_SKIPS_FILE"
+        if [ "$(wc -l < "$BATCH_SKIPS_FILE")" -ge 25 ]; then
+          flush_pending_skips
+        fi
+        continue
+      fi
     fi
 
     # --- 最終メディア更新日時フィルタ（Master Gist 参照・子Gistアクセスなし） ---
@@ -445,7 +466,7 @@ process_slot() {
     if [ $EXIT_CODE -eq 42 ]; then
       echo "🚨 [$(date '+%Y-%m-%d %H:%M:%S')] Rate limit detected (exit code 42). Pausing execution."
       flush_pending_skips
-      rm -f "$BATCH_SKIPS_FILE" "$MASTER_TIMESTAMPS_FILE"
+      rm -f "$BATCH_SKIPS_FILE" "$MASTER_TIMESTAMPS_FILE" "$UNAVAILABLE_USERS_FILE"
       reset_all_slots
       exit 42
     fi
@@ -454,7 +475,7 @@ process_slot() {
     if [ $EXIT_CODE -eq 41 ]; then
       echo "🚨 [$(date '+%Y-%m-%d %H:%M:%S')] Session expired or login required (exit code 41). Pausing execution."
       flush_pending_skips
-      rm -f "$BATCH_SKIPS_FILE" "$MASTER_TIMESTAMPS_FILE"
+      rm -f "$BATCH_SKIPS_FILE" "$MASTER_TIMESTAMPS_FILE" "$UNAVAILABLE_USERS_FILE"
       reset_all_slots
       exit 41
     fi
@@ -462,14 +483,15 @@ process_slot() {
     # エラー時のハンドリング
     if [ $EXIT_CODE -ne 0 ]; then
       if [ $EXIT_CODE -eq 44 ]; then
-        echo "🗑️ Inaccessible or dead user @$USER (code 44). Removing from Slot 1 or marking as done in Slot 0."
+        echo "🚫 Inaccessible or dead user @$USER (code 44). Marking is_unavailable in Master Gist and updating queue."
+        "$PYTHON_BIN" "$PROJECT_DIR/scripts/append_to_gist.py" --platform "$PLATFORM" -g "$MASTER_GIST_ID" -u "$USER" --mark-unavailable || true
         if [ "$ACTION" = "refresh_urls" ]; then
           remove_refresh_queue_entry "$slot_id" "$USER"
         else
           mark_or_remove_queue_user "$slot_id" "$slot_num" "$USER"
         fi
         CONSECUTIVE_ERRORS=0
-        echo "⏩ Handled inaccessible user @$USER and proceeding to next entry."
+        echo "⏩ Marked @$USER as unavailable and proceeding to next entry."
 
       elif [ $EXIT_CODE -eq 43 ]; then
         echo "⚠️ Server-side or timeline DOM error (code 43) for target: @$USER"
@@ -488,7 +510,7 @@ process_slot() {
         if [ $CONSECUTIVE_ERRORS -ge 3 ]; then
           echo "🚨 3 consecutive crawl errors encountered. Aborting to protect accounts and prevent stack."
           flush_pending_skips
-          rm -f "$BATCH_SKIPS_FILE" "$MASTER_TIMESTAMPS_FILE"
+          rm -f "$BATCH_SKIPS_FILE" "$MASTER_TIMESTAMPS_FILE" "$UNAVAILABLE_USERS_FILE"
           reset_all_slots
           exit 1
         fi
@@ -585,7 +607,7 @@ process_slot() {
 
   # スロット走査終了時に未フラッシュの保留スキップを一括反映
   flush_pending_skips
-  rm -f "$BATCH_SKIPS_FILE" "$MASTER_TIMESTAMPS_FILE"
+  rm -f "$BATCH_SKIPS_FILE" "$MASTER_TIMESTAMPS_FILE" "$UNAVAILABLE_USERS_FILE"
 
   # スロット終了時に status を idle に戻す
   update_queue_gist_jq "$slot_id" "false" '.status = "idle"' || true

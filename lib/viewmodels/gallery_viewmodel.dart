@@ -208,6 +208,23 @@ class GalleryViewModel extends ChangeNotifier {
       _findEntryIgnoreCase(_userGistEntries, username)?.value.isCandidate ??
       false;
 
+  bool isUnavailable(String username) =>
+      _findEntryIgnoreCase(_userGistEntries, username)?.value.isUnavailable ??
+      false;
+
+  /// [JA] アカウントの取得不可 (is_unavailable) フラグを解除してマスターGistへ反映する
+  /// [EN] Clears the is_unavailable flag for an account and persists to Master Gist
+  Future<bool> clearUnavailable(String username) async {
+    final existing = _findEntryIgnoreCase(_userGistEntries, username);
+    if (existing == null || !existing.value.isUnavailable) {
+      return false;
+    }
+    _userGistEntries = Map<String, UserGistEntry>.from(_userGistEntries)
+      ..[existing.key] = existing.value.copyWith(isUnavailable: false);
+    notifyListeners();
+    return await _saveMasterGist();
+  }
+
   String _errorMessage = '';
   String get errorMessage => _errorMessage;
 

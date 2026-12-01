@@ -82,6 +82,8 @@ def parse_args():
     parser.add_argument("--max-runtime", type=int, default=None, help="最大実行秒数（未指定時はextract_media.py既定値）")
     parser.add_argument("--skip-queue-check", action="store_true",
                         help="キューGistの削除検知チェックをスキップ（タイムライン収集経由などキュー外呼び出し用）")
+    parser.add_argument("--mark-unavailable", action="store_true",
+                        help="対象ユーザーをマスターGist上で is_unavailable=true にマークする（クロール実行なし）")
     args = parser.parse_args()
     if args.num > GIST_MAX_TWEETS:
         print(f"⚠️  --num {args.num} exceeds limit. Capping at {GIST_MAX_TWEETS}.")
@@ -445,6 +447,68 @@ def has_last_media_updated_changed(initial_updated_map, new_user_gists):
         if new_ts != old_ts:
             return True
     return False
+
+def has_unavailable_changed(initial_unavailable_map, new_user_gists):
+    """
+    MASTER_GIST 内の user_gists の is_unavailable フラグに変更があるかを判定する。
+    """
+    if len(initial_unavailable_map) != len(new_user_gists):
+        return True
+    for u, new_entry in new_user_gists.items():
+        new_val = bool(new_entry.get("is_unavailable", False)) if isinstance(new_entry, dict) else False
+        old_val = bool(initial_unavailable_map.get(u, False))
+        if new_val != old_val:
+            return True
+    return False
+
+def mark_user_unavailable(master_gist_id, username, platform="x"):
+    """
+    マスターGist内の対象ユーザーに is_unavailable=True を設定する（削除・凍結・非公開・ブロック等）。
+    既存ユーザーが存在しない場合は何もしない。
+    """
+    if not master_gist_id or not username:
+        return False
+    gist_filename, master_data = fetch_gist_data(master_gist_id)
+    if not is_master_gist_format(master_data):
+        print(f"❌ Error: {master_gist_id} is not a Master Gist.")
+        return False
+    user_gists = master_data.get("user_gists", {})
+    canonical_user, existing_entry = find_user_gist_entry(user_gists, username)
+    if existing_entry is None:
+        print(f"ℹ️ @{username} not found in Master Gist. Skipping is_unavailable mark.")
+        return False
+
+    if isinstance(existing_entry, dict) and existing_entry.get("is_unavailable") is True:
+        print(f"ℹ️ @{canonical_user} is already marked is_unavailable in Master Gist.")
+        return True
+
+    initial_user_gists = {u: get_gist_id_from_entry(e) for u, e in user_gists.items()}
+    if isinstance(existing_entry, dict):
+        updated_entry = dict(existing_entry)
+        updated_entry["is_unavailable"] = True
+    else:
+        updated_entry = {
+            "gist_id": str(existing_entry),
+            "priority_updated_at": 0,
+            "is_unavailable": True,
+        }
+    user_gists[canonical_user] = updated_entry
+    master_data["user_gists"] = user_gists
+
+    ok, err_msg = validate_master_gist_update(initial_user_gists, master_data, platform=platform)
+    if not ok:
+        print(f"🚨 ABORTED Master Gist unavailable update: {err_msg}", file=sys.stderr)
+        return False
+
+    if platform == "instagram":
+        output_file = "assets/data/data_instagram.json"
+    elif platform == "tiktok":
+        output_file = "assets/data/data_tiktok.json"
+    else:
+        output_file = "assets/data/data.json"
+    write_master_gist_safely(master_gist_id, gist_filename, master_data, output_file)
+    print(f"🚫 Marked @{canonical_user} as is_unavailable=True in Master Gist.")
+    return True
 
 def has_master_tweets_changed(initial_tweets, new_tweets, target_user):
     """
@@ -1018,6 +1082,8 @@ def process_multi_user_append(
             }
             if entry.get("is_candidate"):
                 e_dict["is_candidate"] = True
+            if entry.get("is_unavailable"):
+                e_dict["is_unavailable"] = True
             if entry.get("has_video"):
                 e_dict["has_video"] = True
             if entry.get("last_media_updated_at"):
@@ -1084,6 +1150,19 @@ def write_master_gist_safely(gist_id, gist_filename, final_output, local_asset_p
 
 def main():
     args = parse_args()
+    platform = getattr(args, "platform", "x")
+    if platform not in ("x", "instagram", "tiktok"):
+        platform = "x"
+    if platform in ("instagram", "tiktok"):
+        os.environ["PLATFORM"] = platform
+
+    if getattr(args, "mark_unavailable", False) is True:
+        if not args.user:
+            print("❌ Error: --mark-unavailable requires -u/--user.", file=sys.stderr)
+            sys.exit(1)
+        mark_user_unavailable(args.gist_id, args.user, platform=platform)
+        sys.exit(0)
+
     skip_extract = bool(getattr(args, "skip_extract", False))
     if not args.user and not skip_extract:
         print("❌ Error: Target user ID (-u/--user) is required for append_to_gist.py.")
@@ -1213,6 +1292,10 @@ def main():
         u: (int(e.get("last_media_updated_at", 0) or 0) if isinstance(e, dict) else 0)
         for u, e in fresh_master_data.get("user_gists", {}).items()
     }
+    initial_unavailable_map = {
+        u: (bool(e.get("is_unavailable", False)) if isinstance(e, dict) else False)
+        for u, e in fresh_master_data.get("user_gists", {}).items()
+    }
     initial_master_tweets = list(fresh_master_data.get("tweets", []))
 
     final_output = process_multi_user_append(
@@ -1232,15 +1315,16 @@ def main():
     else:
         output_file = "assets/data/data.json"
 
-    # 所属 Gist ID・最終メディア更新日時・対象ユーザーの最新ツイート（サムネイル/日時）に変化がある場合に MASTER_GIST を更新
+    # 所属 Gist ID・最終メディア更新日時・is_unavailable・対象ユーザーの最新ツイート（サムネイル/日時）に変化がある場合に MASTER_GIST を更新
     gists_changed = has_user_gists_id_changed(initial_user_gists, final_output.get("user_gists", {}))
     media_updated_changed = has_last_media_updated_changed(initial_media_updated_at, final_output.get("user_gists", {}))
+    unavailable_changed = has_unavailable_changed(initial_unavailable_map, final_output.get("user_gists", {}))
     if args.user:
         tweets_changed = has_master_tweets_changed(initial_master_tweets, final_output.get("tweets", []), args.user)
     else:
         tweets_changed = (final_output.get("tweets", []) != initial_master_tweets)
 
-    if gists_changed or tweets_changed or media_updated_changed:
+    if gists_changed or tweets_changed or media_updated_changed or unavailable_changed:
         ok, err_msg = validate_master_gist_update(initial_user_gists, final_output, platform=platform)
         if not ok:
             print(f"🚨 ABORTED Master Gist update: {err_msg}", file=sys.stderr)

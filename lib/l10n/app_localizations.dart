@@ -127,6 +127,7 @@ class AppLocalizations {
   String get tabOthers => isJapanese ? 'その他' : 'Others';
   String get tabUsers => isJapanese ? 'ユーザー' : 'Users';
   String get tabCandidate => isJapanese ? '候補' : 'Candidates';
+  String get tabUnavailable => isJapanese ? '取得不可' : 'Unavailable';
   String get randomSelection => isJapanese ? 'ランダム選択' : 'Random selection';
   String get randomSelectionAll =>
       isJapanese ? 'ランダム選択（すべて）' : 'Random selection (All)';
@@ -139,6 +140,12 @@ class AppLocalizations {
       isJapanese ? '候補はまだありません' : 'No candidates yet';
   String get noOthersYet =>
       isJapanese ? '該当するアカウントはありません' : 'No other accounts yet';
+  String get noUnavailableYet =>
+      isJapanese ? '取得不可のアカウントはありません' : 'No unavailable accounts';
+  String get clearUnavailable => isJapanese ? '取得不可を解除' : 'Clear unavailable';
+  String clearedUnavailableSuccess(String username) => isJapanese
+      ? '@$username の取得不可を解除しました'
+      : 'Cleared unavailable status for @$username';
   String get noPostsFound =>
       isJapanese ? 'ポストが見つかりませんでした' : 'No posts found';
   String get noVideosFound =>

@@ -274,12 +274,14 @@ class GalleryRepository {
           existingEntry?.priorityUpdatedAt ??
           0;
       final isCandidate = existingEntry?.isCandidate ?? false;
+      final isUnavailable = existingEntry?.isUnavailable ?? false;
       final hasVideo = existingEntry?.hasVideo ?? false;
       final lastMediaUpdatedAt = existingEntry?.lastMediaUpdatedAt ?? 0;
       formattedUserGists[entry.key] = UserGistEntry(
         gistId: entry.value,
         priorityUpdatedAt: priority,
         isCandidate: isCandidate,
+        isUnavailable: isUnavailable,
         hasVideo: hasVideo,
         lastMediaUpdatedAt: lastMediaUpdatedAt,
       ).toJson();

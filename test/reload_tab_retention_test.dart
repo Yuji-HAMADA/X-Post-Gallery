@@ -153,7 +153,7 @@ void main() {
     expect(repo.reloadCalled, isTrue);
   });
 
-  testWidgets('Cyclic gallery tab navigation (Favorites <-> Others <-> Users <-> Candidate <-> Favorites)', (tester) async {
+  testWidgets('Cyclic gallery tab navigation (Favorites <-> Others <-> Users <-> Candidate <-> Unavailable <-> Favorites)', (tester) async {
     final repo = _MockRepoForReload();
     final github = _MockGitHubServiceForReload();
     final vm = GalleryViewModel(repository: repo, githubService: github);
@@ -183,42 +183,52 @@ void main() {
     final pageView = find.byType(PageView);
     expect(pageView, findsOneWidget);
 
-    // 2. 「お気に入り」で右スワイプ -> 「候補」へサイクリック遷移
+    // 2. 「お気に入り」で右スワイプ -> 「取得不可」へサイクリック遷移
+    await tester.fling(pageView, const Offset(400, 0), 1000);
+    await tester.pumpAndSettle();
+    expect(find.text('取得不可'), findsWidgets);
+
+    // 3. 「取得不可」でさらに右スワイプ -> 「候補」へ遷移
     await tester.fling(pageView, const Offset(400, 0), 1000);
     await tester.pumpAndSettle();
     expect(find.text('候補'), findsWidgets);
 
-    // 3. 「候補」でさらに右スワイプ -> 「ユーザー」へ遷移
+    // 4. 「候補」でさらに右スワイプ -> 「ユーザー」へ遷移
     await tester.fling(pageView, const Offset(400, 0), 1000);
     await tester.pumpAndSettle();
     expect(find.text('ユーザー'), findsWidgets);
 
-    // 4. 「ユーザー」でさらに右スワイプ -> 「その他」へ遷移
+    // 5. 「ユーザー」でさらに右スワイプ -> 「その他」へ遷移
     await tester.fling(pageView, const Offset(400, 0), 1000);
     await tester.pumpAndSettle();
     expect(find.text('その他'), findsWidgets);
 
-    // 5. 「その他」でさらに右スワイプ -> 「お気に入り」へ遷移
+    // 6. 「その他」でさらに右スワイプ -> 「お気に入り」へ遷移
     await tester.fling(pageView, const Offset(400, 0), 1000);
     await tester.pumpAndSettle();
     expect(find.text('お気に入り'), findsWidgets);
 
-    // 6. 「お気に入り」で左スワイプ（順方向）-> 「その他」へ遷移
+    // 7. 「お気に入り」で左スワイプ（順方向）-> 「その他」へ遷移
     await tester.fling(pageView, const Offset(-400, 0), 1000);
     await tester.pumpAndSettle();
     expect(find.text('その他'), findsWidgets);
 
-    // 7. 「その他」で左スワイプ -> 「ユーザー」へ遷移
+    // 8. 「その他」で左スワイプ -> 「ユーザー」へ遷移
     await tester.fling(pageView, const Offset(-400, 0), 1000);
     await tester.pumpAndSettle();
     expect(find.text('ユーザー'), findsWidgets);
 
-    // 8. 「ユーザー」で左スワイプ -> 「候補」へ遷移
+    // 9. 「ユーザー」で左スワイプ -> 「候補」へ遷移
     await tester.fling(pageView, const Offset(-400, 0), 1000);
     await tester.pumpAndSettle();
     expect(find.text('候補'), findsWidgets);
 
-    // 9. 「候補」で左スワイプ -> 「お気に入り」へサイクリック遷移
+    // 10. 「候補」で左スワイプ -> 「取得不可」へ遷移
+    await tester.fling(pageView, const Offset(-400, 0), 1000);
+    await tester.pumpAndSettle();
+    expect(find.text('取得不可'), findsWidgets);
+
+    // 11. 「取得不可」で左スワイプ -> 「お気に入り」へサイクリック遷移
     await tester.fling(pageView, const Offset(-400, 0), 1000);
     await tester.pumpAndSettle();
     expect(find.text('お気に入り'), findsWidgets);

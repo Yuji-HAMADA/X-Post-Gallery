@@ -367,6 +367,17 @@ class _UserGallerySwipePageState extends State<UserGallerySwipePage> {
                       case 'random_date_filter':
                         showRandomDateFilterDialog(context);
                         break;
+                      case 'clear_unavailable':
+                        vm.clearUnavailable(username).then((ok) {
+                          if (ok && context.mounted) {
+                            showToastNotification(
+                              context,
+                              l10n.clearedUnavailableSuccess(username),
+                              icon: Icons.restore,
+                            );
+                          }
+                        });
+                        break;
                       case 'delete_user':
                         _confirmDeleteUser(username);
                         break;
@@ -437,6 +448,22 @@ class _UserGallerySwipePageState extends State<UserGallerySwipePage> {
                     buildRowHeightMenuItem(context),
                     buildRandomViewModeMenuItem(context),
                     buildRandomDateFilterMenuItem(context),
+                    if (vm.isUnavailable(username))
+                      PopupMenuItem(
+                        value: 'clear_unavailable',
+                        child: Row(
+                          children: [
+                            const Icon(Icons.restore),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                l10n.clearUnavailable,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     const PopupMenuDivider(),
                     PopupMenuItem(
                       value: 'delete_user',

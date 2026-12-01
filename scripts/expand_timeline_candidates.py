@@ -582,7 +582,11 @@ async def run_expansion_loop(args, gist_id):
         k.lower() for k, v in current_user_gists.items()
         if isinstance(v, dict) and v.get("is_candidate") is True
     }
-    processed_accounts_lower = set(candidate_users_lower)
+    unavailable_users_lower = {
+        k.lower() for k, v in current_user_gists.items()
+        if isinstance(v, dict) and v.get("is_unavailable") is True
+    }
+    processed_accounts_lower = set(candidate_users_lower) | set(unavailable_users_lower)
     if getattr(args, "new_accounts_only", False):
         processed_accounts_lower.update(existing_users_lower.keys())
 
@@ -811,6 +815,24 @@ async def run_expansion_loop(args, gist_id):
                             await asyncio.sleep(args.rate_limit_wait)
                             print(f"🔄 Retrying @{target_account} after cooldown...")
                             ret_code = await asyncio.to_thread(process_account, gist_id, target_account, fetch_num, is_existing, platform)
+
+                        if ret_code == 44 and is_existing:
+                            print(f"🚫 @{target_account} returned exit 44. Marking is_unavailable in Master Gist...")
+                            await asyncio.to_thread(
+                                subprocess.run,
+                                [
+                                    sys.executable,
+                                    os.path.join(os.path.dirname(os.path.abspath(__file__)), "append_to_gist.py"),
+                                    "--platform",
+                                    platform,
+                                    "-g",
+                                    gist_id,
+                                    "-u",
+                                    target_account,
+                                    "--mark-unavailable",
+                                ],
+                            )
+                            unavailable_users_lower.add(acc_lower)
 
                         if ret_code == 0:
                             total_processed += 1

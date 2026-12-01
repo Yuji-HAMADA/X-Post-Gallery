@@ -41,7 +41,8 @@ class _GalleryPageState extends State<GalleryPage> {
   final ScrollController _favGridController = ScrollController();
   final ScrollController _othersGridController = ScrollController();
   final ScrollController _candidateGridController = ScrollController();
-  static const int _kTabCount = 4;
+  final ScrollController _unavailableGridController = ScrollController();
+  static const int _kTabCount = 5;
   static const int _kLoopCenter = 3000;
   late final PageController _pageController;
   int _currentPage = 0;
@@ -65,6 +66,7 @@ class _GalleryPageState extends State<GalleryPage> {
     _favGridController.dispose();
     _othersGridController.dispose();
     _candidateGridController.dispose();
+    _unavailableGridController.dispose();
     super.dispose();
   }
 
@@ -467,7 +469,7 @@ class _GalleryPageState extends State<GalleryPage> {
     final isFavPage = _currentPage == 0;
     final favoriteItems = vm.items.where((item) {
       final key = item.extractedUsername;
-      return key != null && vm.isFavorite(key);
+      return key != null && vm.isFavorite(key) && !vm.isUnavailable(key);
     }).toList();
 
     final pageTitles = [
@@ -475,6 +477,7 @@ class _GalleryPageState extends State<GalleryPage> {
       l10n.tabOthers,
       l10n.tabUsers,
       l10n.tabCandidate,
+      l10n.tabUnavailable,
     ];
     final currentTitle = vm.isSelectionMode
         ? l10n.selectedCount(vm.selectedIds.length)
@@ -664,13 +667,22 @@ class _GalleryPageState extends State<GalleryPage> {
                       );
                       break;
                     case 3:
-                    default:
                       content = _buildUserGroupedGrid(
                         vm.items,
                         vm.userGists,
                         vm.favoriteUsers,
                         vm.userPriorities,
                         isCandidateView: true,
+                      );
+                      break;
+                    case 4:
+                    default:
+                      content = _buildUserGroupedGrid(
+                        vm.items,
+                        vm.userGists,
+                        vm.favoriteUsers,
+                        vm.userPriorities,
+                        isUnavailableView: true,
                       );
                       break;
                   }
@@ -951,7 +963,7 @@ class _GalleryPageState extends State<GalleryPage> {
     );
   }
 
-  /// ユーザーグループ化したグリッド（その他 / ユーザー / 候補ギャラリー用）
+  /// ユーザーグループ化したグリッド（その他 / ユーザー / 候補 / 取得不可ギャラリー用）
   Widget _buildUserGroupedGrid(
     List<TweetItem> items,
     Map<String, String> userGists,
@@ -959,6 +971,7 @@ class _GalleryPageState extends State<GalleryPage> {
     Map<String, int> userPriorities, {
     bool isCandidateView = false,
     bool isOthersView = false,
+    bool isUnavailableView = false,
   }) {
     final vm = context.read<GalleryViewModel>();
     final entries = _buildOrderedUserEntries(
@@ -967,6 +980,12 @@ class _GalleryPageState extends State<GalleryPage> {
       userPriorities: userPriorities,
       prioritizePinned: isCandidateView,
       userFilter: (u) {
+        if (isUnavailableView) {
+          return vm.isUnavailable(u);
+        }
+        if (vm.isUnavailable(u)) {
+          return false;
+        }
         if (isCandidateView) {
           return !favoriteUsers.contains(u) && vm.isCandidate(u);
         }
@@ -977,18 +996,23 @@ class _GalleryPageState extends State<GalleryPage> {
       },
     );
 
-    if (entries.isEmpty && (isCandidateView || isOthersView)) {
+    if (entries.isEmpty &&
+        (isCandidateView || isOthersView || isUnavailableView)) {
       final l10n = AppLocalizations.of(context);
       return _buildScrollableEmptyPlaceholder(
-        isCandidateView ? l10n.noCandidatesYet : l10n.noOthersYet,
+        isUnavailableView
+            ? l10n.noUnavailableYet
+            : (isCandidateView ? l10n.noCandidatesYet : l10n.noOthersYet),
       );
     }
 
     return _buildUserCardsGrid(
       entries: entries,
-      scrollController: isCandidateView
-          ? _candidateGridController
-          : (isOthersView ? _othersGridController : _gridController),
+      scrollController: isUnavailableView
+          ? _unavailableGridController
+          : (isCandidateView
+                ? _candidateGridController
+                : (isOthersView ? _othersGridController : _gridController)),
       favoriteUsers: favoriteUsers,
       userPriorities: userPriorities,
     );
@@ -1070,7 +1094,9 @@ class _GalleryPageState extends State<GalleryPage> {
       _currentTabScope(GalleryViewModel vm, AppLocalizations l10n) {
     if (_currentPage == 0) {
       return (
-        usernames: vm.favoriteUsers.toList(),
+        usernames: vm.favoriteUsers
+            .where((u) => !vm.isUnavailable(u))
+            .toList(),
         emptyMessage: l10n.noFavoriteUsersRegistered,
         tabTitle: l10n.tabFavorites,
       );
@@ -1080,6 +1106,7 @@ class _GalleryPageState extends State<GalleryPage> {
         usernames: _getAllUsernames(vm.items)
             .where(
               (username) =>
+                  !vm.isUnavailable(username) &&
                   !vm.favoriteUsers.contains(username) &&
                   !vm.isCandidate(username),
             )
@@ -1091,22 +1118,35 @@ class _GalleryPageState extends State<GalleryPage> {
     if (_currentPage == 2) {
       return (
         usernames: _getAllUsernames(vm.items)
-            .where((username) => !vm.isCandidate(username))
+            .where(
+              (username) =>
+                  !vm.isUnavailable(username) && !vm.isCandidate(username),
+            )
             .toList(),
         emptyMessage: l10n.userNotFound,
         tabTitle: l10n.tabUsers,
       );
     }
+    if (_currentPage == 3) {
+      return (
+        usernames: _getAllUsernames(vm.items)
+            .where(
+              (username) =>
+                  !vm.isUnavailable(username) &&
+                  !vm.favoriteUsers.contains(username) &&
+                  vm.isCandidate(username),
+            )
+            .toList(),
+        emptyMessage: l10n.noCandidatesYet,
+        tabTitle: l10n.tabCandidate,
+      );
+    }
     return (
       usernames: _getAllUsernames(vm.items)
-          .where(
-            (username) =>
-                !vm.favoriteUsers.contains(username) &&
-                vm.isCandidate(username),
-          )
+          .where((username) => vm.isUnavailable(username))
           .toList(),
-      emptyMessage: l10n.noCandidatesYet,
-      tabTitle: l10n.tabCandidate,
+      emptyMessage: l10n.noUnavailableYet,
+      tabTitle: l10n.tabUnavailable,
     );
   }
 

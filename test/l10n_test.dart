@@ -120,6 +120,13 @@ void main() {
       expect(l10n.minSearchQueryLengthError(2), '2文字以上入力してください');
       expect(l10n.tabOthers, 'その他');
       expect(l10n.noOthersYet, '該当するアカウントはありません');
+      expect(l10n.tabUnavailable, '取得不可');
+      expect(l10n.noUnavailableYet, '取得不可のアカウントはありません');
+      expect(l10n.clearUnavailable, '取得不可を解除');
+      expect(
+        l10n.clearedUnavailableSuccess('sample'),
+        '@sample の取得不可を解除しました',
+      );
       expect(l10n.tooltipAddNewUser('aro'), '@aro を新規追加');
     });
 
@@ -251,6 +258,13 @@ void main() {
       expect(l10n.minSearchQueryLengthError(2), 'Please enter at least 2 characters');
       expect(l10n.tabOthers, 'Others');
       expect(l10n.noOthersYet, 'No other accounts yet');
+      expect(l10n.tabUnavailable, 'Unavailable');
+      expect(l10n.noUnavailableYet, 'No unavailable accounts');
+      expect(l10n.clearUnavailable, 'Clear unavailable');
+      expect(
+        l10n.clearedUnavailableSuccess('sample'),
+        'Cleared unavailable status for @sample',
+      );
       expect(l10n.tooltipAddNewUser('aro'), 'Add new user @aro');
     });
 
