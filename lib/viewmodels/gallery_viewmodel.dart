@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import '../l10n/app_localizations.dart';
 import '../models/data_source.dart';
+import '../models/random_date_filter.dart';
 import '../models/tweet_item.dart';
 import '../models/user_gist_entry.dart';
 import '../services/gallery_repository.dart';
@@ -61,6 +62,9 @@ class GalleryViewModel extends ChangeNotifier {
   String get randomViewMode => _randomViewMode;
   bool get isRandomVerticalScroll =>
       _randomViewMode == GalleryRepository.randomViewModeVertical;
+
+  RandomDateFilter _randomDateFilter = const RandomDateFilter.all();
+  RandomDateFilter get randomDateFilter => _randomDateFilter;
 
   Future<void> loadMainGridColumnCount() async {
     try {
@@ -132,6 +136,23 @@ class GalleryViewModel extends ChangeNotifier {
     _randomViewMode = mode;
     notifyListeners();
     await _repository.saveRandomViewMode(mode);
+  }
+
+  Future<void> loadRandomDateFilter() async {
+    try {
+      final filter = await _repository.loadRandomDateFilter();
+      if (_randomDateFilter != filter) {
+        _randomDateFilter = filter;
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> setRandomDateFilter(RandomDateFilter filter) async {
+    if (_randomDateFilter == filter) return;
+    _randomDateFilter = filter;
+    notifyListeners();
+    await _repository.saveRandomDateFilter(filter);
   }
 
   List<TweetItem> _items = [];
@@ -295,6 +316,7 @@ class GalleryViewModel extends ChangeNotifier {
     await loadAccountGridColumnCount();
     await loadRowHeightMode();
     await loadRandomViewMode();
+    await loadRandomDateFilter();
 
     // 0. 取得元プラットフォームの復元（URLパラメータ ?source=instagram 優先）
     final urlSource = Uri.base.queryParameters['source'];

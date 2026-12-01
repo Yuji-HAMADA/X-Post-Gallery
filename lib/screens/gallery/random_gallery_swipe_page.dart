@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../l10n/app_localizations.dart';
 import '../../models/data_source.dart';
+import '../../models/random_date_filter.dart';
 import '../../models/tweet_item.dart';
 import '../../services/gallery_repository.dart';
 import '../../utils/image_aspect_ratio_manager.dart';
@@ -78,13 +79,15 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
     super.dispose();
   }
 
-  List<TweetItem> _filterEligibleItems(List<TweetItem> items) {
-    if (widget.videosOnly) {
-      return items
-          .where((item) => item.isVideo && item.videoUrl != null)
-          .toList();
-    }
-    return items.where((item) => item.mediaUrls.isNotEmpty).toList();
+  List<TweetItem> _filterEligibleItems(
+    List<TweetItem> items,
+    RandomDateFilter dateFilter,
+  ) {
+    final Iterable<TweetItem> mediaFiltered = widget.videosOnly
+        ? items.where((item) => item.isVideo && item.videoUrl != null)
+        : items.where((item) => item.mediaUrls.isNotEmpty);
+    if (!dateFilter.isActive) return mediaFiltered.toList();
+    return mediaFiltered.where(dateFilter.matchesTweet).toList();
   }
 
   TweetItem _pickRandomItem(List<TweetItem> pool, math.Random random) {
@@ -99,9 +102,30 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
   }
 
   List<String> _resolveCandidateUsernames(GalleryViewModel vm) {
-    final available = widget.usernames
-        .where((u) => !_emptyUsers.contains(u.toLowerCase()))
-        .toList();
+    final dateFilter = vm.randomDateFilter;
+    Map<String, TweetItem>? latestMasterItemByUser;
+    if (dateFilter.isActive) {
+      latestMasterItemByUser = {};
+      for (final item in vm.items) {
+        final u = item.extractedUsername?.toLowerCase();
+        if (u != null && !latestMasterItemByUser.containsKey(u)) {
+          latestMasterItemByUser[u] = item;
+        }
+      }
+    }
+
+    final available = widget.usernames.where((u) {
+      final lower = u.toLowerCase();
+      if (_emptyUsers.contains(lower)) return false;
+      if (latestMasterItemByUser != null) {
+        final latestMaster = latestMasterItemByUser[lower];
+        if (latestMaster != null &&
+            !dateFilter.mightAccountHaveMatchingPost(latestMaster)) {
+          return false;
+        }
+      }
+      return true;
+    }).toList();
     if (available.isEmpty) return [];
     if (!widget.videosOnly) return available;
 
@@ -172,9 +196,12 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
 
     final random = math.Random();
 
+    final vm = context.read<GalleryViewModel>();
+    final dateFilter = vm.randomDateFilter;
+
     // アカウント単位など、既に読み込み済みリストが渡されている場合は即座に抽選
     if (_preloadedPool != null) {
-      final eligible = _filterEligibleItems(_preloadedPool!);
+      final eligible = _filterEligibleItems(_preloadedPool!, dateFilter);
       if (eligible.isNotEmpty) {
         final randomItem = _pickRandomItem(eligible, random);
         if (!randomItem.isVideo && randomItem.origUrls.isNotEmpty && mounted) {
@@ -200,8 +227,6 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
       return;
     }
 
-    final vm = context.read<GalleryViewModel>();
-
     // 無限ループを防ぐため試行回数を制限
     for (int retry = 0; retry < 15; retry++) {
       final candidateUsers = _resolveCandidateUsernames(vm);
@@ -209,7 +234,7 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
       final username = candidateUsers[random.nextInt(candidateUsers.length)];
       try {
         final items = await vm.fetchUserItems(username);
-        final eligible = _filterEligibleItems(items);
+        final eligible = _filterEligibleItems(items, dateFilter);
         if (eligible.isNotEmpty) {
           final randomItem = _pickRandomItem(eligible, random);
           // 次の静止画像をプリキャッシュ
@@ -523,6 +548,22 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
     }
   }
 
+  Future<void> _openRandomDateFilterSetting(GalleryViewModel vm) async {
+    final changed = await showRandomDateFilterDialog(context);
+    if (!changed || !mounted) return;
+    setState(() {
+      _historyItems.clear();
+      _emptyUsers.clear();
+      _historyIndex = 0;
+      _deleteGeneration++;
+      _initialized = false;
+      _initError = false;
+      _isLoadingNext = false;
+      _isLoadingBatch = false;
+    });
+    await _initRandomGallery();
+  }
+
   Widget _buildVerticalOverlayAction({
     required IconData icon,
     required VoidCallback onTap,
@@ -724,23 +765,47 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
     }
 
     if (_initError || _historyItems.isEmpty) {
-      return Scaffold(
-        backgroundColor: Colors.black,
-        appBar: AppBar(
-          backgroundColor: Colors.transparent,
-          elevation: 0,
-          foregroundColor: Colors.white,
-          title: Text(widget.title),
-        ),
-        body: Center(
-          child: Text(
-            widget.videosOnly
-                ? l10n.noVideosFound
-                : l10n.failedToLoadImagesCheckUser,
-            textAlign: TextAlign.center,
-            style: const TextStyle(color: Colors.grey),
-          ),
-        ),
+      return Consumer<GalleryViewModel>(
+        builder: (context, vm, _) {
+          final dateFilter = vm.randomDateFilter;
+          final message = dateFilter.isActive
+              ? '${l10n.noPostsInSelectedDateRange}\n(${formatRandomDateFilterSummary(dateFilter, l10n)})'
+              : (widget.videosOnly
+                    ? l10n.noVideosFound
+                    : l10n.failedToLoadImagesCheckUser);
+          return Scaffold(
+            backgroundColor: Colors.black,
+            appBar: AppBar(
+              backgroundColor: Colors.transparent,
+              elevation: 0,
+              foregroundColor: Colors.white,
+              title: Text(widget.title),
+            ),
+            body: Center(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      message,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Colors.grey),
+                    ),
+                    if (dateFilter.isActive) ...[
+                      const SizedBox(height: 16),
+                      ElevatedButton.icon(
+                        icon: const Icon(Icons.date_range),
+                        label: Text(l10n.changeDateRange),
+                        onPressed: () => _openRandomDateFilterSetting(vm),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
       );
     }
 
@@ -792,6 +857,9 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
                           case 'random_view_mode':
                             _openRandomViewModeSetting(vm);
                             break;
+                          case 'random_date_filter':
+                            _openRandomDateFilterSetting(vm);
+                            break;
                         }
                       },
                       itemBuilder: (context) {
@@ -817,6 +885,7 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
                               ),
                             ),
                           buildRandomViewModeMenuItem(context),
+                          buildRandomDateFilterMenuItem(context),
                         ];
                       },
                     ),
@@ -888,6 +957,16 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
                   tooltip: l10n.delete,
                   onPressed: () => _handleDeleteCurrentItem(currentItem),
                 ),
+              IconButton(
+                icon: Icon(
+                  Icons.date_range,
+                  color: vm.randomDateFilter.isActive
+                      ? Colors.amber
+                      : Colors.white,
+                ),
+                tooltip: l10n.randomDateFilterLabel,
+                onPressed: () => _openRandomDateFilterSetting(vm),
+              ),
               _buildViewModeToggleButton(vm, l10n),
             ],
           ),

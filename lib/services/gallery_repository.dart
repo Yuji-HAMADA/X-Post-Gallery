@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../l10n/app_localizations.dart';
 import '../models/data_source.dart';
+import '../models/random_date_filter.dart';
 import '../models/tweet_item.dart';
 import '../models/user_gist_entry.dart';
 import '../utils/date_helper.dart';
@@ -50,6 +51,7 @@ class GalleryRepository {
   static const String randomViewModeHorizontal = 'horizontal';
   static const String randomViewModeVertical = 'vertical';
   static const String defaultRandomViewMode = randomViewModeHorizontal;
+  static const String _keyRandomDateFilter = 'gallery_random_date_filter';
 
   /// [JA] 現在のデータ取得元（X と Instagram でキャッシュ・Gist ID・お気に入りを完全分離）
   DataSource _source = DataSource.x;
@@ -617,6 +619,37 @@ class GalleryRepository {
     } catch (e) {
       if (!e.toString().contains('Binding has not yet been initialized')) {
         debugPrint('Error saving random view mode to SharedPreferences: $e');
+      }
+    }
+  }
+
+  /// [JA] ランダム表示の期間フィルタ条件を読み込む
+  Future<RandomDateFilter> loadRandomDateFilter() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_keyRandomDateFilter);
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = json.decode(raw);
+        if (decoded is Map<String, dynamic>) {
+          return RandomDateFilter.fromJson(decoded);
+        }
+      }
+    } catch (e) {
+      if (!e.toString().contains('Binding has not yet been initialized')) {
+        debugPrint('Error loading random date filter from SharedPreferences: $e');
+      }
+    }
+    return const RandomDateFilter.all();
+  }
+
+  /// [JA] ランダム表示の期間フィルタ条件をローカル SharedPreferences に保存する
+  Future<void> saveRandomDateFilter(RandomDateFilter filter) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_keyRandomDateFilter, json.encode(filter.toJson()));
+    } catch (e) {
+      if (!e.toString().contains('Binding has not yet been initialized')) {
+        debugPrint('Error saving random date filter to SharedPreferences: $e');
       }
     }
   }

@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../models/data_source.dart';
+import '../../../models/random_date_filter.dart';
 import '../../../models/tweet_item.dart';
 import '../../../services/gallery_repository.dart';
 import '../../../viewmodels/gallery_viewmodel.dart';
@@ -503,6 +505,243 @@ PopupMenuItem<String> buildRowHeightMenuItem(BuildContext context) {
   );
 }
 
+/// [JA] ランダム期間フィルタの表示用サマリー文字列を返す
+/// [EN] Formats a concise localized summary for a RandomDateFilter
+String formatRandomDateFilterSummary(
+  RandomDateFilter filter,
+  AppLocalizations l10n,
+) {
+  switch (filter.type) {
+    case RandomDateFilterType.all:
+      return l10n.randomDateFilterAll;
+    case RandomDateFilterType.recentDays:
+      return l10n.randomDateFilterRecentDays(filter.recentDays ?? 30);
+    case RandomDateFilterType.customRange:
+      if (filter.startDate != null && filter.endDate != null) {
+        return '${RandomDateFilter.formatYmd(filter.startDate!)} - '
+            '${RandomDateFilter.formatYmd(filter.endDate!)}';
+      }
+      return l10n.randomDateFilterAll;
+  }
+}
+
+class _CustomRecentDaysDialog extends StatefulWidget {
+  final int? initialDays;
+
+  const _CustomRecentDaysDialog({this.initialDays});
+
+  @override
+  State<_CustomRecentDaysDialog> createState() =>
+      _CustomRecentDaysDialogState();
+}
+
+class _CustomRecentDaysDialogState extends State<_CustomRecentDaysDialog> {
+  late final TextEditingController _controller;
+  String? _errorText;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(
+      text: widget.initialDays != null ? '${widget.initialDays}' : '',
+    );
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final l10n = AppLocalizations.of(context);
+    final parsed = int.tryParse(_controller.text.trim());
+    if (parsed == null || parsed < 1) {
+      setState(() => _errorText = l10n.randomDateFilterCustomDaysError);
+      return;
+    }
+    Navigator.pop(context, parsed);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    return AlertDialog(
+      title: Text(l10n.randomDateFilterCustomDaysTitle),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        keyboardType: TextInputType.number,
+        inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+        decoration: InputDecoration(
+          hintText: l10n.randomDateFilterCustomDaysHint,
+          errorText: _errorText,
+        ),
+        onSubmitted: (_) => _submit(),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(l10n.cancel),
+        ),
+        ElevatedButton(
+          onPressed: _submit,
+          child: Text(l10n.ok),
+        ),
+      ],
+    );
+  }
+}
+
+Future<int?> _showCustomRecentDaysInputDialog(
+  BuildContext context, {
+  int? initialDays,
+}) {
+  return showDialog<int>(
+    context: context,
+    builder: (_) => _CustomRecentDaysDialog(initialDays: initialDays),
+  );
+}
+
+/// [JA] ランダム期間フィルタ設定ダイアログを表示する（変更時 true を返す）
+/// [EN] Displays the random date filter dialog and returns true if the filter changed
+Future<bool> showRandomDateFilterDialog(BuildContext context) async {
+  final l10n = AppLocalizations.of(context);
+  final vm = context.read<GalleryViewModel>();
+  final current = vm.randomDateFilter;
+
+  String currentKey;
+  if (current.type == RandomDateFilterType.all) {
+    currentKey = 'all';
+  } else if (current.type == RandomDateFilterType.recentDays) {
+    final days = current.recentDays ?? 30;
+    currentKey = RandomDateFilter.presetRecentDays.contains(days)
+        ? 'recent_$days'
+        : 'custom_days';
+  } else {
+    currentKey = 'custom_range';
+  }
+
+  final customDaysSubtitle =
+      currentKey == 'custom_days' && current.recentDays != null
+          ? l10n.randomDateFilterRecentDays(current.recentDays!)
+          : null;
+  final customRangeSubtitle =
+      current.type == RandomDateFilterType.customRange &&
+              current.startDate != null &&
+              current.endDate != null
+          ? '${RandomDateFilter.formatYmd(current.startDate!)} - '
+              '${RandomDateFilter.formatYmd(current.endDate!)}'
+          : null;
+
+  final selectedKey = await showDialog<String>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: Text(l10n.randomDateFilterLabel),
+      contentPadding: const EdgeInsets.symmetric(vertical: 12),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            RadioListTile<String>(
+              title: Text(l10n.randomDateFilterAll),
+              value: 'all',
+              groupValue: currentKey,
+              onChanged: (val) => Navigator.pop(dialogContext, val),
+            ),
+            for (final days in RandomDateFilter.presetRecentDays)
+              RadioListTile<String>(
+                title: Text(l10n.randomDateFilterRecentDays(days)),
+                value: 'recent_$days',
+                groupValue: currentKey,
+                onChanged: (val) => Navigator.pop(dialogContext, val),
+              ),
+            RadioListTile<String>(
+              title: Text(l10n.randomDateFilterCustomDays),
+              subtitle:
+                  customDaysSubtitle != null ? Text(customDaysSubtitle) : null,
+              value: 'custom_days',
+              groupValue: currentKey,
+              toggleable: true,
+              onChanged: (_) => Navigator.pop(dialogContext, 'custom_days'),
+            ),
+            RadioListTile<String>(
+              title: Text(l10n.randomDateFilterCustomRange),
+              subtitle: customRangeSubtitle != null
+                  ? Text(customRangeSubtitle)
+                  : null,
+              value: 'custom_range',
+              groupValue: currentKey,
+              toggleable: true,
+              onChanged: (_) => Navigator.pop(dialogContext, 'custom_range'),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(dialogContext),
+          child: Text(l10n.cancel),
+        ),
+      ],
+    ),
+  );
+
+  if (selectedKey == null || !context.mounted) return false;
+
+  RandomDateFilter? nextFilter;
+  if (selectedKey == 'all') {
+    nextFilter = const RandomDateFilter.all();
+  } else if (selectedKey.startsWith('recent_')) {
+    final days = int.tryParse(selectedKey.substring('recent_'.length));
+    if (days != null) {
+      nextFilter = RandomDateFilter.recentDays(days);
+    }
+  } else if (selectedKey == 'custom_days') {
+    final days = await _showCustomRecentDaysInputDialog(
+      context,
+      initialDays: current.type == RandomDateFilterType.recentDays
+          ? current.recentDays
+          : null,
+    );
+    if (days != null) {
+      nextFilter = RandomDateFilter.recentDays(days);
+    }
+  } else if (selectedKey == 'custom_range') {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final initialRange = current.type == RandomDateFilterType.customRange &&
+            current.startDate != null &&
+            current.endDate != null
+        ? DateTimeRange(
+            start: DateTime(
+              current.startDate!.year,
+              current.startDate!.month,
+              current.startDate!.day,
+            ),
+            end: DateTime(
+              current.endDate!.year,
+              current.endDate!.month,
+              current.endDate!.day,
+            ),
+          )
+        : null;
+    final picked = await showDateRangePicker(
+      context: context,
+      firstDate: DateTime(2006, 1, 1),
+      lastDate: today,
+      initialDateRange: initialRange,
+    );
+    if (picked != null) {
+      nextFilter = RandomDateFilter.customRange(picked.start, picked.end);
+    }
+  }
+
+  if (nextFilter == null || nextFilter == current) return false;
+  await vm.setRandomDateFilter(nextFilter);
+  return true;
+}
+
 /// [JA] ランダム表示形式選択用メニュー項目
 /// [EN] Menu item to select random gallery view mode
 PopupMenuItem<String> buildRandomViewModeMenuItem(BuildContext context) {
@@ -511,6 +750,21 @@ PopupMenuItem<String> buildRandomViewModeMenuItem(BuildContext context) {
     value: 'random_view_mode',
     icon: Icons.view_day_outlined,
     label: l10n.randomViewModeLabel,
+  );
+}
+
+/// [JA] ランダム期間選択用メニュー項目（有効時は現在の期間条件を併記）
+/// [EN] Menu item to select random gallery date range filter
+PopupMenuItem<String> buildRandomDateFilterMenuItem(BuildContext context) {
+  final l10n = AppLocalizations.of(context);
+  final filter = context.read<GalleryViewModel>().randomDateFilter;
+  final label = filter.isActive
+      ? '${l10n.randomDateFilterLabel} (${formatRandomDateFilterSummary(filter, l10n)})'
+      : l10n.randomDateFilterLabel;
+  return _buildIconMenuItem(
+    value: 'random_date_filter',
+    icon: Icons.date_range,
+    label: label,
   );
 }
 

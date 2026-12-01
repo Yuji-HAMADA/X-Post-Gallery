@@ -34,6 +34,14 @@ void main() {
       expect(l10n.randomViewModeHorizontal, '横スワイプ（従来）');
       expect(l10n.randomViewModeVertical, '縦スクロール（1列）');
       expect(l10n.tooltipSwitchRandomViewMode, '表示形式を切り替え');
+      expect(l10n.randomDateFilterLabel, 'ランダム期間');
+      expect(l10n.randomDateFilterAll, '全期間');
+      expect(l10n.randomDateFilterRecentDays(30), '直近30日');
+      expect(l10n.randomDateFilterCustomDays, '直近日数を指定...');
+      expect(l10n.randomDateFilterCustomDaysTitle, '直近日数を指定');
+      expect(l10n.randomDateFilterCustomRange, '期間を指定...');
+      expect(l10n.noPostsInSelectedDateRange, '指定期間内の投稿が見つかりませんでした');
+      expect(l10n.changeDateRange, '期間を変更');
       expect(l10n.tooltipSwitchToHorizontal, '横方向レイアウトに切り替え');
       expect(l10n.tooltipToggleGap, '画像の隙間を切り替え');
       expect(l10n.tooltipPinToTop, '一番上に移動');
@@ -148,6 +156,18 @@ void main() {
       expect(l10n.randomViewModeHorizontal, 'Horizontal Swipe');
       expect(l10n.randomViewModeVertical, 'Vertical Scroll (1 Column)');
       expect(l10n.tooltipSwitchRandomViewMode, 'Switch view mode');
+      expect(l10n.randomDateFilterLabel, 'Random Date Range');
+      expect(l10n.randomDateFilterAll, 'All time');
+      expect(l10n.randomDateFilterRecentDays(1), 'Last 1 day');
+      expect(l10n.randomDateFilterRecentDays(30), 'Last 30 days');
+      expect(l10n.randomDateFilterCustomDays, 'Custom recent days...');
+      expect(l10n.randomDateFilterCustomDaysTitle, 'Custom Recent Days');
+      expect(l10n.randomDateFilterCustomRange, 'Select date range...');
+      expect(
+        l10n.noPostsInSelectedDateRange,
+        'No posts found in the selected date range',
+      );
+      expect(l10n.changeDateRange, 'Change date range');
       expect(l10n.tooltipSwitchToHorizontal, 'Switch to horizontal layout');
       expect(l10n.tooltipToggleGap, 'Toggle image gap');
       expect(l10n.tooltipPinToTop, 'Pin to top');

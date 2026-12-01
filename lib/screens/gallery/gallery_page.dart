@@ -555,6 +555,9 @@ class _GalleryPageState extends State<GalleryPage> {
                     case 'random_view_mode':
                       showRandomViewModeDialog(context);
                       break;
+                    case 'random_date_filter':
+                      showRandomDateFilterDialog(context);
+                      break;
                   }
                 },
                 itemBuilder: (context) => [
@@ -612,6 +615,7 @@ class _GalleryPageState extends State<GalleryPage> {
                   buildGridColumnsMenuItem(context),
                   buildRowHeightMenuItem(context),
                   buildRandomViewModeMenuItem(context),
+                  buildRandomDateFilterMenuItem(context),
                 ],
               ),
             ],

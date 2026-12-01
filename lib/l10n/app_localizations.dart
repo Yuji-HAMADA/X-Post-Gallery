@@ -78,6 +78,25 @@ class AppLocalizations {
       isJapanese ? '縦スクロール（1列）' : 'Vertical Scroll (1 Column)';
   String get tooltipSwitchRandomViewMode =>
       isJapanese ? '表示形式を切り替え' : 'Switch view mode';
+  String get randomDateFilterLabel =>
+      isJapanese ? 'ランダム期間' : 'Random Date Range';
+  String get randomDateFilterAll => isJapanese ? '全期間' : 'All time';
+  String randomDateFilterRecentDays(int days) =>
+      isJapanese ? '直近$days日' : 'Last $days day${days == 1 ? '' : 's'}';
+  String get randomDateFilterCustomDays =>
+      isJapanese ? '直近日数を指定...' : 'Custom recent days...';
+  String get randomDateFilterCustomDaysTitle =>
+      isJapanese ? '直近日数を指定' : 'Custom Recent Days';
+  String get randomDateFilterCustomDaysHint =>
+      isJapanese ? '日数（例: 14）' : 'Days (e.g. 14)';
+  String get randomDateFilterCustomDaysError =>
+      isJapanese ? '1以上の整数を入力してください' : 'Enter a positive integer (1 or more)';
+  String get randomDateFilterCustomRange =>
+      isJapanese ? '期間を指定...' : 'Select date range...';
+  String get noPostsInSelectedDateRange => isJapanese
+      ? '指定期間内の投稿が見つかりませんでした'
+      : 'No posts found in the selected date range';
+  String get changeDateRange => isJapanese ? '期間を変更' : 'Change date range';
   String get back => isJapanese ? '戻る' : 'Back';
   String get show => isJapanese ? '表示' : 'Show';
   String get unlock => isJapanese ? '解除' : 'Unlock';
