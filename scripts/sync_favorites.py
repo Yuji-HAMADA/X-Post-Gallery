@@ -81,7 +81,7 @@ def cleanup_adaptive_skip_state(removed_users, state_path="data/adaptive_skip_st
 
 
 def remove_user_from_favorites(fav_gist_id, username, state_path=None, dry_run=False):
-    """favorites.json から指定ユーザーを削除する（長期無更新アカウントの自動解除用）"""
+    """favorites.json から指定ユーザーを削除し、auto_unfavorited_users にも記録する（長期無更新アカウントの自動解除用）"""
     if not fav_gist_id or not username:
         return False
 
@@ -91,14 +91,29 @@ def remove_user_from_favorites(fav_gist_id, username, state_path=None, dry_run=F
         return False
 
     fav_users = fav_data.get("favorite_users", [])
-    target_lower = username.strip().lstrip("@").lower()
+    target_clean = username.strip().lstrip("@")
+    target_lower = target_clean.lower()
+    matched_name = next(
+        (str(u).strip().lstrip("@") for u in fav_users if str(u).strip().lstrip("@").lower() == target_lower),
+        target_clean,
+    )
     updated_users = [u for u in fav_users if str(u).strip().lstrip("@").lower() != target_lower]
 
-    if len(updated_users) == len(fav_users):
+    auto_unfav = [
+        str(u).strip().lstrip("@")
+        for u in (fav_data.get("auto_unfavorited_users") or [])
+        if str(u).strip()
+    ]
+    already_recorded = any(u.lower() == target_lower for u in auto_unfav)
+
+    if len(updated_users) == len(fav_users) and already_recorded:
         print(f"ℹ️ @{username} is not in favorites.json (already removed).")
         return True
 
+    if not already_recorded:
+        auto_unfav.append(matched_name)
     fav_data["favorite_users"] = updated_users
+    fav_data["auto_unfavorited_users"] = auto_unfav
     if not dry_run:
         if not update_gist_json(fav_gist_id, "favorites.json", fav_data):
             return False

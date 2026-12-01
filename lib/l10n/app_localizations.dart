@@ -207,6 +207,9 @@ class AppLocalizations {
   String get saveGistIdNote => isJapanese
       ? 'Gist IDをメモしておくと再インストール後に復元できます：'
       : 'Save this Gist ID to restore your favorites after reinstallation:';
+  String autoUnfavoritedSyncedNotice(int count) => isJapanese
+      ? '自動解除済みの $count 件は上書きせず、アプリ側からもお気に入り解除しました'
+      : 'Kept $count auto-unfavorited account${count == 1 ? '' : 's'} removed and synced locally';
   String get loadFromGistTitle =>
       isJapanese ? 'Gistから読込' : 'Load from Gist';
   String get loadingFromGist =>

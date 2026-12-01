@@ -83,11 +83,26 @@ class TestSyncFavorites(unittest.TestCase):
             mock_update_gist.assert_called_once()
             saved_data = mock_update_gist.call_args[0][2]
             self.assertEqual(saved_data["favorite_users"], ["Alice", "Bob"])
+            self.assertEqual(saved_data["auto_unfavorited_users"], ["StaleUser"])
 
             with open(state_path, "r", encoding="utf-8") as f:
                 cleaned_state = json.load(f)
             self.assertNotIn("staleuser", cleaned_state["users"])
             self.assertIn("alice", cleaned_state["users"])
+
+    @patch("sync_favorites.update_gist_json")
+    @patch("sync_favorites.get_gist_json")
+    def test_remove_user_from_favorites_dedupes_auto_unfavorited_users(
+        self, mock_get_gist, mock_update_gist
+    ):
+        """既に auto_unfavorited_users に含まれる場合は重複登録せずスキップすること"""
+        mock_get_gist.return_value = {
+            "favorite_users": ["Alice"],
+            "auto_unfavorited_users": ["StaleUser"],
+        }
+        ok = sync_favorites.remove_user_from_favorites("dummy_fav", "staleuser")
+        self.assertTrue(ok)
+        mock_update_gist.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()

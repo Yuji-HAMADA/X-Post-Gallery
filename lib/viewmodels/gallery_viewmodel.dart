@@ -151,6 +151,14 @@ class GalleryViewModel extends ChangeNotifier {
   Set<String> get favoriteUsers => _favoriteUsers;
   bool isFavorite(String username) => _favoriteUsers.contains(username);
 
+  /// [JA] この端末で手動でお気に入り ON にしたユーザー（小文字正規化）。
+  ///      [Auto-Unfavorite] 済みアカウントの再お気に入り登録を区別するために使用する。
+  Set<String> _manuallyAddedFavorites = {};
+
+  /// [JA] 直近の saveFavoritesToGist() で自動解除済みとして上書き除外・同期した件数
+  int _lastAutoUnfavoritedExcludedCount = 0;
+  int get lastAutoUnfavoritedExcludedCount => _lastAutoUnfavoritedExcludedCount;
+
   // --- 選択状態 ---
   final Set<String> _selectedIds = {};
   Set<String> get selectedIds => _selectedIds;
@@ -209,6 +217,8 @@ class GalleryViewModel extends ChangeNotifier {
     _userPriorities = {};
     _userGistEntries = {};
     _favoriteUsers = {};
+    _manuallyAddedFavorites = {};
+    _lastAutoUnfavoritedExcludedCount = 0;
     _selectedIds.clear();
     _recentlyModifiedChildGists.clear();
     _errorMessage = '';
@@ -310,6 +320,7 @@ class GalleryViewModel extends ChangeNotifier {
       _userGistEntries = data.userGistEntries;
       await _repository.saveUserPriorities(_userPriorities);
       _favoriteUsers = await _repository.loadFavoriteUsers();
+      _manuallyAddedFavorites = await _repository.loadManuallyAddedFavorites();
       _status = GalleryStatus.authenticated;
       _errorMessage = '';
 
@@ -426,22 +437,95 @@ class GalleryViewModel extends ChangeNotifier {
   // --- お気に入り Gist 保存・読込 ---
 
   /// お気に入りを Gist に保存する。保存済みGistがあれば更新、なければ新規作成。
+  /// リモートの auto_unfavorited_users に含まれるアカウントはデフォルトで上書きせず除外し、
+  /// アプリ側ローカル状態からも同期解除する（手動で再お気に入り ON したアカウントは復活を許可）。
   /// 成功時は Gist ID を返す。失敗時は null。
   Future<String?> saveFavoritesToGist() async {
-    final content = jsonEncode({'favorite_users': _favoriteUsers.toList()});
+    _lastAutoUnfavoritedExcludedCount = 0;
     String? gistId = await _repository.loadFavoritesGistId();
 
     if (gistId != null && gistId.isNotEmpty) {
+      // リモート favorites.json の auto_unfavorited_users を事前確認
+      final List<String> remoteAutoUnfavorited = [];
+      try {
+        final remoteContent = await _githubService.fetchGistContent(
+          gistId,
+          'favorites.json',
+        );
+        if (remoteContent != null && remoteContent.isNotEmpty) {
+          final remoteJson = jsonDecode(remoteContent);
+          if (remoteJson is Map<String, dynamic> &&
+              remoteJson['auto_unfavorited_users'] is List) {
+            for (final raw in remoteJson['auto_unfavorited_users'] as List) {
+              final cleaned = raw.toString().trim().replaceFirst(
+                RegExp(r'^@+'),
+                '',
+              );
+              if (cleaned.isNotEmpty) {
+                remoteAutoUnfavorited.add(cleaned);
+              }
+            }
+          }
+        }
+      } catch (e) {
+        debugPrint('saveFavoritesToGist: failed to read remote favorites: $e');
+      }
+
+      final remoteAutoLower = remoteAutoUnfavorited
+          .map((u) => u.toLowerCase())
+          .toSet();
+      final manualLower = _manuallyAddedFavorites
+          .map((u) => u.toLowerCase())
+          .toSet();
+
+      final Set<String> mergedFavorites = {};
+      var excludedCount = 0;
+      for (final user in _favoriteUsers) {
+        final lower = user.toLowerCase();
+        if (remoteAutoLower.contains(lower) && !manualLower.contains(lower)) {
+          excludedCount++;
+          continue;
+        }
+        mergedFavorites.add(user);
+      }
+
+      // 手動で再お気に入り ON にされたアカウントのみ auto_unfavorited_users から解除し、
+      // それ以外は複数端末保護のため Gist 側に保持する
+      final mergedLower = mergedFavorites.map((u) => u.toLowerCase()).toSet();
+      final remainingAutoUnfavorited = remoteAutoUnfavorited
+          .where((u) {
+            final lower = u.toLowerCase();
+            return !(manualLower.contains(lower) && mergedLower.contains(lower));
+          })
+          .toList();
+
+      final payload = <String, dynamic>{
+        'favorite_users': mergedFavorites.toList(),
+        if (remainingAutoUnfavorited.isNotEmpty)
+          'auto_unfavorited_users': remainingAutoUnfavorited,
+      };
+
       final success = await _githubService.updateGistFile(
         gistId: gistId,
         filename: 'favorites.json',
-        content: content,
+        content: jsonEncode(payload),
       );
       if (success) {
+        if (excludedCount > 0) {
+          _favoriteUsers = mergedFavorites;
+          await _repository.saveFavoriteUsers(_favoriteUsers);
+          _lastAutoUnfavoritedExcludedCount = excludedCount;
+          notifyListeners();
+        }
+        if (_manuallyAddedFavorites.isNotEmpty) {
+          _manuallyAddedFavorites = {};
+          await _repository.saveManuallyAddedFavorites(const {});
+        }
         _errorMessage = '';
         return gistId;
       }
     } else {
+      final content = jsonEncode({'favorite_users': _favoriteUsers.toList()});
       gistId = await _githubService.createGist(
         filename: 'favorites.json',
         content: content,
@@ -449,6 +533,10 @@ class GalleryViewModel extends ChangeNotifier {
       );
       if (gistId != null) {
         await _repository.saveFavoritesGistId(gistId);
+        if (_manuallyAddedFavorites.isNotEmpty) {
+          _manuallyAddedFavorites = {};
+          await _repository.saveManuallyAddedFavorites(const {});
+        }
         _errorMessage = '';
         return gistId;
       }
@@ -473,7 +561,9 @@ class GalleryViewModel extends ChangeNotifier {
           .cast<String>()
           .toSet();
       _favoriteUsers = users;
+      _manuallyAddedFavorites = {};
       await _repository.saveFavoriteUsers(users);
+      await _repository.saveManuallyAddedFavorites(const {});
       await _repository.saveFavoritesGistId(gistId);
       await cleanupCandidateFlagsForFavorites();
       notifyListeners();
@@ -518,12 +608,16 @@ class GalleryViewModel extends ChangeNotifier {
 
   Future<void> toggleFavorite(String username) async {
     final isAdding = !_favoriteUsers.contains(username);
+    final lower = username.toLowerCase();
     if (!isAdding) {
       _favoriteUsers = {..._favoriteUsers}..remove(username);
+      _manuallyAddedFavorites = {..._manuallyAddedFavorites}..remove(lower);
     } else {
       _favoriteUsers = {..._favoriteUsers, username};
+      _manuallyAddedFavorites = {..._manuallyAddedFavorites, lower};
     }
     await _repository.saveFavoriteUsers(_favoriteUsers);
+    await _repository.saveManuallyAddedFavorites(_manuallyAddedFavorites);
 
     // Candidateからお気に入りに移動した場合はcandidate属性を永続的に外してマスターGistを更新
     if (isAdding && isCandidate(username)) {

@@ -192,6 +192,14 @@ class _GalleryPageState extends State<GalleryPage> {
     Navigator.pop(context);
 
     if (gistId != null) {
+      final excludedCount = vm.lastAutoUnfavoritedExcludedCount;
+      if (excludedCount > 0) {
+        showToastNotification(
+          context,
+          l10n.autoUnfavoritedSyncedNotice(excludedCount),
+          icon: Icons.sync,
+        );
+      }
       showDialog(
         context: context,
         builder: (_) => AlertDialog(

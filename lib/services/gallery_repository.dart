@@ -35,6 +35,7 @@ class GalleryRepository {
   static const String _keyCachedData = 'cached_gist_data';
   static const String _keyCachedUpdatedAt = 'cached_updated_at';
   static const String _keyFavoriteUsers = 'favorite_users';
+  static const String _keyManuallyAddedFavorites = 'manually_added_favorites';
   static const String _keyFavoritesGistId = 'favorites_gist_id';
   static const String _keyUserPriorities = 'user_priorities';
   static const String _keyGridColumnCount = 'gallery_grid_column_count';
@@ -473,6 +474,23 @@ class GalleryRepository {
   Future<void> saveFavoriteUsers(Set<String> users) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setStringList(_scopedKey(_keyFavoriteUsers), users.toList());
+  }
+
+  /// [JA] この端末で手動でお気に入り ON にしたユーザー（小文字正規化）を読み込む
+  Future<Set<String>> loadManuallyAddedFavorites() async {
+    final prefs = await SharedPreferences.getInstance();
+    return (prefs.getStringList(_scopedKey(_keyManuallyAddedFavorites)) ?? [])
+        .map((u) => u.toLowerCase())
+        .toSet();
+  }
+
+  /// [JA] この端末で手動でお気に入り ON にしたユーザー（小文字正規化）を保存する
+  Future<void> saveManuallyAddedFavorites(Set<String> users) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(
+      _scopedKey(_keyManuallyAddedFavorites),
+      users.map((u) => u.toLowerCase()).toSet().toList(),
+    );
   }
 
   Future<String?> loadFavoritesGistId() async {
