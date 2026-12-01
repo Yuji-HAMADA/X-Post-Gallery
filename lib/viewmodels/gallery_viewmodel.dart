@@ -801,22 +801,32 @@ class GalleryViewModel extends ChangeNotifier {
     if (remainingCount != null) {
       _recentlyModifiedChildGists.add(gistId);
 
-      // Master Gist の代表サムネイルが削除対象に含まれていた場合、残存する最新アイテムへ差し替え
+      // Master Gist の代表サムネイルが削除対象に含まれていた場合（または最新投稿日時が変わった場合）、
+      // ピン留めメディア投稿を優先しつつ最新投稿の createdAt を維持した代表アイテムへ差し替え
       if (remainingItems.isNotEmpty) {
         final lower = username.toLowerCase();
-        final masterNeedsSync = _items.any(
-          (item) =>
-              item.extractedUsername?.toLowerCase() == lower &&
-              deletedIds.contains(item.id),
+        final currentMasterItem = _items
+            .where((item) => item.extractedUsername?.toLowerCase() == lower)
+            .firstOrNull;
+        final canonical = getCanonicalUsername(username) ?? username;
+        final latestRemaining = remainingItems.first;
+        final pinnedThumb = remainingItems
+            .where((i) => i.isPinned && i.thumbnailUrl.isNotEmpty)
+            .firstOrNull;
+        final thumbSource = pinnedThumb ??
+            remainingItems.firstWhere(
+              (i) => i.thumbnailUrl.isNotEmpty,
+              orElse: () => latestRemaining,
+            );
+        final nextThumb = thumbSource.copyWith(
+          username: canonical,
+          createdAt: latestRemaining.createdAt,
         );
+        final masterNeedsSync = currentMasterItem != null &&
+            (deletedIds.contains(currentMasterItem.id) ||
+                currentMasterItem.id != nextThumb.id ||
+                currentMasterItem.createdAt != nextThumb.createdAt);
         if (masterNeedsSync) {
-          final canonical = getCanonicalUsername(username) ?? username;
-          final nextThumb = remainingItems
-              .firstWhere(
-                (i) => i.thumbnailUrl.isNotEmpty,
-                orElse: () => remainingItems.first,
-              )
-              .copyWith(username: canonical);
           _items = _items
               .where((item) => item.extractedUsername?.toLowerCase() != lower)
               .toList()

@@ -185,7 +185,9 @@ def get_tweet_sort_key(tweet):
     if not tweet or not isinstance(tweet, dict):
         return 0
     id_str = str(tweet.get("id_str") or tweet.get("id") or "")
-    if not is_non_x_tweet(tweet) and id_str.isdigit():
+    # Instagram / TikTok、およびピン留めサムネイル代表エントリ（created_at が最新投稿時刻）は created_at を優先
+    prefer_created_at = is_non_x_tweet(tweet) or bool(tweet.get("is_pinned", False))
+    if not prefer_created_at and id_str.isdigit():
         val = int(id_str)
         # Snowflake ID のタイムスタンプ部分を抽出 (41 bits)
         if val > 100000000000:
@@ -213,6 +215,10 @@ def get_tweet_sort_key(tweet):
             return int(dt.timestamp() * 1000)
         except Exception:
             pass
+    if not is_non_x_tweet(tweet) and id_str.isdigit():
+        val = int(id_str)
+        if val > 100000000000:
+            return (val >> 22) + 1288834974650
     return 0
 
 
@@ -245,12 +251,52 @@ def check_user_has_video(tweets):
 
 
 def select_latest_thumbnail_tweet(tweets):
-    """ユーザーの全ツイート群からサムネイル用最新メディアツイートを選出"""
+    """ユーザーの全ツイート群から最新メディアツイートを選出"""
     if not tweets:
         return {}
     media_tweets = [t for t in tweets if has_media(t)]
     candidate_list = media_tweets if media_tweets else tweets
     return max(candidate_list, key=get_tweet_sort_key)
+
+
+def select_pinned_or_latest_thumbnail_tweet(tweets):
+    """ピン留めメディア投稿があればその最新、なければ最新メディアツイートを選出"""
+    if not tweets:
+        return {}
+    pinned_media = [t for t in tweets if t.get("is_pinned") is True and has_media(t)]
+    if pinned_media:
+        return max(pinned_media, key=get_tweet_sort_key)
+    return select_latest_thumbnail_tweet(tweets)
+
+
+def build_master_thumbnail_entry(user, tweets):
+    """サムネイルはピン留め優先、並び順用 created_at は最新投稿日時を維持した代表エントリを構築"""
+    if not tweets:
+        return {}
+    latest = select_latest_thumbnail_tweet(tweets)
+    thumb = select_pinned_or_latest_thumbnail_tweet(tweets)
+    if not thumb:
+        return {}
+    master_entry = {
+        "id_str": thumb.get("id_str") or thumb.get("id", ""),
+        "username": user,
+        "media_urls": thumb.get("media_urls", [])[:1],
+    }
+    latest_id = latest.get("id_str") or latest.get("id", "")
+    created_at = latest.get("created_at") or (
+        "" if is_non_x_tweet(latest) else snowflake_to_jst_str(latest_id)
+    )
+    if created_at:
+        master_entry["created_at"] = created_at
+    if thumb.get("post_url"):
+        master_entry["post_url"] = thumb["post_url"]
+    if thumb.get("video_url"):
+        master_entry["video_url"] = thumb["video_url"]
+    if thumb.get("video_urls"):
+        master_entry["video_urls"] = thumb["video_urls"]
+    if thumb.get("is_pinned") is True:
+        master_entry["is_pinned"] = True
+    return master_entry
 
 
 def get_gist_id_from_entry(entry):
@@ -326,7 +372,7 @@ def sort_master_gallery(master_data, fetch_child=True, max_threads=2):
                 all_candidate_tweets = tweets if tweets else existing_user_tweets.get(u, [])
                 best_tweet = select_latest_thumbnail_tweet(all_candidate_tweets)
                 if best_tweet:
-                    latest_tweet_map[u] = best_tweet
+                    latest_tweet_map[u] = build_master_thumbnail_entry(u, all_candidate_tweets)
                     sort_key_map[u] = get_tweet_sort_key(best_tweet)
                 else:
                     sort_key_map[u] = 0
@@ -417,6 +463,8 @@ def sort_master_gallery(master_data, fetch_child=True, max_threads=2):
                 master_entry["video_url"] = latest["video_url"]
             if latest.get("video_urls"):
                 master_entry["video_urls"] = latest["video_urls"]
+            if latest.get("is_pinned") is True:
+                master_entry["is_pinned"] = True
             new_tweets.append(master_entry)
 
     master_data["user_gists"] = new_user_gists

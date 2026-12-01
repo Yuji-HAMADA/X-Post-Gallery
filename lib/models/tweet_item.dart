@@ -11,6 +11,7 @@ class TweetItem {
   final String? username; // [JA: マスターGistスリム形式用 / EN: For master Gist slim format]
   final List<String> videoUrls;
   final String? videoThumbnailUrl;
+  final bool isPinned;
 
   const TweetItem({
     required this.id,
@@ -21,6 +22,7 @@ class TweetItem {
     this.username,
     this.videoUrls = const [],
     this.videoThumbnailUrl,
+    this.isPinned = false,
   });
 
   bool get isVideo => videoUrls.isNotEmpty;
@@ -126,6 +128,8 @@ class TweetItem {
       username: json['username'] as String?,
       videoUrls: videoUrls,
       videoThumbnailUrl: videoThumb ?? json['thumbnail_url']?.toString(),
+      isPinned:
+          json['is_pinned'] == true || json['tweet']?['is_pinned'] == true,
     );
   }
 
@@ -218,6 +222,7 @@ class TweetItem {
     String? username,
     List<String>? videoUrls,
     String? videoThumbnailUrl,
+    bool? isPinned,
   }) {
     return TweetItem(
       id: id ?? this.id,
@@ -228,6 +233,7 @@ class TweetItem {
       username: username ?? this.username,
       videoUrls: videoUrls ?? this.videoUrls,
       videoThumbnailUrl: videoThumbnailUrl ?? this.videoThumbnailUrl,
+      isPinned: isPinned ?? this.isPinned,
     );
   }
 
@@ -239,6 +245,7 @@ class TweetItem {
     if (postUrl != null) 'post_url': postUrl,
     if (videoUrl != null) 'video_url': videoUrl,
     if (videoUrls.isNotEmpty) 'video_urls': videoUrls,
+    if (isPinned) 'is_pinned': true,
   };
 
   /// [JA] マスターGist代表ツイート用（スリム形式: username + 先頭1枚のみ）
@@ -246,9 +253,11 @@ class TweetItem {
   Map<String, dynamic> toMasterJson() => {
     'id_str': id,
     if (username != null) 'username': username,
+    if (createdAt.isNotEmpty && createdAt != 'Unknown') 'created_at': createdAt,
     'media_urls': mediaUrls.isNotEmpty
         ? [mediaUrls.first]
         : (videoThumbnailUrl != null ? [videoThumbnailUrl!] : []),
     if (videoUrl != null) 'video_url': videoUrl,
+    if (isPinned) 'is_pinned': true,
   };
 }

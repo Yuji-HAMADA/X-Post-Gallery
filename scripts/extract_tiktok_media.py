@@ -359,16 +359,19 @@ def write_tweets_output(tweets, output_file):
     os.replace(tmp_path, output_file)
 
 
-def write_crawl_result(user, tweets_saved, status="ok", result_file=RESULT_FILE):
+def write_crawl_result(user, tweets_saved, status="ok", result_file=RESULT_FILE, pinned_ids=None):
     try:
         os.makedirs(os.path.dirname(result_file) or ".", exist_ok=True)
+        payload = {
+            "user": user,
+            "tweets_saved": tweets_saved,
+            "status": status,
+            "timestamp": int(time.time()),
+        }
+        if pinned_ids is not None:
+            payload["pinned_ids"] = [str(pid) for pid in pinned_ids if pid]
         with open(result_file, "w", encoding="utf-8") as f:
-            json.dump({
-                "user": user,
-                "tweets_saved": tweets_saved,
-                "status": status,
-                "timestamp": int(time.time()),
-            }, f, ensure_ascii=False, indent=2)
+            json.dump(payload, f, ensure_ascii=False, indent=2)
     except Exception as e:
         print(f"⚠️ Warning: Failed to write crawl result: {e}", file=sys.stderr)
 
@@ -528,6 +531,7 @@ async def run():
                 return
 
     seen_ids = set()
+    observed_pinned_ids = set()
     skipped_count = 0
     hit_existing = False
     rate_limit_hit = False
@@ -539,6 +543,9 @@ async def run():
         if len(new_tweets) >= args.num or hit_existing:
             return False
         tid = str(post.get("id") or "")
+        is_pinned = bool(post.get("is_pinned", False))
+        if is_pinned and tid:
+            observed_pinned_ids.add(tid)
         if not tid or tid in seen_ids:
             return False
         seen_ids.add(tid)
@@ -546,7 +553,6 @@ async def run():
         if tid in resumed_ids:
             return False
 
-        is_pinned = bool(post.get("is_pinned", False))
         if tid in skip_ids:
             skipped_count += 1
             if args.stop_on_existing and not is_pinned:
@@ -713,11 +719,17 @@ async def run():
         final_tweets = new_tweets[:args.num]
         write_tweets_output(final_tweets, output_file)
         clear_resume_state(resume_key)
+        reported_pinned = (
+            sorted(observed_pinned_ids)
+            if (source_mode == "profile" and len(seen_ids) > 0)
+            else None
+        )
         write_crawl_result(
             target_user or source_mode,
             len(final_tweets),
             status="ok" if final_tweets else "empty",
             result_file=result_file,
+            pinned_ids=reported_pinned,
         )
         print(f"\n✅ Done: {len(final_tweets)} TikTok posts saved.")
         try:

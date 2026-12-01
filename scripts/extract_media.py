@@ -91,17 +91,20 @@ async def enable_fast_resource_blocking(context):
 
     await context.route("**/*", _route_handler)
 
-def write_crawl_result(user, tweets_saved, status="ok"):
-    """クローラーの取得結果（保存ツイート数など）をメタデータファイルに書き出す"""
+def write_crawl_result(user, tweets_saved, status="ok", pinned_ids=None):
+    """クローラーの取得結果（保存ツイート数・観測した固定ツイートID等）をメタデータファイルに書き出す"""
     try:
         os.makedirs(DATA_DIR, exist_ok=True)
+        payload = {
+            "user": user,
+            "tweets_saved": tweets_saved,
+            "status": status,
+            "timestamp": int(time.time()),
+        }
+        if pinned_ids is not None:
+            payload["pinned_ids"] = [str(pid) for pid in pinned_ids if pid]
         with open(RESULT_FILE, "w", encoding="utf-8") as f:
-            json.dump({
-                "user": user,
-                "tweets_saved": tweets_saved,
-                "status": status,
-                "timestamp": int(time.time()),
-            }, f, ensure_ascii=False, indent=2)
+            json.dump(payload, f, ensure_ascii=False, indent=2)
     except Exception as e:
         print(f"⚠️ Warning: Failed to write crawl result: {e}", file=sys.stderr)
 
@@ -1343,6 +1346,7 @@ async def run():
         hit_existing = False
         no_new_scrolls = 0
         last_non_pinned_seen_id = None
+        observed_pinned_ids = set()
         start_time = time.time()
 
         while len(new_tweets) < args.num and not hit_existing and not rate_limit_hit:
@@ -1355,6 +1359,8 @@ async def run():
                 while graphql_records_queue and len(new_tweets) < args.num and not hit_existing:
                     tid, is_pinned, data = graphql_records_queue.pop(0)
                     total_articles_detected += 1
+                    if is_pinned and tid:
+                        observed_pinned_ids.add(str(tid))
                     if tid in seen_ids:
                         continue
                     seen_ids.add(tid)
@@ -1404,10 +1410,11 @@ async def run():
                     if not raw_info: continue
 
                     tid = raw_info["origin_status_id"]
+                    is_pinned = raw_info.get("is_pinned", False)
+                    if is_pinned and tid:
+                        observed_pinned_ids.add(str(tid))
                     if tid in seen_ids: continue
                     seen_ids.add(tid)
-
-                    is_pinned = raw_info.get("is_pinned", False)
 
                     # 再開チェックポイントで既に処理済みのIDはスキップ（--stop-on-existing 誤発火防止）
                     if tid in resumed_ids:
@@ -1554,7 +1561,13 @@ async def run():
 
         write_tweets_output(new_tweets)
         clear_resume_state(args.user)
-        write_crawl_result(args.user, len(new_tweets), status="ok")
+        # タイムライン先頭から通常取得できている場合のみ現在の固定ツイートID一覧を出力
+        reported_pinned = (
+            sorted(observed_pinned_ids)
+            if (args.user and not injected_resume_cursor and total_articles_detected > 0)
+            else None
+        )
+        write_crawl_result(args.user, len(new_tweets), status="ok", pinned_ids=reported_pinned)
         print(f"\n✅ Done: {len(new_tweets)} tweets saved.")
 
         await browser.close()

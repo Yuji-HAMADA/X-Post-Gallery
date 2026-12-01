@@ -243,8 +243,10 @@ def get_tweet_sort_key(tweet):
     if not tweet or not isinstance(tweet, dict):
         return 0
     id_str = str(tweet.get("id_str") or tweet.get("id") or "")
-    # Instagram / TikTok の 19桁ID は Twitter Snowflake ではないため created_at を優先する
-    if not is_non_x_tweet(tweet) and id_str.isdigit():
+    # Instagram / TikTok の 19桁ID、およびピン留めサムネイル代表エントリ（created_at が最新投稿時刻）は
+    # created_at を優先する
+    prefer_created_at = is_non_x_tweet(tweet) or bool(tweet.get("is_pinned", False))
+    if not prefer_created_at and id_str.isdigit():
         val = int(id_str)
         if val > 100000000000:
             return (val >> 22) + 1288834974650
@@ -268,6 +270,10 @@ def get_tweet_sort_key(tweet):
             return int(dt.timestamp() * 1000)
         except Exception:
             pass
+    if not is_non_x_tweet(tweet) and id_str.isdigit():
+        val = int(id_str)
+        if val > 100000000000:
+            return (val >> 22) + 1288834974650
     return 0
 
 def has_media(tweet):
@@ -297,12 +303,105 @@ def check_user_has_video(tweets):
     return False
 
 def select_latest_thumbnail_tweet(tweets):
-    """ユーザーのツイート群からサムネイル用最新メディアツイートを選出する"""
+    """ユーザーのツイート群から最新メディアツイートを選出する"""
     if not tweets:
         return {}
     media_tweets = [t for t in tweets if has_media(t)]
     candidate_list = media_tweets if media_tweets else tweets
     return max(candidate_list, key=get_tweet_sort_key)
+
+def select_pinned_or_latest_thumbnail_tweet(tweets):
+    """アカウントのピン留めメディア投稿があればその最新、なければ全投稿の最新メディア投稿を選出する"""
+    if not tweets:
+        return {}
+    pinned_media = [t for t in tweets if t.get("is_pinned") is True and has_media(t)]
+    if pinned_media:
+        return max(pinned_media, key=get_tweet_sort_key)
+    return select_latest_thumbnail_tweet(tweets)
+
+def build_master_thumbnail_entry(user, tweets):
+    """
+    マスターGist用の代表サムネイルエントリを構築する。
+    サムネイル画像・動画にはピン留めメディア投稿を優先しつつ、
+    ギャラリー並び順用の created_at には最新投稿の日時を維持する。
+    """
+    if not tweets:
+        return {}
+    latest = select_latest_thumbnail_tweet(tweets)
+    thumb = select_pinned_or_latest_thumbnail_tweet(tweets)
+    if not thumb:
+        return {}
+    master_entry = {
+        "id_str": thumb.get("id_str") or thumb.get("id", ""),
+        "username": user,
+        "media_urls": thumb.get("media_urls", [])[:1],
+    }
+    latest_id = latest.get("id_str") or latest.get("id", "")
+    created_at = latest.get("created_at") or (
+        "" if is_non_x_tweet(latest) else snowflake_to_jst_str(latest_id)
+    )
+    if created_at:
+        master_entry["created_at"] = created_at
+    if thumb.get("post_url"):
+        master_entry["post_url"] = thumb["post_url"]
+    if thumb.get("video_url"):
+        master_entry["video_url"] = thumb["video_url"]
+    if thumb.get("video_urls"):
+        master_entry["video_urls"] = thumb["video_urls"]
+    if thumb.get("is_pinned") is True:
+        master_entry["is_pinned"] = True
+    return master_entry
+
+def sync_pinned_flags(tweets, observed_pinned_ids):
+    """
+    クロール時に観測した固定投稿ID一覧に合わせて既存ツイート群の is_pinned フラグを同期する。
+    observed_pinned_ids が None の場合は変更しない。
+    """
+    if observed_pinned_ids is None:
+        return tweets, False
+    pinned_set = {str(pid) for pid in observed_pinned_ids if pid}
+    updated = []
+    changed = False
+    for t in tweets:
+        if not isinstance(t, dict):
+            updated.append(t)
+            continue
+        tid = str(t.get("id_str") or t.get("id") or "")
+        should_pin = tid in pinned_set
+        was_pinned = bool(t.get("is_pinned", False))
+        if should_pin != was_pinned:
+            nt = dict(t)
+            if should_pin:
+                nt["is_pinned"] = True
+            else:
+                nt.pop("is_pinned", None)
+            updated.append(nt)
+            changed = True
+        else:
+            updated.append(t)
+    return updated, changed
+
+def read_observed_pinned_ids(platform, target_user):
+    """抽出スクリプトが書き出した .last_fetch_result*.json から現在の固定投稿ID一覧を読み込む"""
+    if not target_user:
+        return None
+    result_file = get_result_file_for_platform(platform)
+    if not os.path.exists(result_file):
+        return None
+    try:
+        with open(result_file, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return None
+        if str(data.get("user") or "").lower() != target_user.lower():
+            return None
+        if data.get("status") not in ("ok", "empty"):
+            return None
+        if "pinned_ids" not in data or not isinstance(data["pinned_ids"], list):
+            return None
+        return {str(pid) for pid in data["pinned_ids"] if pid}
+    except Exception:
+        return None
 
 # ---------------------------------------------------------------------------
 # Gist フォーマット判定
@@ -367,6 +466,8 @@ def has_master_tweets_changed(initial_tweets, new_tweets, target_user):
         if old_tweet.get("media_urls") != new_tweet.get("media_urls"):
             return True
         if old_tweet.get("video_url") != new_tweet.get("video_url"):
+            return True
+        if bool(old_tweet.get("is_pinned", False)) != bool(new_tweet.get("is_pinned", False)):
             return True
     return False
 
@@ -603,6 +704,8 @@ def convert_raw_tweets_to_gist_format(raw_tweets):
         if video_urls:
             tweet_obj['video_url'] = video_urls[0]
             tweet_obj['video_urls'] = video_urls
+        if tweet.get('is_pinned') is True or item.get('is_pinned') is True:
+            tweet_obj['is_pinned'] = True
         converted.append(tweet_obj)
     return converted
 
@@ -726,8 +829,26 @@ def update_or_migrate_user_gist_in_memory(promote_gist_id, promote_data, user, m
 # メイン
 # ---------------------------------------------------------------------------
 
-def process_multi_user_append(master_data, new_tweets, promote_gist_id_override=None, from_scratch=False, is_candidate=False, refresh_urls=False, initial_gist_cache=None):
+def process_multi_user_append(
+    master_data,
+    new_tweets,
+    promote_gist_id_override=None,
+    from_scratch=False,
+    is_candidate=False,
+    refresh_urls=False,
+    initial_gist_cache=None,
+    observed_pinned_ids_by_user=None,
+):
     user_groups = group_tweets_by_user(new_tweets)
+    if observed_pinned_ids_by_user:
+        existing_group_lowers = {k.lower() for k in user_groups.keys()}
+        for u_lower in observed_pinned_ids_by_user.keys():
+            if u_lower not in existing_group_lowers:
+                canonical_key = next(
+                    (k for k in master_data.get("user_gists", {}).keys() if k.lower() == u_lower),
+                    u_lower,
+                )
+                user_groups[canonical_key] = []
     user_gists_map = master_data.get("user_gists", {})
     master_tweets = master_data.get("tweets", [])
 
@@ -759,6 +880,8 @@ def process_multi_user_append(master_data, new_tweets, promote_gist_id_override=
             or select_promote_gist_from_master(master_data)
         )
         if not promote_gist_id:
+            if not tweets:
+                continue
             promote_gist_id = create_gist_for_user(user, [])
 
         # キャッシュから取得、なければフェッチ
@@ -778,9 +901,18 @@ def process_multi_user_append(master_data, new_tweets, promote_gist_id_override=
             if filtered_cnt > 0:
                 print(f"🛡️ Filtered {filtered_cnt} previously deleted post(s) for @{user}.")
 
+        obs_pinned = (
+            observed_pinned_ids_by_user.get(user.lower())
+            if observed_pinned_ids_by_user
+            else None
+        )
+        pin_only_update = False
+
         if from_scratch:
             # 既存データを削除して取得データで丸ごと置き換え
             merged = tweets
+            if obs_pinned is not None:
+                merged, _ = sync_pinned_flags(merged, obs_pinned)
             migrated_count += len(merged)
             # マスターGistのツイート一覧からも当該ユーザーの過去ツイートを除外
             master_tweets = [t for t in master_tweets if extract_username(t).lower() != user.lower()]
@@ -789,22 +921,39 @@ def process_multi_user_append(master_data, new_tweets, promote_gist_id_override=
             if deleted_ids_set:
                 existing = [t for t in existing if str(t.get("id_str") or t.get("id") or "") not in deleted_ids_set]
             merged = append_tweets(existing, tweets, refresh_urls=refresh_urls)
-            if merged == existing:
+            added_new = max(len(merged) - len(existing), 0)
+            merged, pin_changed = sync_pinned_flags(merged, obs_pinned)
+            desired_master = build_master_thumbnail_entry(user, merged) if merged else {}
+            current_master = next(
+                (t for t in master_tweets if extract_username(t).lower() == user.lower()),
+                None,
+            )
+            master_thumb_differs = bool(desired_master) and (
+                current_master is None
+                or str(current_master.get("id_str") or "") != str(desired_master.get("id_str") or "")
+                or current_master.get("media_urls") != desired_master.get("media_urls")
+                or bool(current_master.get("is_pinned", False)) != bool(desired_master.get("is_pinned", False))
+            )
+            if merged == existing and not master_thumb_differs:
                 continue
-            migrated_count += max(len(merged) - len(existing), 0)
+            pin_only_update = (added_new == 0 and len(tweets) == 0)
+            migrated_count += added_new
 
-        # メモリ上でデータを更新
-        final_id, updated_data = update_or_migrate_user_gist_in_memory(
-            promote_gist_id, p_data, user, merged, gist_cache,
-        )
+        # 子Gist内容が変わっている場合のみメモリ上で子Gistを更新
+        if from_scratch or merged != existing:
+            final_id, updated_data = update_or_migrate_user_gist_in_memory(
+                promote_gist_id, p_data, user, merged, gist_cache,
+            )
 
-        # キャッシュを更新し、変更フラグを立てる
-        if final_id not in gist_cache:
-            # 新規Gistが作成された場合。作成時に書き込まれているので is_modified=False
-            gist_cache[final_id] = {"filename": "data.json", "data": updated_data, "is_modified": False}
+            # キャッシュを更新し、変更フラグを立てる
+            if final_id not in gist_cache:
+                # 新規Gistが作成された場合。作成時に書き込まれているので is_modified=False
+                gist_cache[final_id] = {"filename": "data.json", "data": updated_data, "is_modified": False}
+            else:
+                gist_cache[final_id]["data"] = updated_data
+                gist_cache[final_id]["is_modified"] = True
         else:
-            gist_cache[final_id]["data"] = updated_data
-            gist_cache[final_id]["is_modified"] = True
+            final_id = promote_gist_id
 
         existing_entry = user_gists_map.get(canonical_user)
         now_ms = int(time.time() * 1000)
@@ -812,12 +961,15 @@ def process_multi_user_append(master_data, new_tweets, promote_gist_id_override=
         if isinstance(existing_entry, dict):
             user_priority = existing_entry.get("priority_updated_at", now_ms)
             user_is_candidate = existing_entry.get("is_candidate", False)
+            old_last_media_updated_at = existing_entry.get("last_media_updated_at")
         elif existing_entry is not None:
             user_priority = now_ms
             user_is_candidate = False
+            old_last_media_updated_at = None
         else:
             user_priority = now_ms
             user_is_candidate = is_candidate
+            old_last_media_updated_at = None
 
         old_has_video = existing_entry.get("has_video", False) if isinstance(existing_entry, dict) else False
         user_has_video = check_user_has_video(merged) or old_has_video
@@ -825,7 +977,11 @@ def process_multi_user_append(master_data, new_tweets, promote_gist_id_override=
         entry_data = {
             "gist_id": final_id,
             "priority_updated_at": user_priority,
-            "last_media_updated_at": now_ms,
+            "last_media_updated_at": (
+                old_last_media_updated_at
+                if (pin_only_update and old_last_media_updated_at)
+                else now_ms
+            ),
         }
         if user_is_candidate:
             entry_data["is_candidate"] = True
@@ -833,24 +989,9 @@ def process_multi_user_append(master_data, new_tweets, promote_gist_id_override=
             entry_data["has_video"] = True
         user_gists_map[canonical_user] = entry_data
         master_tweets = [t for t in master_tweets if extract_username(t).lower() != user.lower()]
-        latest = select_latest_thumbnail_tweet(merged)
-        master_entry = {
-            "id_str": latest.get("id_str", ""),
-            "username": user,
-            "media_urls": latest.get("media_urls", [])[:1],
-        }
-        created_at = latest.get("created_at") or (
-            "" if is_non_x_tweet(latest) else snowflake_to_jst_str(master_entry["id_str"])
-        )
-        if created_at:
-            master_entry["created_at"] = created_at
-        if latest.get("post_url"):
-            master_entry["post_url"] = latest["post_url"]
-        if latest.get("video_url"):
-            master_entry["video_url"] = latest["video_url"]
-        if latest.get("video_urls"):
-            master_entry["video_urls"] = latest["video_urls"]
-        master_tweets.insert(0, master_entry)
+        master_entry = build_master_thumbnail_entry(user, merged)
+        if master_entry:
+            master_tweets.insert(0, master_entry)
 
     print(f"📊 Total migrated to user Gists: {migrated_count} tweets")
 
@@ -1018,15 +1159,23 @@ def main():
     if platform in ("instagram", "tiktok"):
         os.environ["PLATFORM"] = platform
 
+    observed_pinned_ids = None
     if not skip_extract:
         try:
             run_extraction(args, skip_ids_file)
         finally:
             if skip_ids_file and os.path.exists(skip_ids_file):
                 os.unlink(skip_ids_file)
+        if args.user:
+            observed_pinned_ids = read_observed_pinned_ids(platform, args.user)
 
     new_tweets = parse_tweets_js(platform=platform) if platform in ("instagram", "tiktok") else parse_tweets_js()
-    if not new_tweets:
+    observed_pinned_map = (
+        {args.user.lower(): observed_pinned_ids}
+        if (args.user and observed_pinned_ids is not None)
+        else None
+    )
+    if not new_tweets and not observed_pinned_map:
         print("✅ No new tweets.")
         write_fetch_result(args.user, 0, status="no_new_tweets")
         sys.exit(0)
@@ -1074,6 +1223,7 @@ def main():
         is_candidate=args.is_candidate,
         refresh_urls=refresh_urls,
         initial_gist_cache=prefetched_child_gists,
+        observed_pinned_ids_by_user=observed_pinned_map,
     )
     if platform == "instagram":
         output_file = "assets/data/data_instagram.json"
@@ -1113,7 +1263,11 @@ def main():
     else:
         print(f"ℹ️ User Gist ID and latest thumbnail unchanged. Skipped Master Gist update.")
 
-    write_fetch_result(args.user or f"{platform}_batch", len(new_tweets), status="success")
+    write_fetch_result(
+        args.user or f"{platform}_batch",
+        len(new_tweets),
+        status="success" if new_tweets else "no_new_tweets",
+    )
 
 if __name__ == "__main__":
     main()
