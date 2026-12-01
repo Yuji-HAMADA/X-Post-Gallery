@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../l10n/app_localizations.dart';
 import '../../models/data_source.dart';
+import '../../models/gallery_tab.dart';
 import '../../models/tweet_item.dart';
 import '../../utils/date_helper.dart';
 import '../../viewmodels/gallery_viewmodel.dart';
@@ -42,16 +43,15 @@ class _GalleryPageState extends State<GalleryPage> {
   final ScrollController _othersGridController = ScrollController();
   final ScrollController _candidateGridController = ScrollController();
   final ScrollController _unavailableGridController = ScrollController();
-  static const int _kTabCount = 5;
-  static const int _kLoopCenter = 3000;
+  static const int _kLoopCenter = 3000; // 1〜5 すべての最小公倍数 (60) の倍数
   late final PageController _pageController;
-  int _currentPage = 0;
+  GalleryTab _currentTab = GalleryTab.favorites;
   List<TweetItem>? _localItems; // Append後の再フィルタ結果を保持
 
   @override
   void initState() {
     super.initState();
-    _pageController = PageController(initialPage: _kLoopCenter + _currentPage);
+    _pageController = PageController(initialPage: _kLoopCenter);
     if (widget.initialItems != null) {
       // フィルタ済みサブギャラリー：ViewModelには触れず直接表示
     } else {
@@ -87,25 +87,23 @@ class _GalleryPageState extends State<GalleryPage> {
   void _applyInitialTab() {
     final t = Uri.base.queryParameters['t'];
     if (t == null) return;
-    const pageMap = {
-      'favorite': 0,
-      'other': 1,
-      'others': 1,
-      'user': 2,
-      'candidate': 3,
-    };
-    final page = pageMap[t.toLowerCase()];
-    if (page == null) return;
+    final targetTab = GalleryTab.fromQueryParam(t);
+    if (targetTab == null) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      final currentRaw = _pageController.hasClients
-          ? (_pageController.page?.round() ?? (_kLoopCenter + _currentPage))
-          : (_kLoopCenter + _currentPage);
-      final currentLogical =
-          ((currentRaw % _kTabCount) + _kTabCount) % _kTabCount;
-      final target = currentRaw - currentLogical + page;
-      _pageController.jumpToPage(target);
-      setState(() => _currentPage = page);
+      final visibleTabs = context.read<GalleryViewModel>().visibleGalleryTabs;
+      final page = visibleTabs.indexOf(targetTab);
+      if (page < 0) return;
+      if (visibleTabs.length > 1 && _pageController.hasClients) {
+        final currentRaw = _pageController.page?.round() ?? _kLoopCenter;
+        final currentLogical = _toLogicalTabIndex(
+          currentRaw,
+          visibleTabs.length,
+        );
+        final target = currentRaw - currentLogical + page;
+        _pageController.jumpToPage(target);
+      }
+      setState(() => _currentTab = targetTab);
     });
   }
 
@@ -401,8 +399,8 @@ class _GalleryPageState extends State<GalleryPage> {
     return _buildRootScaffold(vm, isAuthenticated);
   }
 
-  int _toLogicalTab(int rawPage) =>
-      ((rawPage % _kTabCount) + _kTabCount) % _kTabCount;
+  int _toLogicalTabIndex(int rawPage, int tabCount) =>
+      ((rawPage % tabCount) + tabCount) % tabCount;
 
   Widget _buildDataSourceButton(GalleryViewModel vm, AppLocalizations l10n) {
     final Color badgeFill;
@@ -452,36 +450,100 @@ class _GalleryPageState extends State<GalleryPage> {
     );
   }
 
+  Widget _buildTabContent(
+    GalleryViewModel vm,
+    GalleryTab tab,
+    List<TweetItem> favoriteItems,
+  ) {
+    final Widget content;
+    switch (tab) {
+      case GalleryTab.favorites:
+        content = _buildFavoritesGrid(
+          favoriteItems,
+          vm.userGists,
+          vm.favoriteUsers,
+          vm.userPriorities,
+        );
+        break;
+      case GalleryTab.others:
+        content = _buildUserGroupedGrid(
+          vm.items,
+          vm.userGists,
+          vm.favoriteUsers,
+          vm.userPriorities,
+          isOthersView: true,
+        );
+        break;
+      case GalleryTab.users:
+        content = _buildUserGroupedGrid(
+          vm.items,
+          vm.userGists,
+          vm.favoriteUsers,
+          vm.userPriorities,
+          isCandidateView: false,
+        );
+        break;
+      case GalleryTab.candidates:
+        content = _buildUserGroupedGrid(
+          vm.items,
+          vm.userGists,
+          vm.favoriteUsers,
+          vm.userPriorities,
+          isCandidateView: true,
+        );
+        break;
+      case GalleryTab.unavailable:
+        content = _buildUserGroupedGrid(
+          vm.items,
+          vm.userGists,
+          vm.favoriteUsers,
+          vm.userPriorities,
+          isUnavailableView: true,
+        );
+        break;
+    }
+    return RefreshIndicator(
+      onRefresh: () => context.read<GalleryViewModel>().reloadGallery(),
+      child: content,
+    );
+  }
+
   Widget _buildRootScaffold(GalleryViewModel vm, bool isAuthenticated) {
+    final visibleTabs = vm.visibleGalleryTabs;
+    final effectiveTab = visibleTabs.contains(_currentTab)
+        ? _currentTab
+        : GalleryTab.favorites;
+    final effectiveIndex = visibleTabs.indexOf(effectiveTab);
+
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _pageController.hasClients) {
-        final currentRaw = _pageController.page?.round() ??
-            (_kLoopCenter + _currentPage);
-        final currentLogical = _toLogicalTab(currentRaw);
-        if (currentLogical != _currentPage) {
-          final target = currentRaw - currentLogical + _currentPage;
+      if (!mounted) return;
+      if (_currentTab != effectiveTab) {
+        setState(() => _currentTab = effectiveTab);
+      }
+      if (visibleTabs.length > 1 && _pageController.hasClients) {
+        final currentRaw =
+            _pageController.page?.round() ?? (_kLoopCenter + effectiveIndex);
+        final currentLogical = _toLogicalTabIndex(
+          currentRaw,
+          visibleTabs.length,
+        );
+        if (currentLogical != effectiveIndex) {
+          final target = currentRaw - currentLogical + effectiveIndex;
           _pageController.jumpToPage(target);
         }
       }
     });
 
     final l10n = AppLocalizations.of(context);
-    final isFavPage = _currentPage == 0;
+    final isFavPage = effectiveTab == GalleryTab.favorites;
     final favoriteItems = vm.items.where((item) {
       final key = item.extractedUsername;
       return key != null && vm.isFavorite(key) && !vm.isUnavailable(key);
     }).toList();
 
-    final pageTitles = [
-      l10n.tabFavorites,
-      l10n.tabOthers,
-      l10n.tabUsers,
-      l10n.tabCandidate,
-      l10n.tabUnavailable,
-    ];
     final currentTitle = vm.isSelectionMode
         ? l10n.selectedCount(vm.selectedIds.length)
-        : pageTitles[_currentPage];
+        : effectiveTab.localizedTitle(l10n);
 
     // モバイルブラウザのスワイプbackでアプリが終了しないよう、
     // ルートページでは pop を無効化する。
@@ -561,6 +623,9 @@ class _GalleryPageState extends State<GalleryPage> {
                     case 'random_date_filter':
                       showRandomDateFilterDialog(context);
                       break;
+                    case 'visible_galleries':
+                      showVisibleGalleriesDialog(context);
+                      break;
                   }
                 },
                 itemBuilder: (context) => [
@@ -615,6 +680,7 @@ class _GalleryPageState extends State<GalleryPage> {
                     ),
                   ),
                   const PopupMenuDivider(),
+                  buildVisibleGalleriesMenuItem(context),
                   buildGridColumnsMenuItem(context),
                   buildRowHeightMenuItem(context),
                   buildRandomViewModeMenuItem(context),
@@ -628,68 +694,29 @@ class _GalleryPageState extends State<GalleryPage> {
             ? Center(child: Text(l10n.waitingForAuthentication))
             : vm.items.isEmpty
             ? const Center(child: CircularProgressIndicator())
+            : visibleTabs.length == 1
+            ? _buildTabContent(vm, visibleTabs.first, favoriteItems)
             : PageView.builder(
                 controller: _pageController,
                 onPageChanged: (rawPage) {
-                  final logicalPage = _toLogicalTab(rawPage);
-                  if (_currentPage != logicalPage) {
-                    setState(() => _currentPage = logicalPage);
+                  final logicalIndex = _toLogicalTabIndex(
+                    rawPage,
+                    visibleTabs.length,
+                  );
+                  final nextTab = visibleTabs[logicalIndex];
+                  if (_currentTab != nextTab) {
+                    setState(() => _currentTab = nextTab);
                   }
                 },
                 itemBuilder: (context, index) {
-                  final logicalIndex = _toLogicalTab(index);
-                  final Widget content;
-                  switch (logicalIndex) {
-                    case 0:
-                      content = _buildFavoritesGrid(
-                        favoriteItems,
-                        vm.userGists,
-                        vm.favoriteUsers,
-                        vm.userPriorities,
-                      );
-                      break;
-                    case 1:
-                      content = _buildUserGroupedGrid(
-                        vm.items,
-                        vm.userGists,
-                        vm.favoriteUsers,
-                        vm.userPriorities,
-                        isOthersView: true,
-                      );
-                      break;
-                    case 2:
-                      content = _buildUserGroupedGrid(
-                        vm.items,
-                        vm.userGists,
-                        vm.favoriteUsers,
-                        vm.userPriorities,
-                        isCandidateView: false,
-                      );
-                      break;
-                    case 3:
-                      content = _buildUserGroupedGrid(
-                        vm.items,
-                        vm.userGists,
-                        vm.favoriteUsers,
-                        vm.userPriorities,
-                        isCandidateView: true,
-                      );
-                      break;
-                    case 4:
-                    default:
-                      content = _buildUserGroupedGrid(
-                        vm.items,
-                        vm.userGists,
-                        vm.favoriteUsers,
-                        vm.userPriorities,
-                        isUnavailableView: true,
-                      );
-                      break;
-                  }
-                  return RefreshIndicator(
-                    onRefresh: () =>
-                        context.read<GalleryViewModel>().reloadGallery(),
-                    child: content,
+                  final logicalIndex = _toLogicalTabIndex(
+                    index,
+                    visibleTabs.length,
+                  );
+                  return _buildTabContent(
+                    vm,
+                    visibleTabs[logicalIndex],
+                    favoriteItems,
                   );
                 },
               ),
@@ -1088,66 +1115,68 @@ class _GalleryPageState extends State<GalleryPage> {
     );
   }
 
-  /// [JA] 現在アクティブなタブ（Favorites / Others / Users / Candidates）のユーザーからランダム選択を開く
+  /// [JA] 現在アクティブなタブ（Favorites / Others / Users / Candidates / Unavailable）のユーザーからランダム選択を開く
   /// [EN] Opens random selection scoped to the currently active root gallery tab
   ({List<String> usernames, String emptyMessage, String tabTitle})
       _currentTabScope(GalleryViewModel vm, AppLocalizations l10n) {
-    if (_currentPage == 0) {
-      return (
-        usernames: vm.favoriteUsers
-            .where((u) => !vm.isUnavailable(u))
-            .toList(),
-        emptyMessage: l10n.noFavoriteUsersRegistered,
-        tabTitle: l10n.tabFavorites,
-      );
+    final effectiveTab = vm.visibleGalleryTabs.contains(_currentTab)
+        ? _currentTab
+        : GalleryTab.favorites;
+    switch (effectiveTab) {
+      case GalleryTab.favorites:
+        return (
+          usernames: vm.favoriteUsers
+              .where((u) => !vm.isUnavailable(u))
+              .toList(),
+          emptyMessage: l10n.noFavoriteUsersRegistered,
+          tabTitle: l10n.tabFavorites,
+        );
+      case GalleryTab.others:
+        return (
+          usernames: _getAllUsernames(vm.items)
+              .where(
+                (username) =>
+                    !vm.isUnavailable(username) &&
+                    !vm.favoriteUsers.contains(username) &&
+                    !vm.isCandidate(username),
+              )
+              .toList(),
+          emptyMessage: l10n.noOthersYet,
+          tabTitle: l10n.tabOthers,
+        );
+      case GalleryTab.users:
+        return (
+          usernames: _getAllUsernames(vm.items)
+              .where(
+                (username) =>
+                    !vm.isUnavailable(username) && !vm.isCandidate(username),
+              )
+              .toList(),
+          emptyMessage: l10n.userNotFound,
+          tabTitle: l10n.tabUsers,
+        );
+      case GalleryTab.candidates:
+        return (
+          usernames: _getAllUsernames(vm.items)
+              .where(
+                (username) =>
+                    !vm.isUnavailable(username) &&
+                    !vm.favoriteUsers.contains(username) &&
+                    vm.isCandidate(username),
+              )
+              .toList(),
+          emptyMessage: l10n.noCandidatesYet,
+          tabTitle: l10n.tabCandidate,
+        );
+      case GalleryTab.unavailable:
+        return (
+          usernames: _getAllUsernames(vm.items)
+              .where((username) => vm.isUnavailable(username))
+              .toList(),
+          emptyMessage: l10n.noUnavailableYet,
+          tabTitle: l10n.tabUnavailable,
+        );
     }
-    if (_currentPage == 1) {
-      return (
-        usernames: _getAllUsernames(vm.items)
-            .where(
-              (username) =>
-                  !vm.isUnavailable(username) &&
-                  !vm.favoriteUsers.contains(username) &&
-                  !vm.isCandidate(username),
-            )
-            .toList(),
-        emptyMessage: l10n.noOthersYet,
-        tabTitle: l10n.tabOthers,
-      );
-    }
-    if (_currentPage == 2) {
-      return (
-        usernames: _getAllUsernames(vm.items)
-            .where(
-              (username) =>
-                  !vm.isUnavailable(username) && !vm.isCandidate(username),
-            )
-            .toList(),
-        emptyMessage: l10n.userNotFound,
-        tabTitle: l10n.tabUsers,
-      );
-    }
-    if (_currentPage == 3) {
-      return (
-        usernames: _getAllUsernames(vm.items)
-            .where(
-              (username) =>
-                  !vm.isUnavailable(username) &&
-                  !vm.favoriteUsers.contains(username) &&
-                  vm.isCandidate(username),
-            )
-            .toList(),
-        emptyMessage: l10n.noCandidatesYet,
-        tabTitle: l10n.tabCandidate,
-      );
-    }
-    return (
-      usernames: _getAllUsernames(vm.items)
-          .where((username) => vm.isUnavailable(username))
-          .toList(),
-      emptyMessage: l10n.noUnavailableYet,
-      tabTitle: l10n.tabUnavailable,
-    );
   }
 
   Future<void> _handleRefreshCurrentTabUrls() {

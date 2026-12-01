@@ -121,6 +121,9 @@ void main() {
       expect(l10n.tabOthers, 'その他');
       expect(l10n.noOthersYet, '該当するアカウントはありません');
       expect(l10n.tabUnavailable, '取得不可');
+      expect(l10n.visibleGalleriesLabel, '表示するギャラリー');
+      expect(l10n.alwaysVisibleLabel, '常に表示');
+      expect(l10n.close, '閉じる');
       expect(l10n.noUnavailableYet, '取得不可のアカウントはありません');
       expect(l10n.clearUnavailable, '取得不可を解除');
       expect(
@@ -259,6 +262,9 @@ void main() {
       expect(l10n.tabOthers, 'Others');
       expect(l10n.noOthersYet, 'No other accounts yet');
       expect(l10n.tabUnavailable, 'Unavailable');
+      expect(l10n.visibleGalleriesLabel, 'Visible galleries');
+      expect(l10n.alwaysVisibleLabel, 'Always visible');
+      expect(l10n.close, 'Close');
       expect(l10n.noUnavailableYet, 'No unavailable accounts');
       expect(l10n.clearUnavailable, 'Clear unavailable');
       expect(

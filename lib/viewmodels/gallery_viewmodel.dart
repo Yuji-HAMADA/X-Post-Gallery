@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import '../l10n/app_localizations.dart';
 import '../models/data_source.dart';
+import '../models/gallery_tab.dart';
 import '../models/random_date_filter.dart';
 import '../models/tweet_item.dart';
 import '../models/user_gist_entry.dart';
@@ -65,6 +66,20 @@ class GalleryViewModel extends ChangeNotifier {
 
   RandomDateFilter _randomDateFilter = const RandomDateFilter.all();
   RandomDateFilter get randomDateFilter => _randomDateFilter;
+
+  Set<GalleryTab> _hiddenGalleryTabs = {};
+  Set<GalleryTab> get hiddenGalleryTabs => Set.unmodifiable(_hiddenGalleryTabs);
+
+  /// [JA] 現在表示対象となっているギャラリータブ一覧（Favorites は常に先頭に含まれる）
+  /// [EN] Ordered list of currently visible gallery tabs (Favorites is always included)
+  List<GalleryTab> get visibleGalleryTabs => GalleryTab.values
+      .where(isGalleryTabVisible)
+      .toList(growable: false);
+
+  /// [JA] 指定タブが表示対象かどうかを返す（Favorites は常に true）
+  /// [EN] Returns whether the specified tab is visible (Favorites is always true)
+  bool isGalleryTabVisible(GalleryTab tab) =>
+      tab.isAlwaysVisible || !_hiddenGalleryTabs.contains(tab);
 
   Future<void> loadMainGridColumnCount() async {
     try {
@@ -153,6 +168,34 @@ class GalleryViewModel extends ChangeNotifier {
     _randomDateFilter = filter;
     notifyListeners();
     await _repository.saveRandomDateFilter(filter);
+  }
+
+  /// [JA] 非表示ギャラリータブ設定を SharedPreferences から読み込む
+  /// [EN] Loads hidden gallery tab settings from SharedPreferences
+  Future<void> loadHiddenGalleryTabs() async {
+    try {
+      final loaded = await _repository.loadHiddenGalleryTabs();
+      if (!setEquals(_hiddenGalleryTabs, loaded)) {
+        _hiddenGalleryTabs = loaded;
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  /// [JA] 指定ギャラリータブの表示/非表示を切り替えて永続化する（Favorites は変更不可）
+  /// [EN] Sets visibility of a gallery tab and persists it (Favorites is immutable)
+  Future<void> setGalleryTabVisible(GalleryTab tab, bool visible) async {
+    if (tab.isAlwaysVisible) return;
+    final next = Set<GalleryTab>.from(_hiddenGalleryTabs);
+    if (visible) {
+      next.remove(tab);
+    } else {
+      next.add(tab);
+    }
+    if (setEquals(_hiddenGalleryTabs, next)) return;
+    _hiddenGalleryTabs = next;
+    notifyListeners();
+    await _repository.saveHiddenGalleryTabs(_hiddenGalleryTabs);
   }
 
   List<TweetItem> _items = [];
@@ -334,6 +377,7 @@ class GalleryViewModel extends ChangeNotifier {
     await loadRowHeightMode();
     await loadRandomViewMode();
     await loadRandomDateFilter();
+    await loadHiddenGalleryTabs();
 
     // 0. 取得元プラットフォームの復元（URLパラメータ ?source=instagram 優先）
     final urlSource = Uri.base.queryParameters['source'];

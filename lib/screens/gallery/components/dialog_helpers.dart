@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../models/data_source.dart';
+import '../../../models/gallery_tab.dart';
 import '../../../models/random_date_filter.dart';
 import '../../../models/tweet_item.dart';
 import '../../../services/gallery_repository.dart';
@@ -765,6 +766,64 @@ PopupMenuItem<String> buildRandomDateFilterMenuItem(BuildContext context) {
     value: 'random_date_filter',
     icon: Icons.date_range,
     label: label,
+  );
+}
+
+/// [JA] 表示するギャラリータブ選択用メニュー項目
+/// [EN] Menu item to open the visible gallery tabs dialog
+PopupMenuItem<String> buildVisibleGalleriesMenuItem(BuildContext context) {
+  final l10n = AppLocalizations.of(context);
+  return _buildIconMenuItem(
+    value: 'visible_galleries',
+    icon: Icons.tab,
+    label: l10n.visibleGalleriesLabel,
+  );
+}
+
+/// [JA] 表示するギャラリータブをチェックボックスで選択するダイアログを表示する
+///      Favorites のみ選択不可（常に表示）とする
+/// [EN] Shows a checkbox dialog to toggle visible gallery tabs
+///      (Favorites is disabled and always visible)
+Future<void> showVisibleGalleriesDialog(BuildContext context) async {
+  final l10n = AppLocalizations.of(context);
+  await showDialog<void>(
+    context: context,
+    builder: (dialogContext) {
+      return AlertDialog(
+        title: Text(l10n.visibleGalleriesLabel),
+        contentPadding: const EdgeInsets.only(top: 12, bottom: 4),
+        content: Consumer<GalleryViewModel>(
+          builder: (_, vm, _) => SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: GalleryTab.values.map((tab) {
+                final isFixed = tab.isAlwaysVisible;
+                return CheckboxListTile(
+                  key: ValueKey('visible_tab_checkbox_${tab.key}'),
+                  controlAffinity: ListTileControlAffinity.leading,
+                  title: Text(tab.localizedTitle(l10n)),
+                  subtitle: isFixed ? Text(l10n.alwaysVisibleLabel) : null,
+                  value: isFixed ? true : vm.isGalleryTabVisible(tab),
+                  onChanged: isFixed
+                      ? null
+                      : (checked) {
+                          if (checked != null) {
+                            vm.setGalleryTabVisible(tab, checked);
+                          }
+                        },
+                );
+              }).toList(),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: Text(l10n.close),
+          ),
+        ],
+      );
+    },
   );
 }
 

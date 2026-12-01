@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../l10n/app_localizations.dart';
 import '../models/data_source.dart';
+import '../models/gallery_tab.dart';
 import '../models/random_date_filter.dart';
 import '../models/tweet_item.dart';
 import '../models/user_gist_entry.dart';
@@ -52,6 +53,7 @@ class GalleryRepository {
   static const String randomViewModeVertical = 'vertical';
   static const String defaultRandomViewMode = randomViewModeHorizontal;
   static const String _keyRandomDateFilter = 'gallery_random_date_filter';
+  static const String _keyHiddenGalleryTabs = 'gallery_hidden_tabs';
 
   /// [JA] 現在のデータ取得元（X と Instagram でキャッシュ・Gist ID・お気に入りを完全分離）
   DataSource _source = DataSource.x;
@@ -652,6 +654,47 @@ class GalleryRepository {
     } catch (e) {
       if (!e.toString().contains('Binding has not yet been initialized')) {
         debugPrint('Error saving random date filter to SharedPreferences: $e');
+      }
+    }
+  }
+
+  /// [JA] 非表示に設定されているギャラリータブ一覧を読み込む（Favorites は常に除外）
+  /// [EN] Loads hidden gallery tabs from SharedPreferences (Favorites is never hidden)
+  Future<Set<GalleryTab>> loadHiddenGalleryTabs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final keys = prefs.getStringList(_keyHiddenGalleryTabs);
+      if (keys != null) {
+        final result = <GalleryTab>{};
+        for (final key in keys) {
+          final tab = GalleryTab.fromKey(key);
+          if (tab != null && !tab.isAlwaysVisible) {
+            result.add(tab);
+          }
+        }
+        return result;
+      }
+    } catch (e) {
+      if (!e.toString().contains('Binding has not yet been initialized')) {
+        debugPrint('Error loading hidden gallery tabs from SharedPreferences: $e');
+      }
+    }
+    return {};
+  }
+
+  /// [JA] 非表示ギャラリータブ一覧をローカル SharedPreferences に保存する（Favorites は常に除外）
+  /// [EN] Saves hidden gallery tabs to SharedPreferences (Favorites is never hidden)
+  Future<void> saveHiddenGalleryTabs(Set<GalleryTab> hiddenTabs) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final keys = hiddenTabs
+          .where((tab) => !tab.isAlwaysVisible)
+          .map((tab) => tab.key)
+          .toList();
+      await prefs.setStringList(_keyHiddenGalleryTabs, keys);
+    } catch (e) {
+      if (!e.toString().contains('Binding has not yet been initialized')) {
+        debugPrint('Error saving hidden gallery tabs to SharedPreferences: $e');
       }
     }
   }

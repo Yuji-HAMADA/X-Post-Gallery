@@ -40,6 +40,7 @@ class AppLocalizations {
 
   String get ok => isJapanese ? 'OK' : 'OK';
   String get cancel => isJapanese ? 'キャンセル' : 'Cancel';
+  String get close => isJapanese ? '閉じる' : 'Close';
   String get delete => isJapanese ? '削除' : 'Delete';
   String get execute => isJapanese ? '実行' : 'Execute';
   String get reload => isJapanese ? '再読み込み' : 'Reload';
@@ -128,6 +129,9 @@ class AppLocalizations {
   String get tabUsers => isJapanese ? 'ユーザー' : 'Users';
   String get tabCandidate => isJapanese ? '候補' : 'Candidates';
   String get tabUnavailable => isJapanese ? '取得不可' : 'Unavailable';
+  String get visibleGalleriesLabel =>
+      isJapanese ? '表示するギャラリー' : 'Visible galleries';
+  String get alwaysVisibleLabel => isJapanese ? '常に表示' : 'Always visible';
   String get randomSelection => isJapanese ? 'ランダム選択' : 'Random selection';
   String get randomSelectionAll =>
       isJapanese ? 'ランダム選択（すべて）' : 'Random selection (All)';
