@@ -552,6 +552,9 @@ class _GalleryPageState extends State<GalleryPage> {
                     case 'row_height':
                       showRowHeightDialog(context);
                       break;
+                    case 'random_view_mode':
+                      showRandomViewModeDialog(context);
+                      break;
                   }
                 },
                 itemBuilder: (context) => [
@@ -608,6 +611,7 @@ class _GalleryPageState extends State<GalleryPage> {
                   const PopupMenuDivider(),
                   buildGridColumnsMenuItem(context),
                   buildRowHeightMenuItem(context),
+                  buildRandomViewModeMenuItem(context),
                 ],
               ),
             ],

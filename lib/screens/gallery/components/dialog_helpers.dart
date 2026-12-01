@@ -4,6 +4,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../models/data_source.dart';
 import '../../../models/tweet_item.dart';
+import '../../../services/gallery_repository.dart';
 import '../../../viewmodels/gallery_viewmodel.dart';
 import 'append_config_dialog.dart';
 
@@ -434,6 +435,30 @@ Future<void> showRowHeightDialog(BuildContext context) async {
   );
 }
 
+/// [JA] ランダム表示形式選択ダイアログ（横スワイプ / 縦スクロール）を表示する
+/// [EN] Displays a dialog with radio buttons to select random gallery view mode
+Future<void> showRandomViewModeDialog(BuildContext context) async {
+  final l10n = AppLocalizations.of(context);
+  final vm = context.read<GalleryViewModel>();
+
+  await _showRadioSelectionDialog<String>(
+    context,
+    title: l10n.randomViewModeLabel,
+    currentValue: vm.randomViewMode,
+    options: [
+      (
+        value: GalleryRepository.randomViewModeHorizontal,
+        label: l10n.randomViewModeHorizontal,
+      ),
+      (
+        value: GalleryRepository.randomViewModeVertical,
+        label: l10n.randomViewModeVertical,
+      ),
+    ],
+    onSelected: vm.setRandomViewMode,
+  );
+}
+
 PopupMenuItem<String> _buildIconMenuItem({
   required String value,
   required IconData icon,
@@ -475,6 +500,17 @@ PopupMenuItem<String> buildRowHeightMenuItem(BuildContext context) {
     value: 'row_height',
     icon: Icons.height,
     label: l10n.rowHeightStandardLabel,
+  );
+}
+
+/// [JA] ランダム表示形式選択用メニュー項目
+/// [EN] Menu item to select random gallery view mode
+PopupMenuItem<String> buildRandomViewModeMenuItem(BuildContext context) {
+  final l10n = AppLocalizations.of(context);
+  return _buildIconMenuItem(
+    value: 'random_view_mode',
+    icon: Icons.view_day_outlined,
+    label: l10n.randomViewModeLabel,
   );
 }
 

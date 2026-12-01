@@ -4,9 +4,12 @@ import 'package:provider/provider.dart';
 import '../../l10n/app_localizations.dart';
 import '../../models/data_source.dart';
 import '../../models/tweet_item.dart';
+import '../../services/gallery_repository.dart';
+import '../../utils/image_aspect_ratio_manager.dart';
 import '../../viewmodels/gallery_viewmodel.dart';
 import '../detail/detail_image_item.dart';
 import 'components/dialog_helpers.dart';
+import 'components/tweet_grid_view.dart';
 import 'user_gallery_swipe_page.dart';
 
 /// [JA] ランダムに選んだ投稿（すべて / 動画のみ）を左右スワイプで表示するページ
@@ -34,7 +37,10 @@ class RandomGallerySwipePage extends StatefulWidget {
 }
 
 class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
+  static const int _verticalBatchSize = 5;
+
   late final PageController _pageController;
+  late final ScrollController _verticalScrollController;
   final List<TweetItem> _historyItems = [];
   final Set<String> _emptyUsers = {};
   final ValueNotifier<bool> _firstVideoMutedNotifier = ValueNotifier<bool>(true);
@@ -45,11 +51,14 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
   bool _initialized = false;
   bool _initError = false;
   bool _isLoadingNext = false;
+  bool _isLoadingBatch = false;
 
   @override
   void initState() {
     super.initState();
     _pageController = PageController();
+    _verticalScrollController = ScrollController()
+      ..addListener(_onVerticalScroll);
     _preloadedPool = widget.preloadedItems != null
         ? List<TweetItem>.from(widget.preloadedItems!)
         : null;
@@ -62,6 +71,8 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
 
   @override
   void dispose() {
+    _verticalScrollController.removeListener(_onVerticalScroll);
+    _verticalScrollController.dispose();
     _pageController.dispose();
     _firstVideoMutedNotifier.dispose();
     super.dispose();
@@ -142,8 +153,17 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
       });
     }
 
-    // 2枚目のアイテムをバックグラウンドでロード
-    _checkAndLoadMore();
+    if (!mounted) return;
+    final isVertical = context.read<GalleryViewModel>().isRandomVerticalScroll;
+    if (isVertical) {
+      final remaining = _verticalBatchSize - _historyItems.length;
+      if (remaining > 0) {
+        _loadVerticalBatch(remaining);
+      }
+    } else {
+      // 2枚目のアイテムをバックグラウンドでロード
+      _checkAndLoadMore();
+    }
   }
 
   Future<void> _loadNextRandomItem() async {
@@ -367,6 +387,324 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
     }
   }
 
+  void _onVerticalScroll() {
+    if (!_verticalScrollController.hasClients) return;
+    if (_verticalScrollController.position.extentAfter < 600) {
+      _loadVerticalBatch(_verticalBatchSize);
+    }
+  }
+
+  Future<void> _loadVerticalBatch(int count) async {
+    if (_isLoadingBatch || count <= 0 || !mounted) return;
+    setState(() => _isLoadingBatch = true);
+    int loaded = 0;
+    int failCount = 0;
+    try {
+      while (loaded < count && failCount <= 5 && mounted) {
+        if (_isLoadingNext) {
+          await Future.delayed(const Duration(milliseconds: 100));
+          continue;
+        }
+        final prevLength = _historyItems.length;
+        await _loadNextRandomItem();
+        if (!mounted) return;
+        if (_historyItems.length > prevLength) {
+          loaded++;
+          failCount = 0;
+        } else {
+          failCount++;
+        }
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isLoadingBatch = false);
+      }
+    }
+  }
+
+  Future<void> _toggleViewMode(GalleryViewModel vm) async {
+    final nextMode = vm.isRandomVerticalScroll
+        ? GalleryRepository.randomViewModeHorizontal
+        : GalleryRepository.randomViewModeVertical;
+    await vm.setRandomViewMode(nextMode);
+    if (!mounted) return;
+    if (nextMode == GalleryRepository.randomViewModeVertical) {
+      final remaining = _verticalBatchSize - _historyItems.length;
+      if (remaining > 0) {
+        _loadVerticalBatch(remaining);
+      }
+    } else {
+      _checkAndLoadMore();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _pageController.hasClients && _historyItems.isNotEmpty) {
+          _pageController.jumpToPage(
+            _historyIndex.clamp(0, _historyItems.length - 1),
+          );
+        }
+      });
+    }
+  }
+
+  void _onDetailItemDeleted(
+    String deletedId,
+    int remainingCount,
+    String? username,
+  ) {
+    widget.onItemDeleted?.call(deletedId, remainingCount);
+    if (!mounted) return;
+    if (remainingCount == 0 && username != null) {
+      _emptyUsers.add(username.toLowerCase());
+    }
+    _preloadedPool?.removeWhere((e) => e.id == deletedId);
+    _historyItems.removeWhere((e) => e.id == deletedId);
+    _deleteGeneration++;
+    setState(() {
+      if (_historyItems.isEmpty) {
+        _historyIndex = 0;
+      } else {
+        _historyIndex = _historyIndex.clamp(0, _historyItems.length - 1);
+      }
+    });
+  }
+
+  Widget _buildMuteToggleButton(AppLocalizations l10n) {
+    return ValueListenableBuilder<bool>(
+      valueListenable: _firstVideoMutedNotifier,
+      builder: (context, isMuted, _) {
+        return IconButton(
+          icon: Icon(
+            isMuted ? Icons.volume_off : Icons.volume_up,
+            color: Colors.white,
+          ),
+          tooltip: isMuted ? l10n.tooltipUnmute : l10n.tooltipMute,
+          onPressed: () {
+            _firstVideoMutedNotifier.value = !_firstVideoMutedNotifier.value;
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildViewModeToggleButton(
+    GalleryViewModel vm,
+    AppLocalizations l10n,
+  ) {
+    final isVertical = vm.isRandomVerticalScroll;
+    return IconButton(
+      icon: Icon(
+        isVertical ? Icons.view_carousel_outlined : Icons.view_day_outlined,
+        color: Colors.white,
+      ),
+      tooltip: l10n.tooltipSwitchRandomViewMode,
+      onPressed: () => _toggleViewMode(vm),
+    );
+  }
+
+  Future<void> _openRandomViewModeSetting(GalleryViewModel vm) async {
+    final wasVertical = vm.isRandomVerticalScroll;
+    await showRandomViewModeDialog(context);
+    if (!mounted) return;
+    final isNowVertical = vm.isRandomVerticalScroll;
+    if (wasVertical == isNowVertical) return;
+    if (isNowVertical) {
+      final remaining = _verticalBatchSize - _historyItems.length;
+      if (remaining > 0) {
+        _loadVerticalBatch(remaining);
+      }
+    } else {
+      _checkAndLoadMore();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _pageController.hasClients && _historyItems.isNotEmpty) {
+          _pageController.jumpToPage(
+            _historyIndex.clamp(0, _historyItems.length - 1),
+          );
+        }
+      });
+    }
+  }
+
+  Widget _buildVerticalOverlayAction({
+    required IconData icon,
+    required VoidCallback onTap,
+    Color color = Colors.white,
+    String? tooltip,
+  }) {
+    final button = InkWell(
+      borderRadius: BorderRadius.circular(16),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.all(6),
+        child: Icon(icon, size: 18, color: color),
+      ),
+    );
+    return tooltip != null ? Tooltip(message: tooltip, child: button) : button;
+  }
+
+  Widget _buildVerticalBody(GalleryViewModel vm, AppLocalizations l10n) {
+    final topSafeOffset = MediaQuery.paddingOf(context).top + kToolbarHeight;
+
+    return RawScrollbar(
+      controller: _verticalScrollController,
+      thumbVisibility: true,
+      trackVisibility: false,
+      interactive: true,
+      thickness: 4.0,
+      minThumbLength: 36.0,
+      radius: const Radius.circular(2.0),
+      thumbColor: Colors.white38,
+      crossAxisMargin: 1.0,
+      child: MediaQuery.removePadding(
+        context: context,
+        removeTop: true,
+        child: ListView.builder(
+          controller: _verticalScrollController,
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: EdgeInsets.only(
+            bottom: MediaQuery.paddingOf(context).bottom + 12,
+          ),
+          itemCount: _historyItems.length + (_isLoadingBatch ? 1 : 0),
+          itemBuilder: (context, index) {
+            if (index >= _historyItems.length) {
+              return const Padding(
+                padding: EdgeInsets.symmetric(vertical: 20),
+                child: Center(child: CircularProgressIndicator()),
+              );
+            }
+            final item = _historyItems[index];
+            final itemUsername = item.extractedUsername ??
+                (widget.usernames.length == 1 ? widget.usernames.first : null);
+            final isFav = itemUsername != null && vm.isFavorite(itemUsername);
+            final canDelete = _canDeleteItem(vm, item);
+            final userGistId = itemUsername != null
+                ? vm.getGistIdForUser(itemUsername)
+                : null;
+            // 1枚目は透明 AppBar（戻る/メニュー）と重ならないよう下へオフセット
+            final overlayTop = index == 0 ? topSafeOffset : 8.0;
+
+            return Padding(
+              key: ValueKey('v_${item.id}_${index}_$_deleteGeneration'),
+              padding: const EdgeInsets.only(bottom: 4.0),
+              child: _RandomVerticalMediaFrame(
+                imageUrl: item.displayImageUrl(columnCount: 1),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    TweetGridItem(
+                      items: _historyItems,
+                      index: index,
+                      selectedIds: const {},
+                      columnCount: 1,
+                      username: itemUsername,
+                      userGistId: userGistId,
+                      muteNotifier: _firstVideoMutedNotifier,
+                      allowSelection: false,
+                      alwaysAllowHorizontalSwipe: true,
+                      pageIndicatorAtBottom: true,
+                      onItemDeleted: (deletedId, remaining) =>
+                          _onDetailItemDeleted(
+                        deletedId,
+                        remaining,
+                        itemUsername,
+                      ),
+                    ),
+                    // 画像内上部の半透過オーバーレイ（アカウント名＋操作ボタン）
+                    Positioned(
+                      top: overlayTop,
+                      left: 8,
+                      right: 8,
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          if (itemUsername != null)
+                            Flexible(
+                              child: Material(
+                                color: Colors.black.withValues(alpha: 0.45),
+                                borderRadius: BorderRadius.circular(16),
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(16),
+                                  onTap: widget.allowOpenUserGallery
+                                      ? () => _openUserGallery(itemUsername)
+                                      : null,
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 4,
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Flexible(
+                                          child: Text(
+                                            '@$itemUsername',
+                                            style: const TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w500,
+                                            ),
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                        if (widget.allowOpenUserGallery) ...[
+                                          const SizedBox(width: 2),
+                                          const Icon(
+                                            Icons.chevron_right,
+                                            size: 16,
+                                            color: Colors.white70,
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            )
+                          else
+                            const Spacer(),
+                          const SizedBox(width: 8),
+                          Material(
+                            color: Colors.black.withValues(alpha: 0.45),
+                            borderRadius: BorderRadius.circular(16),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (itemUsername != null)
+                                  _buildVerticalOverlayAction(
+                                    icon: isFav
+                                        ? Icons.favorite
+                                        : Icons.favorite_border,
+                                    color: isFav
+                                        ? Colors.redAccent
+                                        : Colors.white,
+                                    onTap: () =>
+                                        vm.toggleFavorite(itemUsername),
+                                  ),
+                                _buildVerticalOverlayAction(
+                                  icon: Icons.open_in_new,
+                                  tooltip: l10n.tooltipOpenOriginalPost,
+                                  onTap: () => _launchTweet(item),
+                                ),
+                                if (canDelete)
+                                  _buildVerticalOverlayAction(
+                                    icon: Icons.delete_outline,
+                                    tooltip: l10n.delete,
+                                    onTap: () => _handleDeleteCurrentItem(item),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
@@ -406,12 +744,90 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
       );
     }
 
-    final currentItem = _historyIndex < _historyItems.length ? _historyItems[_historyIndex] : null;
+    final currentItem =
+        _historyIndex < _historyItems.length ? _historyItems[_historyIndex] : null;
     final currentUsername = currentItem?.extractedUsername;
     final hasVideo = currentItem?.isVideo ?? false;
 
     return Consumer<GalleryViewModel>(
       builder: (context, vm, _) {
+        final isVertical = vm.isRandomVerticalScroll;
+
+        if (isVertical) {
+          final hasAnyVideo =
+              widget.videosOnly || _historyItems.any((i) => i.isVideo);
+          return Scaffold(
+            backgroundColor: Colors.black,
+            extendBodyBehindAppBar: true,
+            appBar: AppBar(
+              backgroundColor: Colors.transparent,
+              elevation: 0,
+              foregroundColor: Colors.white,
+              leading: Padding(
+                padding: const EdgeInsets.all(8),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.4),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const BackButton(color: Colors.white),
+                ),
+              ),
+              actions: [
+                Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.4),
+                      shape: BoxShape.circle,
+                    ),
+                    child: PopupMenuButton<String>(
+                      icon: const Icon(Icons.menu, color: Colors.white),
+                      onSelected: (value) {
+                        switch (value) {
+                          case 'toggle_mute':
+                            _firstVideoMutedNotifier.value =
+                                !_firstVideoMutedNotifier.value;
+                            break;
+                          case 'random_view_mode':
+                            _openRandomViewModeSetting(vm);
+                            break;
+                        }
+                      },
+                      itemBuilder: (context) {
+                        final isMuted = _firstVideoMutedNotifier.value;
+                        return [
+                          if (hasAnyVideo)
+                            PopupMenuItem<String>(
+                              value: 'toggle_mute',
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    isMuted
+                                        ? Icons.volume_up
+                                        : Icons.volume_off,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    isMuted
+                                        ? l10n.tooltipUnmute
+                                        : l10n.tooltipMute,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          buildRandomViewModeMenuItem(context),
+                        ];
+                      },
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            body: _buildVerticalBody(vm, l10n),
+          );
+        }
+
         final isFav = currentUsername != null && vm.isFavorite(currentUsername);
 
         return Scaffold(
@@ -451,23 +867,7 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
                       ))
                 : Text(widget.title),
             actions: [
-              if (hasVideo)
-                ValueListenableBuilder<bool>(
-                  valueListenable: _firstVideoMutedNotifier,
-                  builder: (context, isMuted, _) {
-                    return IconButton(
-                      icon: Icon(
-                        isMuted ? Icons.volume_off : Icons.volume_up,
-                        color: Colors.white,
-                      ),
-                      tooltip: isMuted ? l10n.tooltipUnmute : l10n.tooltipMute,
-                      onPressed: () {
-                        _firstVideoMutedNotifier.value =
-                            !_firstVideoMutedNotifier.value;
-                      },
-                    );
-                  },
-                ),
+              if (hasVideo) _buildMuteToggleButton(l10n),
               if (currentUsername != null)
                 IconButton(
                   icon: Icon(
@@ -488,6 +888,7 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
                   tooltip: l10n.delete,
                   onPressed: () => _handleDeleteCurrentItem(currentItem),
                 ),
+              _buildViewModeToggleButton(vm, l10n),
             ],
           ),
           body: PageView.builder(
@@ -515,6 +916,63 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
           ),
         );
       },
+    );
+  }
+}
+
+/// [JA] 縦スクロールランダム表示用: 画像の自然なアスペクト比で1列枠を確保するコンテナ
+/// [EN] Resolves natural aspect ratio for a 1-column item in vertical random view
+class _RandomVerticalMediaFrame extends StatefulWidget {
+  final String imageUrl;
+  final Widget child;
+
+  const _RandomVerticalMediaFrame({
+    required this.imageUrl,
+    required this.child,
+  });
+
+  @override
+  State<_RandomVerticalMediaFrame> createState() =>
+      _RandomVerticalMediaFrameState();
+}
+
+class _RandomVerticalMediaFrameState extends State<_RandomVerticalMediaFrame> {
+  @override
+  void initState() {
+    super.initState();
+    _resolveAspectRatio();
+  }
+
+  @override
+  void didUpdateWidget(covariant _RandomVerticalMediaFrame oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.imageUrl != widget.imageUrl) {
+      _resolveAspectRatio();
+    }
+  }
+
+  void _resolveAspectRatio() {
+    if (widget.imageUrl.isEmpty) return;
+    if (ImageAspectRatioManager.instance.getAspectRatio(widget.imageUrl) ==
+        null) {
+      ImageAspectRatioManager.instance.resolve(
+        widget.imageUrl,
+        onResolved: () {
+          if (mounted) setState(() {});
+        },
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rawRatio =
+        ImageAspectRatioManager.instance.getAspectRatio(widget.imageUrl);
+    final aspectRatio =
+        (rawRatio != null && rawRatio > 0) ? rawRatio.clamp(0.4, 2.5) : 1.0;
+    return AspectRatio(
+      aspectRatio: aspectRatio,
+      child: widget.child,
     );
   }
 }

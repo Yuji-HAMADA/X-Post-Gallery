@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../../models/tweet_item.dart';
@@ -79,6 +80,10 @@ class TweetGridItem extends StatefulWidget {
   final String? userGistId;
   final void Function(String deletedId, int remainingCount)? onItemDeleted;
   final VoidCallback? onUserEmptied;
+  final ValueListenable<bool>? muteNotifier;
+  final bool allowSelection;
+  final bool alwaysAllowHorizontalSwipe;
+  final bool pageIndicatorAtBottom;
 
   const TweetGridItem({
     super.key,
@@ -94,6 +99,10 @@ class TweetGridItem extends StatefulWidget {
     this.userGistId,
     this.onItemDeleted,
     this.onUserEmptied,
+    this.muteNotifier,
+    this.allowSelection = true,
+    this.alwaysAllowHorizontalSwipe = false,
+    this.pageIndicatorAtBottom = false,
   });
 
   @override
@@ -301,14 +310,15 @@ class _TweetGridItemState extends State<TweetGridItem> {
 
     return GestureDetector(
       onTap: () {
-        if (isSelectionMode) {
+        if (widget.allowSelection && isSelectionMode) {
           context.read<GalleryViewModel>().toggleSelection(item.id);
         } else {
           _openDetail();
         }
       },
-      onLongPress: () =>
-          context.read<GalleryViewModel>().toggleSelection(item.id),
+      onLongPress: widget.allowSelection
+          ? () => context.read<GalleryViewModel>().toggleSelection(item.id)
+          : null,
       child: Stack(
         fit: StackFit.expand,
         children: [
@@ -324,7 +334,7 @@ class _TweetGridItemState extends State<TweetGridItem> {
                     child: PageView.builder(
                       controller: _imagePageController,
                       allowImplicitScrolling: true,
-                      physics: _isMostlyVisible
+                      physics: (widget.alwaysAllowHorizontalSwipe || _isMostlyVisible)
                           ? const BouncingScrollPhysics(
                               parent: PageScrollPhysics(),
                             )
@@ -358,6 +368,7 @@ class _TweetGridItemState extends State<TweetGridItem> {
                         videoUrl: item.videoUrl!,
                         thumbnailUrl: item.thumbnailUrl,
                         bottomOffset: widget.columnCount == 1 ? 14.0 : 8.0,
+                        muteNotifier: widget.muteNotifier,
                         progressBarBottomOffset: 0.0,
                         enableAutoplay: widget.columnCount == 1,
                       )
@@ -382,9 +393,10 @@ class _TweetGridItemState extends State<TweetGridItem> {
           ),
           // 1列表示かつ複数画像の場合のインジケータ・操作ボタン
           if (isMultiImageInOneColumn) ...[
-            // 右上: ページ番号インジケータ
+            // ページ番号インジケータ（通常は右上、上部オーバーレイ併用時は右下）
             Positioned(
-              top: 6,
+              top: widget.pageIndicatorAtBottom ? null : 6,
+              bottom: widget.pageIndicatorAtBottom ? 8 : null,
               right: 6,
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),

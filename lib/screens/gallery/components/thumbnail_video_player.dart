@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
 import '../../../utils/video_http_headers.dart';
@@ -11,6 +12,7 @@ class ThumbnailVideoPlayer extends StatefulWidget {
   final double bottomOffset;
   final double progressBarBottomOffset;
   final bool enableAutoplay;
+  final ValueListenable<bool>? muteNotifier;
 
   const ThumbnailVideoPlayer({
     super.key,
@@ -19,6 +21,7 @@ class ThumbnailVideoPlayer extends StatefulWidget {
     this.bottomOffset = 8.0,
     this.progressBarBottomOffset = 0.0,
     this.enableAutoplay = true,
+    this.muteNotifier,
   });
 
   @override
@@ -38,9 +41,15 @@ class _ThumbnailVideoPlayerState extends State<ThumbnailVideoPlayer> {
   @override
   void initState() {
     super.initState();
+    widget.muteNotifier?.addListener(_onMuteChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _checkVisibility();
     });
+  }
+
+  void _onMuteChanged() {
+    final muted = widget.muteNotifier?.value ?? true;
+    _controller?.setVolume(muted ? 0.0 : 1.0);
   }
 
   @override
@@ -76,6 +85,11 @@ class _ThumbnailVideoPlayerState extends State<ThumbnailVideoPlayer> {
   @override
   void didUpdateWidget(covariant ThumbnailVideoPlayer oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.muteNotifier != widget.muteNotifier) {
+      oldWidget.muteNotifier?.removeListener(_onMuteChanged);
+      widget.muteNotifier?.addListener(_onMuteChanged);
+      _onMuteChanged();
+    }
     if (oldWidget.videoUrl != widget.videoUrl ||
         (oldWidget.enableAutoplay && !widget.enableAutoplay)) {
       _userPaused = false;
@@ -102,6 +116,7 @@ class _ThumbnailVideoPlayerState extends State<ThumbnailVideoPlayer> {
   @override
   void dispose() {
     _isDisposed = true;
+    widget.muteNotifier?.removeListener(_onMuteChanged);
     for (final pos in _attachedPositions) {
       pos.removeListener(_checkVisibility);
     }
@@ -169,7 +184,8 @@ class _ThumbnailVideoPlayerState extends State<ThumbnailVideoPlayer> {
         await controller.dispose();
         return;
       }
-      await controller.setVolume(0.0); // 常にミュート
+      final initialMuted = widget.muteNotifier?.value ?? true;
+      await controller.setVolume(initialMuted ? 0.0 : 1.0);
       // 個別表示 (VideoPlayerItem) と同じネイティブループを使用
       await controller.setLooping(true);
       controller.addListener(_onControllerUpdate);

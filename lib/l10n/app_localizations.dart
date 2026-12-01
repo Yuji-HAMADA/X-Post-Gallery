@@ -70,6 +70,14 @@ class AppLocalizations {
       isJapanese ? '最小縦幅' : 'Minimum Height';
   String get rowHeightTallest =>
       isJapanese ? '最大縦幅' : 'Maximum Height';
+  String get randomViewModeLabel =>
+      isJapanese ? 'ランダム表示形式' : 'Random View Mode';
+  String get randomViewModeHorizontal =>
+      isJapanese ? '横スワイプ（従来）' : 'Horizontal Swipe';
+  String get randomViewModeVertical =>
+      isJapanese ? '縦スクロール（1列）' : 'Vertical Scroll (1 Column)';
+  String get tooltipSwitchRandomViewMode =>
+      isJapanese ? '表示形式を切り替え' : 'Switch view mode';
   String get back => isJapanese ? '戻る' : 'Back';
   String get show => isJapanese ? '表示' : 'Show';
   String get unlock => isJapanese ? '解除' : 'Unlock';

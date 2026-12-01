@@ -361,6 +361,9 @@ class _UserGallerySwipePageState extends State<UserGallerySwipePage> {
                       case 'row_height':
                         showRowHeightDialog(context);
                         break;
+                      case 'random_view_mode':
+                        showRandomViewModeDialog(context);
+                        break;
                       case 'delete_user':
                         _confirmDeleteUser(username);
                         break;
@@ -429,6 +432,7 @@ class _UserGallerySwipePageState extends State<UserGallerySwipePage> {
                     ),
                     buildGridColumnsMenuItem(context),
                     buildRowHeightMenuItem(context),
+                    buildRandomViewModeMenuItem(context),
                     const PopupMenuDivider(),
                     PopupMenuItem(
                       value: 'delete_user',

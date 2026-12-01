@@ -57,6 +57,11 @@ class GalleryViewModel extends ChangeNotifier {
   String _rowHeightMode = GalleryRepository.defaultRowHeightMode;
   String get rowHeightMode => _rowHeightMode;
 
+  String _randomViewMode = GalleryRepository.defaultRandomViewMode;
+  String get randomViewMode => _randomViewMode;
+  bool get isRandomVerticalScroll =>
+      _randomViewMode == GalleryRepository.randomViewModeVertical;
+
   Future<void> loadMainGridColumnCount() async {
     try {
       final count = await _repository.loadMainGridColumnCount();
@@ -110,6 +115,23 @@ class GalleryViewModel extends ChangeNotifier {
     _rowHeightMode = mode;
     notifyListeners();
     await _repository.saveRowHeightMode(mode);
+  }
+
+  Future<void> loadRandomViewMode() async {
+    try {
+      final mode = await _repository.loadRandomViewMode();
+      if (_randomViewMode != mode) {
+        _randomViewMode = mode;
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> setRandomViewMode(String mode) async {
+    if (_randomViewMode == mode) return;
+    _randomViewMode = mode;
+    notifyListeners();
+    await _repository.saveRandomViewMode(mode);
   }
 
   List<TweetItem> _items = [];
@@ -272,6 +294,7 @@ class GalleryViewModel extends ChangeNotifier {
     await loadMainGridColumnCount();
     await loadAccountGridColumnCount();
     await loadRowHeightMode();
+    await loadRandomViewMode();
 
     // 0. 取得元プラットフォームの復元（URLパラメータ ?source=instagram 優先）
     final urlSource = Uri.base.queryParameters['source'];

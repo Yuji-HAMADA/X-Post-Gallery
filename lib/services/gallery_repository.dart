@@ -46,6 +46,10 @@ class GalleryRepository {
   static const int defaultGridColumnCount = 2;
   static const String _keyRowHeightMode = 'gallery_row_height_mode';
   static const String defaultRowHeightMode = 'tallest';
+  static const String _keyRandomViewMode = 'gallery_random_view_mode';
+  static const String randomViewModeHorizontal = 'horizontal';
+  static const String randomViewModeVertical = 'vertical';
+  static const String defaultRandomViewMode = randomViewModeHorizontal;
 
   /// [JA] 現在のデータ取得元（X と Instagram でキャッシュ・Gist ID・お気に入りを完全分離）
   DataSource _source = DataSource.x;
@@ -585,6 +589,34 @@ class GalleryRepository {
     } catch (e) {
       if (!e.toString().contains('Binding has not yet been initialized')) {
         debugPrint('Error saving row height mode to SharedPreferences: $e');
+      }
+    }
+  }
+
+  /// [JA] ランダム表示形式（'horizontal' または 'vertical'）を読み込む
+  Future<String> loadRandomViewMode() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final mode = prefs.getString(_keyRandomViewMode);
+      if (mode == randomViewModeHorizontal || mode == randomViewModeVertical) {
+        return mode!;
+      }
+    } catch (e) {
+      if (!e.toString().contains('Binding has not yet been initialized')) {
+        debugPrint('Error loading random view mode from SharedPreferences: $e');
+      }
+    }
+    return defaultRandomViewMode;
+  }
+
+  /// [JA] ランダム表示形式をローカル SharedPreferences に保存する
+  Future<void> saveRandomViewMode(String mode) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_keyRandomViewMode, mode);
+    } catch (e) {
+      if (!e.toString().contains('Binding has not yet been initialized')) {
+        debugPrint('Error saving random view mode to SharedPreferences: $e');
       }
     }
   }
