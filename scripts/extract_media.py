@@ -120,7 +120,7 @@ def write_tweets_output(tweets):
 
 def get_resume_file_path(user):
     """ユーザーごとの再開状態ファイルパスを返す"""
-    safe_user = re.sub(r'[^a-z0-9_.-]', '_', (user or "").strip().lower())
+    safe_user = re.sub(r'[^a-z0-9_.-]', '_', (user or "").strip().lower()).lstrip('.') or "unknown"
     return os.path.join(RESUME_DIR, f"{safe_user}.json")
 
 def save_resume_state(user, tweets, seen_ids, cursor=None, target_num=None):

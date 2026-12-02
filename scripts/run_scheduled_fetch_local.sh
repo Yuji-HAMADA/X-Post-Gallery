@@ -97,7 +97,8 @@ load_project_env "$PROJECT_DIR"
 resolve_platform_env "$PROJECT_DIR"
 
 # --- 3. 二重起動防止ロック ---
-LOCKFILE="/tmp/scheduled_fetch_local${PLATFORM_LOCK_SUFFIX}.lock"
+resolve_lock_dir "$PROJECT_DIR"
+LOCKFILE="$LOCK_DIR/scheduled_fetch_local${PLATFORM_LOCK_SUFFIX}.lock"
 exec 200>"$LOCKFILE"
 if ! flock -n 200; then
   echo "⚠️ [$(date '+%Y-%m-%d %H:%M:%S')] Another instance of scheduled fetch ($PLATFORM_LABEL) is already running. Exiting."
@@ -111,10 +112,11 @@ for var in GH_TOKEN FETCH_QUEUE_GIST_ID; do
   fi
 done
 
-# 認証ファイルのチェック（未生成かつ環境変数があれば生成）
+# 認証ファイルのチェック（未生成かつ環境変数があれば権限 600 で生成）
 if [ ! -s "$PLATFORM_AUTH_PATH" ] && [ -n "${PLATFORM_AUTH_ENV:-}" ]; then
   mkdir -p "$PROJECT_DIR/data"
-  printf "%s" "$PLATFORM_AUTH_ENV" > "$PLATFORM_AUTH_PATH"
+  (umask 077 && printf "%s" "$PLATFORM_AUTH_ENV" > "$PLATFORM_AUTH_PATH")
+  chmod 600 "$PLATFORM_AUTH_PATH"
 fi
 
 if [ ! -s "$PLATFORM_AUTH_PATH" ]; then
@@ -375,13 +377,17 @@ process_slot() {
       echo "⚠️ Warning: Entry has no user, skipping: $entry"
       continue
     fi
+    if ! [[ "$USER" =~ ^[A-Za-z0-9_.-]+$ ]] || [[ "$USER" == -* ]]; then
+      echo "⚠️ Warning: Skipping entry with invalid username format: $USER"
+      continue
+    fi
 
     # --- 取得不可 (is_unavailable) アカウントの定期巡回スキップ ---
     if [ "$slot_num" -eq 0 ] && [ "$ACTION" != "refresh_urls" ] && [ "$FROM_SCRATCH" != "true" ] && [ -n "$UNAVAILABLE_USERS_FILE" ] && [ -s "$UNAVAILABLE_USERS_FILE" ]; then
-      if grep -Fxqi "$USER" "$UNAVAILABLE_USERS_FILE"; then
+      if grep -Fxqi -- "$USER" "$UNAVAILABLE_USERS_FILE"; then
         echo ""
         echo "🚫 [Unavailable] Slot $slot_num [$((i+1))/$entry_count]: Skipping @$USER (marked is_unavailable in Master Gist)"
-        printf '{"user":"%s","skip_count":null,"skip_remaining":null}\n' "$USER" >> "$BATCH_SKIPS_FILE"
+        jq -nc --arg user "$USER" '{"user":$user,"skip_count":null,"skip_remaining":null}' >> "$BATCH_SKIPS_FILE"
         if [ "$(wc -l < "$BATCH_SKIPS_FILE")" -ge 25 ]; then
           flush_pending_skips
         fi
@@ -397,7 +403,7 @@ process_slot() {
         elapsed_days=$(echo "$FRESHNESS_OUTPUT" | jq -r '.elapsed_days // "?"' 2>/dev/null || echo "?")
         echo ""
         echo "⏭️ [Freshness Filter] Slot $slot_num [$((i+1))/$entry_count]: Skipping @$USER (last media update ${elapsed_days}d ago < ${MIN_STALE_DAYS}d)"
-        printf '{"user":"%s","skip_count":null,"skip_remaining":null}\n' "$USER" >> "$BATCH_SKIPS_FILE"
+        jq -nc --arg user "$USER" '{"user":$user,"skip_count":null,"skip_remaining":null}' >> "$BATCH_SKIPS_FILE"
         if [ "$(wc -l < "$BATCH_SKIPS_FILE")" -ge 25 ]; then
           flush_pending_skips
         fi
@@ -423,7 +429,7 @@ process_slot() {
         echo "⏩ [Adaptive Skip] Slot $slot_num [$((i+1))/$entry_count]: Skipping @$USER ($rem cycles remaining, backoff level $cnt)"
 
         # バッチ更新用に一時ファイルへ蓄積（Gist通信をスキップして高速化）
-        printf '{"user":"%s","skip_count":%s,"skip_remaining":%s}\n' "$USER" "$cnt" "$rem" >> "$BATCH_SKIPS_FILE"
+        jq -nc --arg user "$USER" --argjson sc "$cnt" --argjson sr "$rem" '{"user":$user,"skip_count":$sc,"skip_remaining":$sr}' >> "$BATCH_SKIPS_FILE"
 
         # 25件蓄積されたら定期フラッシュ
         if [ "$(wc -l < "$BATCH_SKIPS_FILE")" -ge 25 ]; then

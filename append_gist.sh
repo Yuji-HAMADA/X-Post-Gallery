@@ -81,23 +81,22 @@ echo "  From scratch     : ${FROM_SCRATCH:-(no)}"
 echo "  Promote Gist     : ${PROMOTE_GIST_ID:-(none)}"
 echo "=========================================="
 
-PROMOTE_FLAG=""
-if [ -n "$PROMOTE_GIST_ID" ]; then
-  PROMOTE_FLAG="--promote-gist-id $PROMOTE_GIST_ID"
-fi
-
 # --- 仮想環境の有効化 ---
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$PROJECT_DIR/scripts/platform_env.sh"
 resolve_venv_python "$PROJECT_DIR"
 
-"$PYTHON_BIN" scripts/append_to_gist.py \
-  --platform "$PLATFORM_ARG" \
-  -g "$GIST_ID" \
-  -u "$USER" \
-  -n "$NUM" \
-  $STOP_ON_EXISTING \
-  $FORCE_EMPTY \
-  $FROM_SCRATCH \
-  $PROMOTE_FLAG \
-  $IS_CANDIDATE
+PY_ARGS=(
+  scripts/append_to_gist.py
+  --platform "$PLATFORM_ARG"
+  -g "$GIST_ID"
+  -u "$USER"
+  -n "$NUM"
+)
+[ -n "$STOP_ON_EXISTING" ] && PY_ARGS+=("$STOP_ON_EXISTING")
+[ -n "$FORCE_EMPTY" ] && PY_ARGS+=("$FORCE_EMPTY")
+[ -n "$FROM_SCRATCH" ] && PY_ARGS+=("$FROM_SCRATCH")
+[ -n "$PROMOTE_GIST_ID" ] && PY_ARGS+=(--promote-gist-id "$PROMOTE_GIST_ID")
+[ -n "$IS_CANDIDATE" ] && PY_ARGS+=("$IS_CANDIDATE")
+
+"$PYTHON_BIN" "${PY_ARGS[@]}"

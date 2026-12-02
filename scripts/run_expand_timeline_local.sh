@@ -16,7 +16,8 @@ load_project_env "$PROJECT_DIR"
 resolve_platform_env "$PROJECT_DIR"
 
 # --- 3. 二重起動防止ロック ---
-LOCKFILE="/tmp/expand_timeline_candidates${PLATFORM_LOCK_SUFFIX}.lock"
+resolve_lock_dir "$PROJECT_DIR"
+LOCKFILE="$LOCK_DIR/expand_timeline_candidates${PLATFORM_LOCK_SUFFIX}.lock"
 exec 201>"$LOCKFILE"
 if ! flock -n 201; then
   echo "⚠️ [$(date '+%Y-%m-%d %H:%M:%S')] Another instance of expand_timeline ($PLATFORM_LABEL) is already running. Exiting."
@@ -29,10 +30,11 @@ if [ -z "${MASTER_GIST_ID:-}" ]; then
   exit 1
 fi
 
-# 認証ファイルのチェック（未生成かつ環境変数があれば生成）
+# 認証ファイルのチェック（未生成かつ環境変数があれば権限 600 で生成）
 if [ ! -s "$PLATFORM_AUTH_PATH" ] && [ -n "${PLATFORM_AUTH_ENV:-}" ]; then
   mkdir -p "$PROJECT_DIR/data"
-  printf "%s" "$PLATFORM_AUTH_ENV" > "$PLATFORM_AUTH_PATH"
+  (umask 077 && printf "%s" "$PLATFORM_AUTH_ENV" > "$PLATFORM_AUTH_PATH")
+  chmod 600 "$PLATFORM_AUTH_PATH"
 fi
 
 if [ ! -s "$PLATFORM_AUTH_PATH" ]; then

@@ -379,7 +379,7 @@ def write_crawl_result(user, tweets_saved, status="ok", result_file=RESULT_FILE,
 # --- チェックポイント保存・復元（レート制限 exit 42 対策） ---
 
 def get_resume_file_path(key):
-    safe_key = re.sub(r"[^a-z0-9_.-]", "_", (key or "foryou").strip().lower())
+    safe_key = re.sub(r"[^a-z0-9_.-]", "_", (key or "foryou").strip().lower()).lstrip(".") or "foryou"
     return os.path.join(RESUME_DIR, f"tt_{safe_key}.json")
 
 

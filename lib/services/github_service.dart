@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import '../l10n/app_localizations.dart';
 import '../models/data_source.dart';
 import '../utils/env_helper.dart';
+import '../utils/url_security.dart';
 
 // クラスの外で定義し、const をつけるのがポイント
 const String _externalToken = String.fromEnvironment('GITHUB_TOKEN');
@@ -113,7 +114,11 @@ class GitHubService {
 
   /// Gist のメタデータ（存在確認 + updated_at）を取得する
   Future<Map<String, dynamic>> fetchGistMetadata(String gistId) async {
-    final url = Uri.parse('https://api.github.com/gists/$gistId');
+    final trimmedId = gistId.trim();
+    if (!UrlSecurity.isValidGistId(trimmedId)) {
+      return {'exists': false, 'updatedAt': null};
+    }
+    final url = Uri.parse('https://api.github.com/gists/$trimmedId');
     final response = await _client.get(url, headers: _headers);
     if (response.statusCode == 200) {
       final data = jsonDecode(response.body);
@@ -134,8 +139,15 @@ class GitHubService {
     required String filename,
     required String content,
   }) async {
-    debugPrint('GitHubService: updateGistFile gistId=$gistId, filename=$filename');
-    final url = Uri.parse('https://api.github.com/gists/$gistId');
+    final trimmedId = gistId.trim();
+    if (!UrlSecurity.isValidGistId(trimmedId)) {
+      _lastErrorMessage = AppLocalizations.current.invalidGistIdError;
+      return false;
+    }
+    if (kDebugMode) {
+      debugPrint('GitHubService: updateGistFile filename=$filename');
+    }
+    final url = Uri.parse('https://api.github.com/gists/$trimmedId');
     try {
       final response = await _client.patch(
         url,
@@ -146,20 +158,26 @@ class GitHubService {
           },
         }),
       );
-      debugPrint('GitHubService: updateGistFile response status=${response.statusCode}');
+      if (kDebugMode) {
+        debugPrint('GitHubService: updateGistFile response status=${response.statusCode}');
+      }
       if (response.statusCode == 200) {
         _lastErrorMessage = '';
         return true;
       }
       _lastErrorMessage = _parseApiError(response);
-      debugPrint(
-        'GitHubService: updateGistFile failed: status=${response.statusCode}, '
-        'headers=${response.headers}, body=${response.body}',
-      );
+      if (kDebugMode) {
+        debugPrint(
+          'GitHubService: updateGistFile failed: status=${response.statusCode}, '
+          'error=$_lastErrorMessage',
+        );
+      }
       return false;
     } catch (e) {
       _lastErrorMessage = AppLocalizations.current.networkError(e.toString());
-      debugPrint('GitHubService: updateGistFile exception: $e');
+      if (kDebugMode) {
+        debugPrint('GitHubService: updateGistFile exception: $e');
+      }
       return false;
     }
   }
@@ -189,21 +207,27 @@ class GitHubService {
             as String?;
       }
       _lastErrorMessage = _parseApiError(response);
-      debugPrint(
-        'GitHubService: createGist failed: status=${response.statusCode}, '
-        'headers=${response.headers}, body=${response.body}',
-      );
+      if (kDebugMode) {
+        debugPrint(
+          'GitHubService: createGist failed: status=${response.statusCode}, '
+          'error=$_lastErrorMessage',
+        );
+      }
       return null;
     } catch (e) {
       _lastErrorMessage = AppLocalizations.current.networkError(e.toString());
-      debugPrint('GitHubService: createGist exception: $e');
+      if (kDebugMode) {
+        debugPrint('GitHubService: createGist exception: $e');
+      }
       return null;
     }
   }
 
   /// Gist から指定ファイルのテキスト内容を取得する
   Future<String?> fetchGistContent(String gistId, String filename) async {
-    final url = Uri.parse('https://api.github.com/gists/$gistId');
+    final trimmedId = gistId.trim();
+    if (!UrlSecurity.isValidGistId(trimmedId)) return null;
+    final url = Uri.parse('https://api.github.com/gists/$trimmedId');
     final response = await _client.get(url, headers: _headers);
     if (response.statusCode != 200) return null;
     final body = jsonDecode(response.body) as Map<String, dynamic>;
@@ -216,8 +240,10 @@ class GitHubService {
     final rawUrl = fileObj['raw_url'] as String?;
 
     if (isTruncated && rawUrl != null) {
-      // truncated されている場合は raw_url から直接取得する
-      final rawResponse = await _client.get(Uri.parse(rawUrl), headers: _headers);
+      // truncated されている場合は信頼済み raw_url のみから認証ヘッダなしで取得する
+      final rawUri = Uri.tryParse(rawUrl);
+      if (!UrlSecurity.isTrustedGistRawUrl(rawUri)) return null;
+      final rawResponse = await _client.get(rawUri!);
       if (rawResponse.statusCode == 200) {
         return rawResponse.body;
       }

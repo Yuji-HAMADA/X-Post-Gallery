@@ -9,6 +9,7 @@ import 'package:linkify/linkify.dart' as linkify_pkg;
 import 'package:url_launcher/url_launcher.dart';
 import '../../l10n/app_localizations.dart';
 import '../../models/tweet_item.dart';
+import '../../utils/url_security.dart';
 import 'video_player_item.dart';
 
 class DetailImageItem extends StatefulWidget {
@@ -482,7 +483,7 @@ class _DetailImageItemState extends State<DetailImageItem>
         url = 'https://x.com/search?q=${Uri.encodeComponent(tag)}&src=typed_query&f=media';
       }
     } else if (tag.startsWith('@')) {
-      final handle = tag.substring(1);
+      final handle = Uri.encodeComponent(tag.substring(1));
       if (isInstagram) {
         url = 'https://www.instagram.com/$handle/';
       } else if (isTikTok) {
@@ -493,18 +494,18 @@ class _DetailImageItemState extends State<DetailImageItem>
     } else {
       return;
     }
-    debugPrint("Tag tapped: $tag → $url");
-    final uri = Uri.parse(url);
-    if (await canLaunchUrl(uri)) {
+    final uri = Uri.tryParse(url);
+    if (!UrlSecurity.isSafeHttpUrl(uri)) return;
+    if (await canLaunchUrl(uri!)) {
       await launchUrl(uri, mode: LaunchMode.externalApplication);
     }
   }
 
-  /// 通常URLタップ → 外部ブラウザで開く
+  /// 通常URLタップ → 外部ブラウザで開く（http/https のみ許可）
   void _onUrlTap(String url) async {
-    debugPrint("URL tapped: $url");
-    final uri = Uri.parse(url);
-    if (await canLaunchUrl(uri)) {
+    final uri = Uri.tryParse(url.trim());
+    if (!UrlSecurity.isSafeHttpUrl(uri)) return;
+    if (await canLaunchUrl(uri!)) {
       await launchUrl(uri, mode: LaunchMode.externalApplication);
     } else {
       debugPrint("Could not launch $url");

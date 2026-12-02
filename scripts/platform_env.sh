@@ -19,6 +19,15 @@ resolve_venv_python() {
   fi
 }
 
+# ユーザー専有のロックファイル配置ディレクトリを権限 700 で作成し LOCK_DIR を設定
+resolve_lock_dir() {
+  local project_dir="$1"
+  local lock_dir="$project_dir/data/.locks"
+  mkdir -p "$lock_dir"
+  chmod 700 "$lock_dir" 2>/dev/null || true
+  export LOCK_DIR="$lock_dir"
+}
+
 # .env の読み込み（既存の環境変数は上書きしない）
 load_project_env() {
   local project_dir="$1"

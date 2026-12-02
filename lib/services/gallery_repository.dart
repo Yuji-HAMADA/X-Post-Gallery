@@ -10,6 +10,7 @@ import '../models/tweet_item.dart';
 import '../models/user_gist_entry.dart';
 import '../utils/date_helper.dart';
 import '../utils/env_helper.dart';
+import '../utils/url_security.dart';
 
 const String _externalGithubUsername = String.fromEnvironment('GITHUB_USERNAME');
 
@@ -73,10 +74,14 @@ class GalleryRepository {
   String get owner => resolveEnv(_externalGithubUsername, 'GITHUB_USERNAME');
 
   String _gistRawBaseUrl(String gistId) {
-    if (owner.isNotEmpty) {
-      return 'https://gist.githubusercontent.com/$owner/$gistId/raw/';
+    final trimmedId = gistId.trim();
+    if (!UrlSecurity.isValidGistId(trimmedId)) {
+      throw Exception(AppLocalizations.current.invalidGistIdError);
     }
-    return 'https://gist.githubusercontent.com/raw/$gistId/';
+    if (UrlSecurity.isValidGithubUsername(owner)) {
+      return 'https://gist.githubusercontent.com/${owner.trim()}/$trimmedId/raw/';
+    }
+    return 'https://gist.githubusercontent.com/raw/$trimmedId/';
   }
 
   /// data.json → gallary_data.json フォールバック付きで Gist raw を取得

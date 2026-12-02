@@ -8,6 +8,7 @@ import '../../../models/gallery_tab.dart';
 import '../../../models/random_date_filter.dart';
 import '../../../models/tweet_item.dart';
 import '../../../services/gallery_repository.dart';
+import '../../../utils/url_security.dart';
 import '../../../viewmodels/gallery_viewmodel.dart';
 import 'append_config_dialog.dart';
 
@@ -221,13 +222,14 @@ Future<void> pinAccountToTop(
 ) =>
     togglePinAccount(context, vm, username);
 
-/// [JA] 外部URLをブラウザ/外部アプリで開く共通ヘルパー
-/// [EN] Shared helper to launch an external URL and report errors via SnackBar
+/// [JA] 外部URLをブラウザ/外部アプリで開く共通ヘルパー（http/https のみ許可）
+/// [EN] Shared helper to launch an external http/https URL and report errors via SnackBar
 Future<void> launchExternalUrl(BuildContext context, String urlStr) async {
   if (urlStr.isEmpty) return;
-  final url = Uri.parse(urlStr);
+  final url = Uri.tryParse(urlStr.trim());
+  if (!UrlSecurity.isSafeHttpUrl(url)) return;
   try {
-    if (await canLaunchUrl(url)) {
+    if (await canLaunchUrl(url!)) {
       await launchUrl(url, mode: LaunchMode.externalApplication);
     }
   } catch (e) {

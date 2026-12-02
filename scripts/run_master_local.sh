@@ -23,7 +23,8 @@ RATE_LIMIT_WAIT="${RATE_LIMIT_WAIT:-900}"
 ERROR_WAIT="${ERROR_WAIT:-60}"
 
 # --- 二重起動防止ロック ---
-LOCKFILE="/tmp/master_local${PLATFORM_LOCK_SUFFIX}.lock"
+resolve_lock_dir "$PROJECT_DIR"
+LOCKFILE="$LOCK_DIR/master_local${PLATFORM_LOCK_SUFFIX}.lock"
 exec 200>"$LOCKFILE"
 if ! flock -n 200; then
   echo "⚠️ [$(date '+%Y-%m-%d %H:%M:%S')] Another instance of master crawler is already running. Exiting."
