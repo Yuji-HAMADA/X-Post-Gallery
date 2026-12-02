@@ -626,6 +626,11 @@ class _GalleryPageState extends State<GalleryPage> {
                     case 'visible_galleries':
                       showVisibleGalleriesDialog(context);
                       break;
+                    case 'allow_mobile_without_prompt':
+                      vm.setAllowMobileWithoutPrompt(
+                        !vm.allowMobileWithoutPrompt,
+                      );
+                      break;
                   }
                 },
                 itemBuilder: (context) => [
@@ -685,6 +690,7 @@ class _GalleryPageState extends State<GalleryPage> {
                   buildRowHeightMenuItem(context),
                   buildRandomViewModeMenuItem(context),
                   buildRandomDateFilterMenuItem(context),
+                  buildAllowMobileWithoutPromptMenuItem(context),
                 ],
               ),
             ],

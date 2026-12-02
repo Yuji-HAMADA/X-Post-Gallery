@@ -4,7 +4,9 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:provider/provider.dart';
 import 'package:x_post_gallery/l10n/app_localizations.dart';
 import 'package:x_post_gallery/screens/gallery/gallery_page.dart';
+import 'package:x_post_gallery/services/network_monitor_service.dart';
 import 'package:x_post_gallery/viewmodels/gallery_viewmodel.dart';
+import 'package:x_post_gallery/widgets/cellular_network_guard.dart';
 
 /// [JA] アプリケーションのエントリポイント
 /// [EN] Application entry point
@@ -22,7 +24,14 @@ void main() async {
 /// [JA] メインアプリケーションウィジェット（ダークテーマ・多言語化設定・LMK対策ライフサイクル監視）
 /// [EN] Main application widget (dark theme, localization & LMK defense lifecycle observer)
 class ReViewGallery extends StatefulWidget {
-  const ReViewGallery({super.key});
+  final NetworkMonitorService? networkMonitor;
+  final VoidCallback? onExitApp;
+
+  const ReViewGallery({
+    super.key,
+    this.networkMonitor,
+    this.onExitApp,
+  });
 
   @override
   State<ReViewGallery> createState() => _ReViewGalleryState();
@@ -77,6 +86,11 @@ class _ReViewGalleryState extends State<ReViewGallery>
           GlobalCupertinoLocalizations.delegate,
         ],
         supportedLocales: AppLocalizations.supportedLocales,
+        builder: (context, child) => CellularNetworkGuard(
+          networkMonitor: widget.networkMonitor,
+          onExitApp: widget.onExitApp,
+          child: child ?? const SizedBox.shrink(),
+        ),
         home: const GalleryPage(),
       ),
     );

@@ -345,6 +345,24 @@ class AppLocalizations {
       : '@$username was not found on $source';
   String switchedDataSource(String source) =>
       isJapanese ? '取得元を $source に切り替えました' : 'Switched source to $source';
+
+  // --- モバイル通信（非Wi-Fi）確認ガード ---
+  String get cellularConfirmTitle =>
+      isJapanese ? 'モバイル通信の確認' : 'Mobile Data Confirmation';
+  String get cellularConfirmMessage => isJapanese
+      ? 'Wi-Fi に接続されていません（4G/5G 等のモバイル通信）。パケット通信量が発生しますが、接続してよろしいですか？'
+      : 'Not connected to Wi-Fi (using mobile data such as 4G/5G). Data charges may apply. Do you want to continue?';
+  String get cellularContinue => isJapanese ? '接続する' : 'Continue';
+  String get cellularWaitForWifi => isJapanese ? 'Wi-Fi を待つ' : 'Wait for Wi-Fi';
+  String get cellularCloseApp => isJapanese ? 'アプリ終了' : 'Close app';
+  String get cellularWaitingTitle =>
+      isJapanese ? 'Wi-Fi 接続待ち' : 'Waiting for Wi-Fi';
+  String get cellularWaitingMessage => isJapanese
+      ? 'パケット通信量節約のため通信を一時停止しています。Wi-Fi に接続されると自動で再開します。'
+      : 'Network access is paused to save mobile data. The app will resume automatically once connected to Wi-Fi.';
+  String get allowMobileWithoutPromptLabel => isJapanese
+      ? 'モバイル通信時に確認なしで接続'
+      : 'Connect on mobile data without prompt';
 }
 
 /// [JA] AppLocalizations のローダーデリゲート（システム言語自動追従）

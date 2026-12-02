@@ -782,6 +782,36 @@ PopupMenuItem<String> buildVisibleGalleriesMenuItem(BuildContext context) {
   );
 }
 
+/// [JA] モバイル通信時の確認スキップ設定トグル用メニュー項目
+/// [EN] Menu item to toggle connecting on mobile data without prompt
+PopupMenuItem<String> buildAllowMobileWithoutPromptMenuItem(
+  BuildContext context,
+) {
+  final l10n = AppLocalizations.of(context);
+  final enabled = context.read<GalleryViewModel>().allowMobileWithoutPrompt;
+  return PopupMenuItem<String>(
+    value: 'allow_mobile_without_prompt',
+    child: Row(
+      children: [
+        const Icon(Icons.signal_cellular_alt),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            l10n.allowMobileWithoutPromptLabel,
+            overflow: TextOverflow.ellipsis,
+            maxLines: 2,
+          ),
+        ),
+        const SizedBox(width: 8),
+        Icon(
+          enabled ? Icons.check_box : Icons.check_box_outline_blank,
+          color: enabled ? Theme.of(context).colorScheme.primary : null,
+        ),
+      ],
+    ),
+  );
+}
+
 /// [JA] 表示するギャラリータブをチェックボックスで選択するダイアログを表示する
 ///      Favorites のみ選択不可（常に表示）とする
 /// [EN] Shows a checkbox dialog to toggle visible gallery tabs

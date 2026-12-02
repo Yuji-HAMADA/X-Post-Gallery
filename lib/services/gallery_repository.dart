@@ -55,6 +55,8 @@ class GalleryRepository {
   static const String defaultRandomViewMode = randomViewModeHorizontal;
   static const String _keyRandomDateFilter = 'gallery_random_date_filter';
   static const String _keyHiddenGalleryTabs = 'gallery_hidden_tabs';
+  static const String _keyAllowMobileWithoutPrompt =
+      'gallery_allow_mobile_without_prompt';
 
   /// [JA] 現在のデータ取得元（X と Instagram でキャッシュ・Gist ID・お気に入りを完全分離）
   DataSource _source = DataSource.x;
@@ -678,5 +680,20 @@ class GalleryRepository {
           .toList();
       return prefs.setStringList(_keyHiddenGalleryTabs, keys);
     },
+  );
+
+  /// [JA] モバイル通信時に確認ポップアップなしで接続する設定を読み込む（デフォルト: false）
+  /// [EN] Loads whether to connect on mobile data without prompt (default: false)
+  Future<bool> loadAllowMobileWithoutPrompt() => _readPrefs(
+    false,
+    'allow mobile without prompt',
+    (prefs) => prefs.getBool(_keyAllowMobileWithoutPrompt),
+  );
+
+  /// [JA] モバイル通信時に確認ポップアップなしで接続する設定を保存する
+  /// [EN] Saves whether to connect on mobile data without prompt
+  Future<void> saveAllowMobileWithoutPrompt(bool allow) => _writePrefs(
+    'allow mobile without prompt',
+    (prefs) => prefs.setBool(_keyAllowMobileWithoutPrompt, allow),
   );
 }

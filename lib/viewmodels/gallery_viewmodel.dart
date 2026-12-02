@@ -70,6 +70,9 @@ class GalleryViewModel extends ChangeNotifier {
   Set<GalleryTab> _hiddenGalleryTabs = {};
   Set<GalleryTab> get hiddenGalleryTabs => Set.unmodifiable(_hiddenGalleryTabs);
 
+  bool _allowMobileWithoutPrompt = false;
+  bool get allowMobileWithoutPrompt => _allowMobileWithoutPrompt;
+
   /// [JA] 現在表示対象となっているギャラリータブ一覧（Favorites は常に先頭に含まれる）
   /// [EN] Ordered list of currently visible gallery tabs (Favorites is always included)
   List<GalleryTab> get visibleGalleryTabs => GalleryTab.values
@@ -196,6 +199,27 @@ class GalleryViewModel extends ChangeNotifier {
     _hiddenGalleryTabs = next;
     notifyListeners();
     await _repository.saveHiddenGalleryTabs(_hiddenGalleryTabs);
+  }
+
+  /// [JA] モバイル通信時の確認スキップ設定を SharedPreferences から読み込む
+  /// [EN] Loads allow-mobile-without-prompt preference from SharedPreferences
+  Future<void> loadAllowMobileWithoutPrompt() async {
+    try {
+      final allow = await _repository.loadAllowMobileWithoutPrompt();
+      if (_allowMobileWithoutPrompt != allow) {
+        _allowMobileWithoutPrompt = allow;
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  /// [JA] モバイル通信時の確認スキップ設定を切り替えて永続化する
+  /// [EN] Updates and persists allow-mobile-without-prompt preference
+  Future<void> setAllowMobileWithoutPrompt(bool allow) async {
+    if (_allowMobileWithoutPrompt == allow) return;
+    _allowMobileWithoutPrompt = allow;
+    notifyListeners();
+    await _repository.saveAllowMobileWithoutPrompt(allow);
   }
 
   List<TweetItem> _items = [];
@@ -378,6 +402,7 @@ class GalleryViewModel extends ChangeNotifier {
     await loadRandomViewMode();
     await loadRandomDateFilter();
     await loadHiddenGalleryTabs();
+    await loadAllowMobileWithoutPrompt();
 
     // 0. 取得元プラットフォームの復元（URLパラメータ ?source=instagram 優先）
     final urlSource = Uri.base.queryParameters['source'];

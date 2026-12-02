@@ -124,6 +124,20 @@ void main() {
       expect(l10n.visibleGalleriesLabel, '表示するギャラリー');
       expect(l10n.alwaysVisibleLabel, '常に表示');
       expect(l10n.close, '閉じる');
+      expect(l10n.cellularConfirmTitle, 'モバイル通信の確認');
+      expect(
+        l10n.cellularConfirmMessage,
+        'Wi-Fi に接続されていません（4G/5G 等のモバイル通信）。パケット通信量が発生しますが、接続してよろしいですか？',
+      );
+      expect(l10n.cellularContinue, '接続する');
+      expect(l10n.cellularWaitForWifi, 'Wi-Fi を待つ');
+      expect(l10n.cellularCloseApp, 'アプリ終了');
+      expect(l10n.cellularWaitingTitle, 'Wi-Fi 接続待ち');
+      expect(
+        l10n.cellularWaitingMessage,
+        'パケット通信量節約のため通信を一時停止しています。Wi-Fi に接続されると自動で再開します。',
+      );
+      expect(l10n.allowMobileWithoutPromptLabel, 'モバイル通信時に確認なしで接続');
       expect(l10n.noUnavailableYet, '取得不可のアカウントはありません');
       expect(l10n.clearUnavailable, '取得不可を解除');
       expect(
@@ -265,6 +279,23 @@ void main() {
       expect(l10n.visibleGalleriesLabel, 'Visible galleries');
       expect(l10n.alwaysVisibleLabel, 'Always visible');
       expect(l10n.close, 'Close');
+      expect(l10n.cellularConfirmTitle, 'Mobile Data Confirmation');
+      expect(
+        l10n.cellularConfirmMessage,
+        'Not connected to Wi-Fi (using mobile data such as 4G/5G). Data charges may apply. Do you want to continue?',
+      );
+      expect(l10n.cellularContinue, 'Continue');
+      expect(l10n.cellularWaitForWifi, 'Wait for Wi-Fi');
+      expect(l10n.cellularCloseApp, 'Close app');
+      expect(l10n.cellularWaitingTitle, 'Waiting for Wi-Fi');
+      expect(
+        l10n.cellularWaitingMessage,
+        'Network access is paused to save mobile data. The app will resume automatically once connected to Wi-Fi.',
+      );
+      expect(
+        l10n.allowMobileWithoutPromptLabel,
+        'Connect on mobile data without prompt',
+      );
       expect(l10n.noUnavailableYet, 'No unavailable accounts');
       expect(l10n.clearUnavailable, 'Clear unavailable');
       expect(
