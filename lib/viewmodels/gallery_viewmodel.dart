@@ -611,7 +611,7 @@ class GalleryViewModel extends ChangeNotifier {
   /// 成功時は Gist ID を返す。失敗時は null。
   Future<String?> saveFavoritesToGist() async {
     _lastAutoUnfavoritedExcludedCount = 0;
-    String? gistId = await _repository.loadFavoritesGistId();
+    String? gistId = await loadFavoritesGistId();
 
     if (gistId != null && gistId.isNotEmpty) {
       // リモート favorites.json の auto_unfavorited_users を事前確認
@@ -681,6 +681,7 @@ class GalleryViewModel extends ChangeNotifier {
         content: jsonEncode(payload),
       );
       if (success) {
+        await _repository.saveFavoritesGistId(gistId);
         if (excludedCount > 0) {
           _favoriteUsers = mergedFavorites;
           await _repository.saveFavoriteUsers(_favoriteUsers);
@@ -767,7 +768,16 @@ class GalleryViewModel extends ChangeNotifier {
     }
   }
 
-  Future<String?> loadFavoritesGistId() => _repository.loadFavoritesGistId();
+  /// [JA] お気に入り保存・読込先の Gist ID を取得する。
+  ///      .env / --dart-define でプラットフォーム別の FAVORITE_GIST_ID が設定されていれば
+  ///      クローラーと同期ズレしないようそれを優先し、未設定時は SharedPreferences 保存値を使う。
+  /// [EN] Resolves the favorites Gist ID, preferring the platform env value so the app stays
+  ///      in sync with the crawler, falling back to SharedPreferences.
+  Future<String?> loadFavoritesGistId() async {
+    final envId = favoriteGistId.trim();
+    if (envId.isNotEmpty) return envId;
+    return _repository.loadFavoritesGistId();
+  }
 
   /// [JA] 現在お気に入り登録されているアカウントの candidate 属性を解除し、必要ならマスターGistを更新する
   /// [EN] Removes candidate flag from all currently favorited users and persists to master Gist

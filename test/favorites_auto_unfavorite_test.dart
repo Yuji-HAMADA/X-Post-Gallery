@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:x_post_gallery/models/data_source.dart';
 import 'package:x_post_gallery/models/tweet_item.dart';
 import 'package:x_post_gallery/models/user_gist_entry.dart';
 import 'package:x_post_gallery/services/gallery_repository.dart';
@@ -136,5 +137,38 @@ void main() {
     expect(saved['favorite_users'], isNot(contains('StaleUser')));
     // RefavUser は auto_unfavorited_users から外れ、StaleUser は複数端末保護のため残る
     expect(saved['auto_unfavorited_users'], ['StaleUser']);
+  });
+
+  test('saveFavoritesToGist uses platform FAVORITE_GIST_ID from env instead of creating an orphan Gist', () async {
+    dotenv.loadFromString(
+      envString: 'MASTER_GIST_ID=x_master\n'
+          'FAVORITE_GIST_ID=x_fav_env\n'
+          'IG_MASTER_GIST_ID=ig_master\n'
+          'IG_FAVORITE_GIST_ID=ig_fav_env\n'
+          'TIKTOK_MASTER_GIST_ID=tt_master\n'
+          'TIKTOK_FAVORITE_GIST_ID=tt_fav_env\n',
+    );
+    SharedPreferences.setMockInitialValues({
+      // 過去に誤作成された別 Gist ID が端末に残っていても .env の公式 ID を優先する
+      'ig_favorites_gist_id': 'orphan_ig_fav',
+      'ig_favorite_users': ['IgUserA'],
+      'tiktok_favorite_users': ['TtUserA'],
+    });
+
+    final gh = _StubGitHubService();
+    final vm = GalleryViewModel(repository: _StubRepo(), githubService: gh);
+
+    await vm.switchSource(DataSource.instagram);
+    expect(await vm.loadFavoritesGistId(), 'ig_fav_env');
+    final savedIgId = await vm.saveFavoritesToGist();
+    expect(savedIgId, 'ig_fav_env');
+    expect(gh.files.containsKey('ig_fav_env/favorites.json'), isTrue);
+    expect(gh.files.containsKey('orphan_ig_fav/favorites.json'), isFalse);
+
+    await vm.switchSource(DataSource.tiktok);
+    expect(await vm.loadFavoritesGistId(), 'tt_fav_env');
+    final savedTtId = await vm.saveFavoritesToGist();
+    expect(savedTtId, 'tt_fav_env');
+    expect(gh.files.containsKey('tt_fav_env/favorites.json'), isTrue);
   });
 }

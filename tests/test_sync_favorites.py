@@ -104,5 +104,35 @@ class TestSyncFavorites(unittest.TestCase):
         self.assertTrue(ok)
         mock_update_gist.assert_not_called()
 
+    @patch("sync_favorites.sync_favorites_to_queue", return_value=True)
+    @patch("sync_favorites.load_env")
+    def test_main_prioritizes_platform_specific_env_vars_for_instagram_and_tiktok(
+        self, mock_load_env, mock_sync
+    ):
+        """PLATFORM=instagram / tiktok 単体実行時、X用の FAVORITE_GIST_ID より IG_*/TIKTOK_* を優先すること"""
+        env_both = {
+            "PLATFORM": "instagram",
+            "FAVORITE_GIST_ID": "x_fav",
+            "FETCH_QUEUE_GIST_ID": "x_q0",
+            "FETCH_QUEUE_SLOT1_GIST_ID": "x_q1",
+            "IG_FAVORITE_GIST_ID": "ig_fav",
+            "IG_FETCH_QUEUE_GIST_ID": "ig_q0",
+            "IG_FETCH_QUEUE_SLOT1_GIST_ID": "ig_q1",
+            "TIKTOK_FAVORITE_GIST_ID": "tt_fav",
+            "TIKTOK_FETCH_QUEUE_GIST_ID": "tt_q0",
+            "TIKTOK_FETCH_QUEUE_SLOT1_GIST_ID": "tt_q1",
+        }
+        with patch.dict(os.environ, env_both, clear=True), \
+             patch.object(sys, "argv", ["sync_favorites.py"]):
+            sync_favorites.main()
+        mock_sync.assert_called_with("ig_fav", "ig_q0", slot1_gist_id="ig_q1", dry_run=False)
+
+        mock_sync.reset_mock()
+        env_tt = dict(env_both, PLATFORM="tiktok")
+        with patch.dict(os.environ, env_tt, clear=True), \
+             patch.object(sys, "argv", ["sync_favorites.py"]):
+            sync_favorites.main()
+        mock_sync.assert_called_with("tt_fav", "tt_q0", slot1_gist_id="tt_q1", dry_run=False)
+
 if __name__ == "__main__":
     unittest.main()
