@@ -43,6 +43,7 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
   late final PageController _pageController;
   late final ScrollController _verticalScrollController;
   final List<TweetItem> _historyItems = [];
+  final Set<String> _shownItemKeys = {};
   final Set<String> _emptyUsers = {};
   final ValueNotifier<bool> _firstVideoMutedNotifier = ValueNotifier<bool>(true);
   List<TweetItem>? _preloadedPool;
@@ -53,6 +54,7 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
   bool _initError = false;
   bool _isLoadingNext = false;
   bool _isLoadingBatch = false;
+  bool _isExhausted = false;
 
   @override
   void initState() {
@@ -90,15 +92,32 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
     return mediaFiltered.where(dateFilter.matchesTweet).toList();
   }
 
-  TweetItem _pickRandomItem(List<TweetItem> pool, math.Random random) {
-    if (pool.length >= 2 && _historyItems.isNotEmpty) {
-      final lastId = _historyItems.last.id;
-      final nonRepeat = pool.where((item) => item.id != lastId).toList();
-      if (nonRepeat.isNotEmpty) {
-        return nonRepeat[random.nextInt(nonRepeat.length)];
+  /// [JA] 同一ポスト重複抑止用の一意キーを生成する
+  /// [EN] Builds a stable deduplication key for a post
+  String _itemKey(TweetItem item) {
+    if (item.id.isNotEmpty) return item.id;
+    if (item.postUrl != null && item.postUrl!.isNotEmpty) return item.postUrl!;
+    if (item.mediaUrls.isNotEmpty) return item.mediaUrls.first;
+    return '${item.createdAt}_${item.fullText.hashCode}';
+  }
+
+  /// [JA] 未表示の候補プールから重複なくランダムに1件選出し、残余有無を返す
+  /// [EN] Picks one unseen item at random and returns whether unseen items remain
+  ({TweetItem item, bool hasMoreUnseen})? _pickUnseenRandomItem(
+    List<TweetItem> pool,
+    math.Random random,
+  ) {
+    final unseenByKey = <String, TweetItem>{};
+    for (final item in pool) {
+      final key = _itemKey(item);
+      if (!_shownItemKeys.contains(key)) {
+        unseenByKey.putIfAbsent(key, () => item);
       }
     }
-    return pool[random.nextInt(pool.length)];
+    if (unseenByKey.isEmpty) return null;
+    final unseenList = unseenByKey.values.toList(growable: false);
+    final picked = unseenList[random.nextInt(unseenList.length)];
+    return (item: picked, hasMoreUnseen: unseenList.length > 1);
   }
 
   List<String> _resolveCandidateUsernames(GalleryViewModel vm) {
@@ -134,7 +153,7 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
         .where((item) => item.isVideo && item.extractedUsername != null)
         .map((item) => item.extractedUsername!.toLowerCase())
         .toSet();
-    final prioritized = available.where((u) {
+    bool isKnownVideoUser(String u) {
       final lower = u.toLowerCase();
       if (videoUsersFromMaster.contains(lower)) return true;
       final entry = vm.userGistEntries[u];
@@ -143,9 +162,16 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
         if (e.key.toLowerCase() == lower) return e.value.hasVideo;
       }
       return false;
-    }).toList();
+    }
 
-    return prioritized.isNotEmpty ? prioritized : available;
+    final hasKnownVideoUsers = widget.usernames.any(isKnownVideoUser);
+    if (hasKnownVideoUsers) {
+      // hasVideo メタデータが存在する場合は動画ありアカウントのみを候補とし、
+      // 消化後に動画なしアカウントへ無駄フェッチしないようにする
+      return available.where(isKnownVideoUser).toList();
+    }
+
+    return available;
   }
 
   Future<void> _initRandomGallery() async {
@@ -191,7 +217,7 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
   }
 
   Future<void> _loadNextRandomItem() async {
-    if (_isLoadingNext) return;
+    if (_isLoadingNext || _isExhausted) return;
     _isLoadingNext = true;
 
     final random = math.Random();
@@ -202,8 +228,10 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
     // アカウント単位など、既に読み込み済みリストが渡されている場合は即座に抽選
     if (_preloadedPool != null) {
       final eligible = _filterEligibleItems(_preloadedPool!, dateFilter);
-      if (eligible.isNotEmpty) {
-        final randomItem = _pickRandomItem(eligible, random);
+      final picked = _pickUnseenRandomItem(eligible, random);
+      if (picked != null) {
+        final randomItem = picked.item;
+        _shownItemKeys.add(_itemKey(randomItem));
         if (!randomItem.isVideo && randomItem.origUrls.isNotEmpty && mounted) {
           precacheImage(
             NetworkImage(randomItem.origUrls.first),
@@ -214,6 +242,7 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
         if (mounted) {
           setState(() {
             _historyItems.add(randomItem);
+            _isExhausted = !picked.hasMoreUnseen;
             _isLoadingNext = false;
           });
         }
@@ -221,6 +250,7 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
       }
       if (mounted) {
         setState(() {
+          _isExhausted = true;
           _isLoadingNext = false;
         });
       }
@@ -230,13 +260,27 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
     // 無限ループを防ぐため試行回数を制限
     for (int retry = 0; retry < 15; retry++) {
       final candidateUsers = _resolveCandidateUsernames(vm);
-      if (candidateUsers.isEmpty) break;
+      if (candidateUsers.isEmpty) {
+        if (mounted) {
+          setState(() {
+            _isExhausted = true;
+            _isLoadingNext = false;
+          });
+        }
+        return;
+      }
       final username = candidateUsers[random.nextInt(candidateUsers.length)];
       try {
         final items = await vm.fetchUserItems(username);
         final eligible = _filterEligibleItems(items, dateFilter);
-        if (eligible.isNotEmpty) {
-          final randomItem = _pickRandomItem(eligible, random);
+        final picked = _pickUnseenRandomItem(eligible, random);
+        if (picked != null) {
+          final randomItem = picked.item;
+          _shownItemKeys.add(_itemKey(randomItem));
+          if (!picked.hasMoreUnseen) {
+            _emptyUsers.add(username.toLowerCase());
+          }
+          final exhaustedNow = _resolveCandidateUsernames(vm).isEmpty;
           // 次の静止画像をプリキャッシュ
           if (!randomItem.isVideo &&
               randomItem.origUrls.isNotEmpty &&
@@ -250,6 +294,7 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
           if (mounted) {
             setState(() {
               _historyItems.add(randomItem);
+              _isExhausted = exhaustedNow;
               _isLoadingNext = false;
             });
           }
@@ -264,6 +309,9 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
 
     if (mounted) {
       setState(() {
+        if (_resolveCandidateUsernames(vm).isEmpty) {
+          _isExhausted = true;
+        }
         _isLoadingNext = false;
       });
     }
@@ -394,7 +442,7 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
 
   Future<void> _checkAndLoadMore() async {
     int failCount = 0;
-    while (_historyIndex >= _historyItems.length - 1) {
+    while (!_isExhausted && _historyIndex >= _historyItems.length - 1) {
       if (failCount > 5) break; // 最大5回連続の失敗で無限ループを防ぐ
       if (_isLoadingNext) {
         await Future.delayed(const Duration(milliseconds: 100));
@@ -413,19 +461,19 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
   }
 
   void _onVerticalScroll() {
-    if (!_verticalScrollController.hasClients) return;
+    if (_isExhausted || !_verticalScrollController.hasClients) return;
     if (_verticalScrollController.position.extentAfter < 600) {
       _loadVerticalBatch(_verticalBatchSize);
     }
   }
 
   Future<void> _loadVerticalBatch(int count) async {
-    if (_isLoadingBatch || count <= 0 || !mounted) return;
+    if (_isLoadingBatch || _isExhausted || count <= 0 || !mounted) return;
     setState(() => _isLoadingBatch = true);
     int loaded = 0;
     int failCount = 0;
     try {
-      while (loaded < count && failCount <= 5 && mounted) {
+      while (loaded < count && !_isExhausted && failCount <= 5 && mounted) {
         if (_isLoadingNext) {
           await Future.delayed(const Duration(milliseconds: 100));
           continue;
@@ -553,6 +601,7 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
     if (!changed || !mounted) return;
     setState(() {
       _historyItems.clear();
+      _shownItemKeys.clear();
       _emptyUsers.clear();
       _historyIndex = 0;
       _deleteGeneration++;
@@ -560,6 +609,7 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
       _initError = false;
       _isLoadingNext = false;
       _isLoadingBatch = false;
+      _isExhausted = false;
     });
     await _initRandomGallery();
   }
@@ -976,7 +1026,7 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
                 ? const NeverScrollableScrollPhysics()
                 : const BouncingScrollPhysics(),
             onPageChanged: _onPageChanged,
-            itemCount: _historyItems.length + 1, // +1 は次アイテム読込用のローディング枠
+            itemCount: _historyItems.length + (_isExhausted ? 0 : 1), // 未表示が残る間のみ次読込枠を表示
             itemBuilder: (context, index) {
               if (index < _historyItems.length) {
                 return DetailImageItem(
