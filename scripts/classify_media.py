@@ -436,6 +436,7 @@ def parse_args():
     p.add_argument("--report-json", default=None)
     p.add_argument("--force", action="store_true", help="Ignore existing cat / cache and re-classify")
     p.add_argument("--apply", action="store_true", help="Write classifications back to child/Master Gists (default: dry-run)")
+    p.add_argument("--sync-master-only", action="store_true", help="Skip inference & child Gist writes; rebuild Master Gist cats/cat_thumbs from existing child Gist cat tags")
     return p.parse_args()
 
 
@@ -504,6 +505,61 @@ def main():
             work_items.append((username, tid, t["media_urls"][0]))
 
     print(f"🖼️ Posts to classify: {len(work_items)} (reused from cache/Gist: {reused_count})")
+
+    if args.sync_master_only:
+        print("🔄 Syncing Master Gist cats & cat_thumbs from existing child Gist cat tags (no inference)...")
+        user_meta_map = {}
+        for username, gid in targets:
+            ginfo = gist_cache.get(gid)
+            if not ginfo:
+                continue
+            tweets = get_user_tweets(ginfo["data"], username)
+            cats, cat_thumbs = compute_account_category_metadata(tweets, cache)
+            if cats:
+                user_meta_map[username] = (cats, cat_thumbs)
+        fresh_filename, fresh_master = fetch_gist_data(master_id)
+        initial_user_gists = dict(fresh_master.get("user_gists", {}))
+        ug = fresh_master.get("user_gists", {})
+        master_changed = False
+        for username, (cats, cat_thumbs) in user_meta_map.items():
+            canon, entry = find_user_gist_entry(ug, username)
+            if not canon or entry is None:
+                continue
+            if isinstance(entry, dict):
+                if entry.get("cats") != cats or entry.get("cat_thumbs") != cat_thumbs:
+                    updated = dict(entry)
+                    updated["cats"] = cats
+                    if cat_thumbs:
+                        updated["cat_thumbs"] = cat_thumbs
+                    else:
+                        updated.pop("cat_thumbs", None)
+                    ug[canon] = updated
+                    master_changed = True
+            else:
+                new_entry = {"gist_id": str(entry), "priority_updated_at": 0, "cats": cats}
+                if cat_thumbs:
+                    new_entry["cat_thumbs"] = cat_thumbs
+                ug[canon] = new_entry
+                master_changed = True
+        print(f"📋 Computed category metadata for {len(user_meta_map)} account(s).")
+        if not args.apply:
+            print("🔍 Dry-run mode: pass --apply with --sync-master-only to write Master Gist.")
+            return
+        if master_changed:
+            ok, err = validate_master_gist_update(initial_user_gists, fresh_master, platform=platform)
+            if not ok:
+                print(f"🚨 ABORTED Master Gist update: {err}", file=sys.stderr)
+                sys.exit(1)
+            write_master_gist_safely(
+                master_id,
+                fresh_filename,
+                fresh_master,
+                get_master_asset_path_for_platform(platform),
+            )
+            print("✅ Master Gist synced with category metadata (cats & cat_thumbs).")
+        else:
+            print("ℹ️ Master Gist category metadata already up-to-date.")
+        return
 
     t_start = time.time()
     failed_downloads = 0

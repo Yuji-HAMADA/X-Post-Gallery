@@ -288,6 +288,9 @@ class GalleryRepository {
       final isUnavailable = existingEntry?.isUnavailable ?? false;
       final hasVideo = existingEntry?.hasVideo ?? false;
       final lastMediaUpdatedAt = existingEntry?.lastMediaUpdatedAt ?? 0;
+      final categories = existingEntry?.categories ?? const <String>[];
+      final categoryThumbs =
+          existingEntry?.categoryThumbs ?? const <String, String>{};
       formattedUserGists[entry.key] = UserGistEntry(
         gistId: entry.value,
         priorityUpdatedAt: priority,
@@ -295,6 +298,8 @@ class GalleryRepository {
         isUnavailable: isUnavailable,
         hasVideo: hasVideo,
         lastMediaUpdatedAt: lastMediaUpdatedAt,
+        categories: categories,
+        categoryThumbs: categoryThumbs,
       ).toJson();
     }
 

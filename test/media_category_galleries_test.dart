@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -233,6 +234,43 @@ void main() {
       final json = entry.toJson();
       expect(json['cats'], ['real', 'other']);
       expect(json['cat_thumbs'], {
+        'real': 'https://example.com/r.jpg',
+        'other': 'https://example.com/o.jpg',
+      });
+    });
+
+    test('GalleryRepository.buildMasterGistJson preserves cats and cat_thumbs', () {
+      final repo = GalleryRepository();
+      final raw = repo.buildMasterGistJson(
+        const [
+          TweetItem(
+            id: '1',
+            fullText: '@alice: hi',
+            createdAt: '2026-05-01 10:00:00 JST',
+            mediaUrls: ['https://example.com/r.jpg'],
+            username: 'alice',
+          ),
+        ],
+        userName: 'x_master',
+        userGists: const {'alice': 'g1'},
+        userPriorities: const {'alice': 1000},
+        userGistEntries: const {
+          'alice': UserGistEntry(
+            gistId: 'g1',
+            priorityUpdatedAt: 1000,
+            categories: ['real', 'other'],
+            categoryThumbs: {
+              'real': 'https://example.com/r.jpg',
+              'other': 'https://example.com/o.jpg',
+            },
+          ),
+        },
+      );
+      final decoded = json.decode(raw) as Map<String, dynamic>;
+      final userGists = decoded['user_gists'] as Map<String, dynamic>;
+      final alice = UserGistEntry.fromDynamic(userGists['alice']);
+      expect(alice.categories, ['real', 'other']);
+      expect(alice.categoryThumbs, {
         'real': 'https://example.com/r.jpg',
         'other': 'https://example.com/o.jpg',
       });
