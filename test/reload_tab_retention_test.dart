@@ -94,13 +94,18 @@ void main() {
     // 初回ロード完了を待機
     await tester.pumpAndSettle();
 
-    // 初期タブは「お気に入り」
-    expect(find.text('お気に入り'), findsWidgets);
+    // 初期タブは「ピン留め」
+    expect(find.text('ピン留め'), findsWidgets);
 
-    // 2番目のタブ「その他」（Others）へスワイプ
     final pageView = find.byType(PageView);
     expect(pageView, findsOneWidget);
 
+    // 2番目のタブ「お気に入り」（Favorites）へスワイプ
+    await tester.fling(pageView, const Offset(-400, 0), 1000);
+    await tester.pumpAndSettle();
+    expect(find.text('お気に入り'), findsWidgets);
+
+    // 3番目のタブ「その他」（Others）へスワイプ
     await tester.fling(pageView, const Offset(-400, 0), 1000);
     await tester.pumpAndSettle();
 
@@ -153,7 +158,7 @@ void main() {
     expect(repo.reloadCalled, isTrue);
   });
 
-  testWidgets('Cyclic gallery tab navigation (Favorites <-> Others <-> Users <-> Candidate <-> Unavailable <-> Favorites)', (tester) async {
+  testWidgets('Cyclic gallery tab navigation (Pinned <-> Favorites <-> Others <-> Users <-> Candidate <-> Unavailable <-> Pinned)', (tester) async {
     final repo = _MockRepoForReload();
     final github = _MockGitHubServiceForReload();
     final vm = GalleryViewModel(repository: repo, githubService: github);
@@ -177,13 +182,13 @@ void main() {
 
     await tester.pumpAndSettle();
 
-    // 1. 初期状態: 「お気に入り」
-    expect(find.text('お気に入り'), findsWidgets);
+    // 1. 初期状態: 「ピン留め」
+    expect(find.text('ピン留め'), findsWidgets);
 
     final pageView = find.byType(PageView);
     expect(pageView, findsOneWidget);
 
-    // 2. 「お気に入り」で右スワイプ -> 「取得不可」へサイクリック遷移
+    // 2. 「ピン留め」で右スワイプ -> 「取得不可」へサイクリック遷移
     await tester.fling(pageView, const Offset(400, 0), 1000);
     await tester.pumpAndSettle();
     expect(find.text('取得不可'), findsWidgets);
@@ -208,33 +213,43 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('お気に入り'), findsWidgets);
 
-    // 7. 「お気に入り」で左スワイプ（順方向）-> 「その他」へ遷移
+    // 7. 「お気に入り」でさらに右スワイプ -> 「ピン留め」へ遷移
+    await tester.fling(pageView, const Offset(400, 0), 1000);
+    await tester.pumpAndSettle();
+    expect(find.text('ピン留め'), findsWidgets);
+
+    // 8. 「ピン留め」で左スワイプ（順方向）-> 「お気に入り」へ遷移
+    await tester.fling(pageView, const Offset(-400, 0), 1000);
+    await tester.pumpAndSettle();
+    expect(find.text('お気に入り'), findsWidgets);
+
+    // 9. 「お気に入り」で左スワイプ -> 「その他」へ遷移
     await tester.fling(pageView, const Offset(-400, 0), 1000);
     await tester.pumpAndSettle();
     expect(find.text('その他'), findsWidgets);
 
-    // 8. 「その他」で左スワイプ -> 「ユーザー」へ遷移
+    // 10. 「その他」で左スワイプ -> 「ユーザー」へ遷移
     await tester.fling(pageView, const Offset(-400, 0), 1000);
     await tester.pumpAndSettle();
     expect(find.text('ユーザー'), findsWidgets);
 
-    // 9. 「ユーザー」で左スワイプ -> 「候補」へ遷移
+    // 11. 「ユーザー」で左スワイプ -> 「候補」へ遷移
     await tester.fling(pageView, const Offset(-400, 0), 1000);
     await tester.pumpAndSettle();
     expect(find.text('候補'), findsWidgets);
 
-    // 10. 「候補」で左スワイプ -> 「取得不可」へ遷移
+    // 12. 「候補」で左スワイプ -> 「取得不可」へ遷移
     await tester.fling(pageView, const Offset(-400, 0), 1000);
     await tester.pumpAndSettle();
     expect(find.text('取得不可'), findsWidgets);
 
-    // 11. 「取得不可」で左スワイプ -> 「お気に入り」へサイクリック遷移
+    // 13. 「取得不可」で左スワイプ -> 「ピン留め」へサイクリック遷移
     await tester.fling(pageView, const Offset(-400, 0), 1000);
     await tester.pumpAndSettle();
-    expect(find.text('お気に入り'), findsWidgets);
+    expect(find.text('ピン留め'), findsWidgets);
   });
 
-  testWidgets('Favorites download action is in hamburger menu (not AppBar) and hidden on non-Favorites tabs', (tester) async {
+  testWidgets('Favorites download action is in hamburger menu (not AppBar) on Pinned/Favorites and hidden on non-Favorites tabs', (tester) async {
     final repo = _MockRepoForReload();
     final github = _MockGitHubServiceForReload();
     final vm = GalleryViewModel(repository: repo, githubService: github);
@@ -257,7 +272,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Favorites タブ: AppBar にアップロードのみあり、ダウンロードは無いこと
+    // Pinned タブ: AppBar にアップロードのみあり、ダウンロードは無いこと
+    expect(find.text('ピン留め'), findsWidgets);
     expect(find.byIcon(Icons.cloud_upload), findsOneWidget);
     expect(find.byIcon(Icons.cloud_download), findsNothing);
 
@@ -266,6 +282,18 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byIcon(Icons.cloud_download), findsOneWidget);
     expect(find.text('Gistから読込'), findsOneWidget);
+
+    // メニューを閉じて「お気に入り」タブへ移動してもアップロード＆ダウンロードが使えること
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+    await tester.fling(find.byType(PageView), const Offset(-400, 0), 1000);
+    await tester.pumpAndSettle();
+    expect(find.text('お気に入り'), findsWidgets);
+    expect(find.byIcon(Icons.cloud_upload), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.menu));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.cloud_download), findsOneWidget);
 
     // メニューを閉じて「その他」タブへ移動するとダウンロード項目が非表示になること
     await tester.tapAt(const Offset(10, 10));

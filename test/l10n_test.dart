@@ -120,6 +120,9 @@ void main() {
       expect(l10n.minSearchQueryLengthError(2), '2文字以上入力してください');
       expect(l10n.tabOthers, 'その他');
       expect(l10n.noOthersYet, '該当するアカウントはありません');
+      expect(l10n.tabPinned, 'ピン留め');
+      expect(l10n.noPinnedFavoritesYet, 'ピン留めされたお気に入りはまだありません\nアカウントのピンアイコンをタップして追加');
+      expect(l10n.noPinnedFavoriteUsersRegistered, 'ピン留めされたお気に入りユーザーが登録されていません');
       expect(l10n.tabUnavailable, '取得不可');
       expect(l10n.visibleGalleriesLabel, '表示するギャラリー');
       expect(l10n.alwaysVisibleLabel, '常に表示');
@@ -275,6 +278,15 @@ void main() {
       expect(l10n.minSearchQueryLengthError(2), 'Please enter at least 2 characters');
       expect(l10n.tabOthers, 'Others');
       expect(l10n.noOthersYet, 'No other accounts yet');
+      expect(l10n.tabPinned, 'Pinned');
+      expect(
+        l10n.noPinnedFavoritesYet,
+        'No pinned favorites yet\nTap the pin icon on a favorite account to add',
+      );
+      expect(
+        l10n.noPinnedFavoriteUsersRegistered,
+        'No pinned favorite users registered',
+      );
       expect(l10n.tabUnavailable, 'Unavailable');
       expect(l10n.visibleGalleriesLabel, 'Visible galleries');
       expect(l10n.alwaysVisibleLabel, 'Always visible');

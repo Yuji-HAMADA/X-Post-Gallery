@@ -219,6 +219,11 @@ void main() {
     await tester.pumpWidget(_wrapApp(const GalleryPage(), vm));
     await tester.pumpAndSettle();
 
+    // ピン留め(初期タブ) -> お気に入りタブへスワイプ
+    await tester.fling(find.byType(PageView), const Offset(-400, 0), 1000);
+    await tester.pumpAndSettle();
+    expect(find.text('お気に入り'), findsWidgets);
+
     await tester.tap(find.byIcon(Icons.menu));
     await tester.pumpAndSettle();
     expect(find.text('URLを更新'), findsOneWidget);

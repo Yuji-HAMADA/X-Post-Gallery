@@ -211,12 +211,18 @@ void main() {
     await tester.pumpWidget(_wrapApp(const GalleryPage(), vm));
     await tester.pumpAndSettle();
 
+    final pageView = find.byType(PageView);
+
+    // 0. ピン留めタブ: dead_fav は非表示
+    expect(find.text('ピン留め'), findsWidgets);
+    expect(find.text('@dead_fav'), findsNothing);
+
     // 1. お気に入りタブ: active_fav のみ表示、dead_fav は非表示
+    await tester.fling(pageView, const Offset(-400, 0), 1000);
+    await tester.pumpAndSettle();
     expect(find.text('お気に入り'), findsWidgets);
     expect(find.text('@active_fav'), findsOneWidget);
     expect(find.text('@dead_fav'), findsNothing);
-
-    final pageView = find.byType(PageView);
 
     // 2. その他タブ: active_other のみ表示、dead_other は非表示
     await tester.fling(pageView, const Offset(-400, 0), 1000);

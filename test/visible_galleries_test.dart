@@ -163,9 +163,9 @@ void main() {
   });
 
   group('Visible galleries ViewModel & Repository', () {
-    test('Favorites cannot be hidden and other tabs persist in SharedPreferences', () async {
+    test('Pinned and Favorites cannot be hidden and other tabs persist in SharedPreferences', () async {
       SharedPreferences.setMockInitialValues({
-        'gallery_hidden_tabs': ['favorites', 'unavailable'],
+        'gallery_hidden_tabs': ['pinned', 'favorites', 'unavailable'],
       });
 
       final repo = GalleryRepository();
@@ -175,11 +175,13 @@ void main() {
       );
 
       await vm.loadHiddenGalleryTabs();
+      expect(vm.isGalleryTabVisible(GalleryTab.pinned), isTrue);
       expect(vm.isGalleryTabVisible(GalleryTab.favorites), isTrue);
       expect(vm.isGalleryTabVisible(GalleryTab.unavailable), isFalse);
       expect(
         vm.visibleGalleryTabs,
         const [
+          GalleryTab.pinned,
           GalleryTab.favorites,
           GalleryTab.others,
           GalleryTab.users,
@@ -187,8 +189,10 @@ void main() {
         ],
       );
 
-      // Favorites を非表示にしようとしても無視される
+      // Pinned / Favorites を非表示にしようとしても無視される
+      await vm.setGalleryTabVisible(GalleryTab.pinned, false);
       await vm.setGalleryTabVisible(GalleryTab.favorites, false);
+      expect(vm.isGalleryTabVisible(GalleryTab.pinned), isTrue);
       expect(vm.isGalleryTabVisible(GalleryTab.favorites), isTrue);
 
       // Others を非表示にして永続化を確認
@@ -203,6 +207,7 @@ void main() {
       expect(
         vm2.visibleGalleryTabs,
         const [
+          GalleryTab.pinned,
           GalleryTab.favorites,
           GalleryTab.users,
           GalleryTab.candidates,
@@ -213,7 +218,7 @@ void main() {
 
   group('Visible galleries UI in GalleryPage', () {
     testWidgets(
-      'ハンバーガーメニューから表示ギャラリーを切り替えられ、Favorites は選択不可で常に表示される',
+      'ハンバーガーメニューから表示ギャラリーを切り替えられ、Pinned と Favorites は選択不可で常に表示される',
       (tester) async {
         SharedPreferences.setMockInitialValues({
           'last_gist_id': 'dummy_master',
@@ -228,8 +233,8 @@ void main() {
         await tester.pumpWidget(_wrapApp(vm));
         await tester.pumpAndSettle();
 
-        // 初期状態はお気に入り
-        expect(find.text('お気に入り'), findsOneWidget);
+        // 初期状態はピン留め
+        expect(find.text('ピン留め'), findsOneWidget);
 
         // 右スワイプすると取得不可へ循環する
         await tester.fling(find.byType(PageView), const Offset(500, 0), 1000);
@@ -242,15 +247,21 @@ void main() {
         await tester.tap(find.text('表示するギャラリー'));
         await tester.pumpAndSettle();
 
-        // Favorites のチェックボックスは ON かつ無効 (onChanged == null)
+        // Pinned と Favorites のチェックボックスはどちらも ON かつ無効 (onChanged == null)
+        final pinnedTile = tester.widget<CheckboxListTile>(
+          find.byKey(const ValueKey('visible_tab_checkbox_pinned')),
+        );
+        expect(pinnedTile.value, isTrue);
+        expect(pinnedTile.onChanged, isNull);
+
         final favTile = tester.widget<CheckboxListTile>(
           find.byKey(const ValueKey('visible_tab_checkbox_favorites')),
         );
         expect(favTile.value, isTrue);
         expect(favTile.onChanged, isNull);
-        expect(find.text('常に表示'), findsOneWidget);
+        expect(find.text('常に表示'), findsNWidgets(2));
 
-        // 表示中の「取得不可」をオフにする → 現在タブが非表示になりお気に入りへ戻る
+        // 表示中の「取得不可」をオフにする → 現在タブが非表示になりピン留めへ戻る
         await tester.tap(
           find.byKey(const ValueKey('visible_tab_checkbox_unavailable')),
         );
@@ -259,7 +270,7 @@ void main() {
         await tester.tap(find.text('閉じる'));
         await tester.pumpAndSettle();
 
-        expect(find.text('お気に入り'), findsOneWidget);
+        expect(find.text('ピン留め'), findsOneWidget);
 
         // 右スワイプすると取得不可を飛ばして候補になる
         await tester.fling(find.byType(PageView), const Offset(500, 0), 1000);
@@ -269,7 +280,7 @@ void main() {
     );
 
     testWidgets(
-      'Favorites 以外をすべて非表示にすると Favorites 単体表示になり、再表示でスワイプ復帰する',
+      'Pinned と Favorites 以外をすべて非表示にすると2タブ循環になり、再表示でスワイプ復帰する',
       (tester) async {
         SharedPreferences.setMockInitialValues({
           'last_gist_id': 'dummy_master',
@@ -296,11 +307,17 @@ void main() {
         await tester.tap(find.text('閉じる'));
         await tester.pumpAndSettle();
 
-        // 単一タブ時は PageView を描画せず Favorites のみ表示
+        // Pinned ↔ Favorites の2タブ循環になること
+        expect(find.text('ピン留め'), findsOneWidget);
+        expect(find.byType(PageView), findsOneWidget);
+        await tester.fling(find.byType(PageView), const Offset(-500, 0), 1000);
+        await tester.pumpAndSettle();
         expect(find.text('お気に入り'), findsOneWidget);
-        expect(find.byType(PageView), findsNothing);
+        await tester.fling(find.byType(PageView), const Offset(-500, 0), 1000);
+        await tester.pumpAndSettle();
+        expect(find.text('ピン留め'), findsOneWidget);
 
-        // 取得不可だけ再表示すると Favorites ↔ 取得不可 の2タブでスワイプできる
+        // 取得不可を再表示すると右スワイプで取得不可へ移動できる
         await tester.tap(find.byIcon(Icons.menu));
         await tester.pumpAndSettle();
         await tester.tap(find.text('表示するギャラリー'));
@@ -312,8 +329,7 @@ void main() {
         await tester.tap(find.text('閉じる'));
         await tester.pumpAndSettle();
 
-        expect(find.byType(PageView), findsOneWidget);
-        await tester.fling(find.byType(PageView), const Offset(-500, 0), 1000);
+        await tester.fling(find.byType(PageView), const Offset(500, 0), 1000);
         await tester.pumpAndSettle();
         expect(find.text('取得不可'), findsOneWidget);
       },

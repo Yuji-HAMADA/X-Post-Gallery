@@ -121,9 +121,11 @@ void main() {
 
     await tester.pumpAndSettle();
 
-    // 2番目のタブ「その他」（Others）へスワイプ
+    // 2番目のタブ「お気に入り」→ 3番目のタブ「その他」（Others）へスワイプ
     final pageView = find.byType(PageView);
     expect(pageView, findsOneWidget);
+    await tester.fling(pageView, const Offset(-400, 0), 1000);
+    await tester.pumpAndSettle();
     await tester.fling(pageView, const Offset(-400, 0), 1000);
     await tester.pumpAndSettle();
 

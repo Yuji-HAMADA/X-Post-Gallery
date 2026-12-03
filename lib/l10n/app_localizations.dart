@@ -124,6 +124,7 @@ class AppLocalizations {
 
   // --- Gallery & Navigation [JA: ギャラリー・ナビゲーション / EN: Gallery & Navigation] ---
 
+  String get tabPinned => isJapanese ? 'ピン留め' : 'Pinned';
   String get tabFavorites => isJapanese ? 'お気に入り' : 'Favorites';
   String get tabOthers => isJapanese ? 'その他' : 'Others';
   String get tabUsers => isJapanese ? 'ユーザー' : 'Users';
@@ -138,6 +139,9 @@ class AppLocalizations {
   String get randomSelectionVideos =>
       isJapanese ? 'ランダム選択（動画のみ）' : 'Random selection (Videos)';
   String get userSearch => isJapanese ? 'ユーザー検索' : 'User Search';
+  String get noPinnedFavoritesYet => isJapanese
+      ? 'ピン留めされたお気に入りはまだありません\nアカウントのピンアイコンをタップして追加'
+      : 'No pinned favorites yet\nTap the pin icon on a favorite account to add';
   String get noFavoritesYet =>
       isJapanese ? 'お気に入りはまだありません\nユーザーカードのハートをタップして追加' : 'No favorites yet\nTap the heart icon on a user card to add';
   String get noCandidatesYet =>
@@ -154,6 +158,9 @@ class AppLocalizations {
       isJapanese ? 'ポストが見つかりませんでした' : 'No posts found';
   String get noVideosFound =>
       isJapanese ? '動画が見つかりませんでした' : 'No videos found';
+  String get noPinnedFavoriteUsersRegistered => isJapanese
+      ? 'ピン留めされたお気に入りユーザーが登録されていません'
+      : 'No pinned favorite users registered';
   String get noFavoriteUsersRegistered =>
       isJapanese ? 'お気に入りユーザーが登録されていません' : 'No favorite users registered';
   String get userNotFound => isJapanese ? 'ユーザーが見つかりません' : 'User not found';

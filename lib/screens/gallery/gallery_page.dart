@@ -39,13 +39,14 @@ class GalleryPage extends StatefulWidget {
 
 class _GalleryPageState extends State<GalleryPage> {
   final ScrollController _gridController = ScrollController();
+  final ScrollController _pinnedGridController = ScrollController();
   final ScrollController _favGridController = ScrollController();
   final ScrollController _othersGridController = ScrollController();
   final ScrollController _candidateGridController = ScrollController();
   final ScrollController _unavailableGridController = ScrollController();
-  static const int _kLoopCenter = 3000; // 1〜5 すべての最小公倍数 (60) の倍数
+  static const int _kLoopCenter = 3000; // 1〜6 すべての最小公倍数 (60) の倍数
   late final PageController _pageController;
-  GalleryTab _currentTab = GalleryTab.favorites;
+  GalleryTab _currentTab = GalleryTab.pinned;
   List<TweetItem>? _localItems; // Append後の再フィルタ結果を保持
 
   @override
@@ -63,6 +64,7 @@ class _GalleryPageState extends State<GalleryPage> {
   void dispose() {
     _gridController.dispose();
     _pageController.dispose();
+    _pinnedGridController.dispose();
     _favGridController.dispose();
     _othersGridController.dispose();
     _candidateGridController.dispose();
@@ -453,16 +455,27 @@ class _GalleryPageState extends State<GalleryPage> {
   Widget _buildTabContent(
     GalleryViewModel vm,
     GalleryTab tab,
-    List<TweetItem> favoriteItems,
+    List<TweetItem> pinnedFavoriteItems,
+    List<TweetItem> unpinnedFavoriteItems,
   ) {
     final Widget content;
     switch (tab) {
-      case GalleryTab.favorites:
+      case GalleryTab.pinned:
         content = _buildFavoritesGrid(
-          favoriteItems,
+          pinnedFavoriteItems,
           vm.userGists,
           vm.favoriteUsers,
           vm.userPriorities,
+          pinnedOnly: true,
+        );
+        break;
+      case GalleryTab.favorites:
+        content = _buildFavoritesGrid(
+          unpinnedFavoriteItems,
+          vm.userGists,
+          vm.favoriteUsers,
+          vm.userPriorities,
+          pinnedOnly: false,
         );
         break;
       case GalleryTab.others:
@@ -512,7 +525,7 @@ class _GalleryPageState extends State<GalleryPage> {
     final visibleTabs = vm.visibleGalleryTabs;
     final effectiveTab = visibleTabs.contains(_currentTab)
         ? _currentTab
-        : GalleryTab.favorites;
+        : visibleTabs.first;
     final effectiveIndex = visibleTabs.indexOf(effectiveTab);
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -535,11 +548,20 @@ class _GalleryPageState extends State<GalleryPage> {
     });
 
     final l10n = AppLocalizations.of(context);
-    final isFavPage = effectiveTab == GalleryTab.favorites;
-    final favoriteItems = vm.items.where((item) {
+    final isFavPage =
+        effectiveTab == GalleryTab.pinned ||
+        effectiveTab == GalleryTab.favorites;
+    final pinnedFavoriteItems = <TweetItem>[];
+    final unpinnedFavoriteItems = <TweetItem>[];
+    for (final item in vm.items) {
       final key = item.extractedUsername;
-      return key != null && vm.isFavorite(key) && !vm.isUnavailable(key);
-    }).toList();
+      if (key == null || !vm.isFavorite(key) || vm.isUnavailable(key)) continue;
+      if (vm.isPinned(key)) {
+        pinnedFavoriteItems.add(item);
+      } else {
+        unpinnedFavoriteItems.add(item);
+      }
+    }
 
     final currentTitle = vm.isSelectionMode
         ? l10n.selectedCount(vm.selectedIds.length)
@@ -701,7 +723,12 @@ class _GalleryPageState extends State<GalleryPage> {
             : vm.items.isEmpty
             ? const Center(child: CircularProgressIndicator())
             : visibleTabs.length == 1
-            ? _buildTabContent(vm, visibleTabs.first, favoriteItems)
+            ? _buildTabContent(
+                vm,
+                visibleTabs.first,
+                pinnedFavoriteItems,
+                unpinnedFavoriteItems,
+              )
             : PageView.builder(
                 controller: _pageController,
                 onPageChanged: (rawPage) {
@@ -722,7 +749,8 @@ class _GalleryPageState extends State<GalleryPage> {
                   return _buildTabContent(
                     vm,
                     visibleTabs[logicalIndex],
-                    favoriteItems,
+                    pinnedFavoriteItems,
+                    unpinnedFavoriteItems,
                   );
                 },
               ),
@@ -1051,29 +1079,34 @@ class _GalleryPageState extends State<GalleryPage> {
     );
   }
 
-  /// お気に入りギャラリー（favoriteItems は既にフィルタ済み）
+  /// [JA] お気に入りギャラリー（pinnedOnly でピン留め済み／未ピン留めを分離）
+  /// [EN] Favorites gallery split by pinned state
   Widget _buildFavoritesGrid(
     List<TweetItem> favoriteItems,
     Map<String, String> userGists,
     Set<String> favoriteUsers,
-    Map<String, int> userPriorities,
-  ) {
+    Map<String, int> userPriorities, {
+    required bool pinnedOnly,
+  }) {
     if (favoriteItems.isEmpty) {
       final l10n = AppLocalizations.of(context);
-      return _buildScrollableEmptyPlaceholder(l10n.noFavoritesYet);
+      return _buildScrollableEmptyPlaceholder(
+        pinnedOnly ? l10n.noPinnedFavoritesYet : l10n.noFavoritesYet,
+      );
     }
 
     final entries = _buildOrderedUserEntries(
       items: favoriteItems,
       seedUsernames: favoriteUsers.toList(),
       userPriorities: userPriorities,
-      prioritizePinned: true,
+      prioritizePinned: false,
       includeEmptySeedUsers: false,
     );
 
     return _buildUserCardsGrid(
       entries: entries,
-      scrollController: _favGridController,
+      scrollController:
+          pinnedOnly ? _pinnedGridController : _favGridController,
       favoriteUsers: favoriteUsers,
       userPriorities: userPriorities,
       forceFavorite: true,
@@ -1121,18 +1154,27 @@ class _GalleryPageState extends State<GalleryPage> {
     );
   }
 
-  /// [JA] 現在アクティブなタブ（Favorites / Others / Users / Candidates / Unavailable）のユーザーからランダム選択を開く
+  /// [JA] 現在アクティブなタブ（Pinned / Favorites / Others / Users / Candidates / Unavailable）のユーザーからランダム選択を開く
   /// [EN] Opens random selection scoped to the currently active root gallery tab
   ({List<String> usernames, String emptyMessage, String tabTitle})
       _currentTabScope(GalleryViewModel vm, AppLocalizations l10n) {
-    final effectiveTab = vm.visibleGalleryTabs.contains(_currentTab)
+    final visibleTabs = vm.visibleGalleryTabs;
+    final effectiveTab = visibleTabs.contains(_currentTab)
         ? _currentTab
-        : GalleryTab.favorites;
+        : visibleTabs.first;
     switch (effectiveTab) {
+      case GalleryTab.pinned:
+        return (
+          usernames: vm.favoriteUsers
+              .where((u) => vm.isPinned(u) && !vm.isUnavailable(u))
+              .toList(),
+          emptyMessage: l10n.noPinnedFavoriteUsersRegistered,
+          tabTitle: l10n.tabPinned,
+        );
       case GalleryTab.favorites:
         return (
           usernames: vm.favoriteUsers
-              .where((u) => !vm.isUnavailable(u))
+              .where((u) => !vm.isPinned(u) && !vm.isUnavailable(u))
               .toList(),
           emptyMessage: l10n.noFavoriteUsersRegistered,
           tabTitle: l10n.tabFavorites,

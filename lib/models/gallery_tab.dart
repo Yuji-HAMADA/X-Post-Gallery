@@ -3,6 +3,7 @@ import '../l10n/app_localizations.dart';
 /// [JA] メインギャラリーのルートタブ種別
 /// [EN] Root gallery tab identifiers
 enum GalleryTab {
+  pinned('pinned'),
   favorites('favorites'),
   others('others'),
   users('users'),
@@ -12,14 +13,17 @@ enum GalleryTab {
   final String key;
   const GalleryTab(this.key);
 
-  /// [JA] 非表示にできない固定表示タブ（Favorites のみ常に表示）
+  /// [JA] 非表示にできない固定表示タブ（Pinned と Favorites は常に表示）
   /// [EN] Whether this tab is always visible and cannot be hidden
-  bool get isAlwaysVisible => this == GalleryTab.favorites;
+  bool get isAlwaysVisible =>
+      this == GalleryTab.pinned || this == GalleryTab.favorites;
 
   /// [JA] タブの表示タイトル（ローカライズ済み）を返す
   /// [EN] Returns the localized display title for this tab
   String localizedTitle(AppLocalizations l10n) {
     switch (this) {
+      case GalleryTab.pinned:
+        return l10n.tabPinned;
       case GalleryTab.favorites:
         return l10n.tabFavorites;
       case GalleryTab.others:
@@ -46,6 +50,9 @@ enum GalleryTab {
   /// [EN] Resolves a GalleryTab from the URL query parameter `?t=...`
   static GalleryTab? fromQueryParam(String value) {
     switch (value.toLowerCase()) {
+      case 'pin':
+      case 'pinned':
+        return GalleryTab.pinned;
       case 'favorite':
       case 'favorites':
         return GalleryTab.favorites;
