@@ -55,6 +55,8 @@ class GalleryRepository {
   static const String defaultRandomViewMode = randomViewModeHorizontal;
   static const String _keyRandomDateFilter = 'gallery_random_date_filter';
   static const String _keyHiddenGalleryTabs = 'gallery_hidden_tabs';
+  static const String _keyShownDefaultHiddenTabs =
+      'gallery_shown_default_hidden_tabs';
   static const String _keyAllowMobileWithoutPrompt =
       'gallery_allow_mobile_without_prompt';
 
@@ -650,35 +652,59 @@ class GalleryRepository {
     (prefs) => prefs.setString(_keyRandomDateFilter, json.encode(filter.toJson())),
   );
 
-  /// [JA] 非表示に設定されているギャラリータブ一覧を読み込む（Favorites は常に除外）
-  /// [EN] Loads hidden gallery tabs from SharedPreferences (Favorites is never hidden)
+  /// [JA] 非表示に設定されているギャラリータブ一覧を読み込む
+  ///      - Pinned / Favorites は常に表示
+  ///      - 初期非表示タブ（分類ギャラリー 3 種）は明示的に表示ONにされない限り非表示
+  /// [EN] Loads hidden gallery tabs from SharedPreferences
   Future<Set<GalleryTab>> loadHiddenGalleryTabs() => _readPrefs(
-    <GalleryTab>{},
+    GalleryTab.defaultHiddenTabs,
     'hidden gallery tabs',
     (prefs) {
-      final keys = prefs.getStringList(_keyHiddenGalleryTabs);
-      if (keys == null) return null;
-      final result = <GalleryTab>{};
-      for (final key in keys) {
-        final tab = GalleryTab.fromKey(key);
-        if (tab != null && !tab.isAlwaysVisible) {
-          result.add(tab);
+      final hiddenKeys = prefs.getStringList(_keyHiddenGalleryTabs);
+      final shownDefaultHiddenKeys = prefs.getStringList(
+        _keyShownDefaultHiddenTabs,
+      );
+      if (hiddenKeys == null && shownDefaultHiddenKeys == null) return null;
+
+      final result = GalleryTab.defaultHiddenTabs;
+      if (hiddenKeys != null) {
+        for (final key in hiddenKeys) {
+          final tab = GalleryTab.fromKey(key);
+          if (tab != null && !tab.isAlwaysVisible) {
+            result.add(tab);
+          }
+        }
+      }
+      if (shownDefaultHiddenKeys != null) {
+        for (final key in shownDefaultHiddenKeys) {
+          final tab = GalleryTab.fromKey(key);
+          if (tab != null && tab.isDefaultHidden) {
+            result.remove(tab);
+          }
         }
       }
       return result;
     },
   );
 
-  /// [JA] 非表示ギャラリータブ一覧をローカル SharedPreferences に保存する（Favorites は常に除外）
-  /// [EN] Saves hidden gallery tabs to SharedPreferences (Favorites is never hidden)
+  /// [JA] 非表示ギャラリータブ一覧をローカル SharedPreferences に保存する
+  /// [EN] Saves hidden gallery tabs to SharedPreferences
   Future<void> saveHiddenGalleryTabs(Set<GalleryTab> hiddenTabs) => _writePrefs(
     'hidden gallery tabs',
-    (prefs) {
-      final keys = hiddenTabs
-          .where((tab) => !tab.isAlwaysVisible)
+    (prefs) async {
+      final hiddenDefaultVisibleKeys = hiddenTabs
+          .where((tab) => !tab.isAlwaysVisible && !tab.isDefaultHidden)
           .map((tab) => tab.key)
           .toList();
-      return prefs.setStringList(_keyHiddenGalleryTabs, keys);
+      final shownDefaultHiddenKeys = GalleryTab.defaultHiddenTabs
+          .where((tab) => !hiddenTabs.contains(tab))
+          .map((tab) => tab.key)
+          .toList();
+      await prefs.setStringList(_keyHiddenGalleryTabs, hiddenDefaultVisibleKeys);
+      await prefs.setStringList(
+        _keyShownDefaultHiddenTabs,
+        shownDefaultHiddenKeys,
+      );
     },
   );
 

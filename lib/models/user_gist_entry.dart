@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+
 /// [JA] user_gists の各アカウントデータモデル（新旧フォーマット両対応）
 /// [EN] Account data model for user_gists (supports both legacy and structured formats)
 class UserGistEntry {
@@ -7,6 +9,8 @@ class UserGistEntry {
   final bool isUnavailable;
   final bool hasVideo;
   final int lastMediaUpdatedAt;
+  final List<String> categories;
+  final Map<String, String> categoryThumbs;
 
   const UserGistEntry({
     required this.gistId,
@@ -15,6 +19,8 @@ class UserGistEntry {
     this.isUnavailable = false,
     this.hasVideo = false,
     this.lastMediaUpdatedAt = 0,
+    this.categories = const [],
+    this.categoryThumbs = const {},
   });
 
   static int _parseIntTimestamp(dynamic raw) {
@@ -26,6 +32,27 @@ class UserGistEntry {
           0;
     }
     return 0;
+  }
+
+  static List<String> _parseCategories(dynamic raw) {
+    if (raw is! List) return const [];
+    return raw
+        .map((e) => e?.toString() ?? '')
+        .where((s) => s.isNotEmpty)
+        .toList(growable: false);
+  }
+
+  static Map<String, String> _parseCategoryThumbs(dynamic raw) {
+    if (raw is! Map) return const {};
+    final result = <String, String>{};
+    raw.forEach((k, v) {
+      final key = k?.toString() ?? '';
+      final val = v?.toString() ?? '';
+      if (key.isNotEmpty && val.isNotEmpty) {
+        result[key] = val;
+      }
+    });
+    return Map.unmodifiable(result);
   }
 
   factory UserGistEntry.fromDynamic(dynamic value) {
@@ -41,6 +68,8 @@ class UserGistEntry {
         isUnavailable: isUnavailable,
         hasVideo: hasVideo,
         lastMediaUpdatedAt: _parseIntTimestamp(value['last_media_updated_at']),
+        categories: _parseCategories(value['cats']),
+        categoryThumbs: _parseCategoryThumbs(value['cat_thumbs']),
       );
     } else if (value is String) {
       return UserGistEntry(
@@ -69,6 +98,8 @@ class UserGistEntry {
     bool? isUnavailable,
     bool? hasVideo,
     int? lastMediaUpdatedAt,
+    List<String>? categories,
+    Map<String, String>? categoryThumbs,
   }) {
     return UserGistEntry(
       gistId: gistId ?? this.gistId,
@@ -77,6 +108,8 @@ class UserGistEntry {
       isUnavailable: isUnavailable ?? this.isUnavailable,
       hasVideo: hasVideo ?? this.hasVideo,
       lastMediaUpdatedAt: lastMediaUpdatedAt ?? this.lastMediaUpdatedAt,
+      categories: categories ?? this.categories,
+      categoryThumbs: categoryThumbs ?? this.categoryThumbs,
     );
   }
 
@@ -87,6 +120,8 @@ class UserGistEntry {
     if (isUnavailable) 'is_unavailable': true,
     if (hasVideo) 'has_video': true,
     if (lastMediaUpdatedAt > 0) 'last_media_updated_at': lastMediaUpdatedAt,
+    if (categories.isNotEmpty) 'cats': categories,
+    if (categoryThumbs.isNotEmpty) 'cat_thumbs': categoryThumbs,
   };
 
   @override
@@ -99,7 +134,9 @@ class UserGistEntry {
           isCandidate == other.isCandidate &&
           isUnavailable == other.isUnavailable &&
           hasVideo == other.hasVideo &&
-          lastMediaUpdatedAt == other.lastMediaUpdatedAt;
+          lastMediaUpdatedAt == other.lastMediaUpdatedAt &&
+          listEquals(categories, other.categories) &&
+          mapEquals(categoryThumbs, other.categoryThumbs);
 
   @override
   int get hashCode => Object.hash(
@@ -109,9 +146,13 @@ class UserGistEntry {
         isUnavailable,
         hasVideo,
         lastMediaUpdatedAt,
+        Object.hashAll(categories),
+        Object.hashAll(
+          categoryThumbs.entries.map((e) => Object.hash(e.key, e.value)),
+        ),
       );
 
   @override
   String toString() =>
-      'UserGistEntry(gistId: $gistId, priorityUpdatedAt: $priorityUpdatedAt, isCandidate: $isCandidate, isUnavailable: $isUnavailable, hasVideo: $hasVideo, lastMediaUpdatedAt: $lastMediaUpdatedAt)';
+      'UserGistEntry(gistId: $gistId, priorityUpdatedAt: $priorityUpdatedAt, isCandidate: $isCandidate, isUnavailable: $isUnavailable, hasVideo: $hasVideo, lastMediaUpdatedAt: $lastMediaUpdatedAt, categories: $categories, categoryThumbs: $categoryThumbs)';
 }

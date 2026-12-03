@@ -124,6 +124,11 @@ void main() {
       expect(l10n.noPinnedFavoritesYet, 'ピン留めされたお気に入りはまだありません\nアカウントのピンアイコンをタップして追加');
       expect(l10n.noPinnedFavoriteUsersRegistered, 'ピン留めされたお気に入りユーザーが登録されていません');
       expect(l10n.tabUnavailable, '取得不可');
+      expect(l10n.tabCatReal, '実写人物');
+      expect(l10n.tabCatAnime, 'アニメ人物');
+      expect(l10n.tabCatOther, 'その他(画像)');
+      expect(l10n.selectAll, 'すべて選択');
+      expect(l10n.noCategoryPostsYet, 'このカテゴリに分類されたアカウントはまだありません');
       expect(l10n.visibleGalleriesLabel, '表示するギャラリー');
       expect(l10n.alwaysVisibleLabel, '常に表示');
       expect(l10n.close, '閉じる');
@@ -288,6 +293,14 @@ void main() {
         'No pinned favorite users registered',
       );
       expect(l10n.tabUnavailable, 'Unavailable');
+      expect(l10n.tabCatReal, 'Real People');
+      expect(l10n.tabCatAnime, 'Anime Characters');
+      expect(l10n.tabCatOther, 'Other Media');
+      expect(l10n.selectAll, 'Select all');
+      expect(
+        l10n.noCategoryPostsYet,
+        'No classified accounts in this category yet',
+      );
       expect(l10n.visibleGalleriesLabel, 'Visible galleries');
       expect(l10n.alwaysVisibleLabel, 'Always visible');
       expect(l10n.close, 'Close');

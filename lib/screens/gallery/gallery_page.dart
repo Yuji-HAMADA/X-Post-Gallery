@@ -44,7 +44,10 @@ class _GalleryPageState extends State<GalleryPage> {
   final ScrollController _othersGridController = ScrollController();
   final ScrollController _candidateGridController = ScrollController();
   final ScrollController _unavailableGridController = ScrollController();
-  static const int _kLoopCenter = 3000; // 1〜6 すべての最小公倍数 (60) の倍数
+  final ScrollController _catRealGridController = ScrollController();
+  final ScrollController _catAnimeGridController = ScrollController();
+  final ScrollController _catOtherGridController = ScrollController();
+  static const int _kLoopCenter = 2520; // 1〜10 すべての最小公倍数 (2520)
   late final PageController _pageController;
   GalleryTab _currentTab = GalleryTab.pinned;
   List<TweetItem>? _localItems; // Append後の再フィルタ結果を保持
@@ -69,6 +72,9 @@ class _GalleryPageState extends State<GalleryPage> {
     _othersGridController.dispose();
     _candidateGridController.dispose();
     _unavailableGridController.dispose();
+    _catRealGridController.dispose();
+    _catAnimeGridController.dispose();
+    _catOtherGridController.dispose();
     super.dispose();
   }
 
@@ -513,6 +519,11 @@ class _GalleryPageState extends State<GalleryPage> {
           vm.userPriorities,
           isUnavailableView: true,
         );
+        break;
+      case GalleryTab.catReal:
+      case GalleryTab.catAnime:
+      case GalleryTab.catOther:
+        content = _buildMediaCategoryGrid(vm, tab);
         break;
     }
     return RefreshIndicator(
@@ -1012,6 +1023,7 @@ class _GalleryPageState extends State<GalleryPage> {
     required Set<String> favoriteUsers,
     required Map<String, int> userPriorities,
     bool forceFavorite = false,
+    String? categoryFilter,
   }) {
     return UserCardsGrid(
       entries: entries,
@@ -1019,8 +1031,68 @@ class _GalleryPageState extends State<GalleryPage> {
       favoriteUsers: favoriteUsers,
       userPriorities: userPriorities,
       forceFavorite: forceFavorite,
-      onUserTap: (username, scope) => _openUserGallery(username, scope: scope),
+      onUserTap: (username, scope) => _openUserGallery(
+        username,
+        scope: scope,
+        categoryFilter: categoryFilter,
+      ),
       onUserLongPress: _confirmDeleteUser,
+    );
+  }
+
+  /// [JA] 画像分類カテゴリ（実写人物 / アニメ人物 / その他(画像)）のギャラリーを構築する
+  /// [EN] Builds a gallery grid for a media classification category tab
+  Widget _buildMediaCategoryGrid(GalleryViewModel vm, GalleryTab tab) {
+    final category = tab.mediaCategory!;
+    final rawEntries = _buildOrderedUserEntries(
+      items: vm.items,
+      seedUsernames: vm.userGists.keys.toList(),
+      userPriorities: vm.userPriorities,
+      prioritizePinned: true,
+      userFilter: (u) =>
+          !vm.isUnavailable(u) && vm.hasMediaCategory(u, category),
+    );
+
+    if (rawEntries.isEmpty) {
+      final l10n = AppLocalizations.of(context);
+      return _buildScrollableEmptyPlaceholder(l10n.noCategoryPostsYet);
+    }
+
+    // カテゴリ専用の代表サムネイルがある場合はカード表示用に差し替える
+    final entries = rawEntries.map((entry) {
+      final catThumb = vm.categoryThumbnailUrl(entry.key, category);
+      if (catThumb == null || catThumb.isEmpty) return entry;
+      if (entry.value.isNotEmpty) {
+        final first = entry.value.first.copyWith(
+          mediaUrls: [catThumb],
+          videoUrls: const [],
+        );
+        return MapEntry(entry.key, [first, ...entry.value.skip(1)]);
+      }
+      return MapEntry(entry.key, [
+        TweetItem(
+          id: 'cat_thumb_${entry.key}_$category',
+          fullText: '',
+          createdAt: '',
+          mediaUrls: [catThumb],
+          username: entry.key,
+          category: category,
+        ),
+      ]);
+    }).toList();
+
+    final controller = switch (tab) {
+      GalleryTab.catReal => _catRealGridController,
+      GalleryTab.catAnime => _catAnimeGridController,
+      _ => _catOtherGridController,
+    };
+
+    return _buildUserCardsGrid(
+      entries: entries,
+      scrollController: controller,
+      favoriteUsers: vm.favoriteUsers,
+      userPriorities: vm.userPriorities,
+      categoryFilter: category,
     );
   }
 
@@ -1129,6 +1201,7 @@ class _GalleryPageState extends State<GalleryPage> {
     required String emptyMessage,
     required String tabTitle,
     required bool videosOnly,
+    String? categoryFilter,
   }) async {
     final l10n = AppLocalizations.of(context);
     if (usernames.isEmpty) {
@@ -1149,14 +1222,20 @@ class _GalleryPageState extends State<GalleryPage> {
           usernames: usernames,
           title: '$modeLabel ($tabTitle)',
           videosOnly: videosOnly,
+          categoryFilter: categoryFilter,
         ),
       ),
     );
   }
 
-  /// [JA] 現在アクティブなタブ（Pinned / Favorites / Others / Users / Candidates / Unavailable）のユーザーからランダム選択を開く
+  /// [JA] 現在アクティブなタブのユーザーからランダム選択を開く
   /// [EN] Opens random selection scoped to the currently active root gallery tab
-  ({List<String> usernames, String emptyMessage, String tabTitle})
+  ({
+    List<String> usernames,
+    String emptyMessage,
+    String tabTitle,
+    String? categoryFilter,
+  })
       _currentTabScope(GalleryViewModel vm, AppLocalizations l10n) {
     final visibleTabs = vm.visibleGalleryTabs;
     final effectiveTab = visibleTabs.contains(_currentTab)
@@ -1170,6 +1249,7 @@ class _GalleryPageState extends State<GalleryPage> {
               .toList(),
           emptyMessage: l10n.noPinnedFavoriteUsersRegistered,
           tabTitle: l10n.tabPinned,
+          categoryFilter: null,
         );
       case GalleryTab.favorites:
         return (
@@ -1178,6 +1258,7 @@ class _GalleryPageState extends State<GalleryPage> {
               .toList(),
           emptyMessage: l10n.noFavoriteUsersRegistered,
           tabTitle: l10n.tabFavorites,
+          categoryFilter: null,
         );
       case GalleryTab.others:
         return (
@@ -1191,6 +1272,7 @@ class _GalleryPageState extends State<GalleryPage> {
               .toList(),
           emptyMessage: l10n.noOthersYet,
           tabTitle: l10n.tabOthers,
+          categoryFilter: null,
         );
       case GalleryTab.users:
         return (
@@ -1202,6 +1284,7 @@ class _GalleryPageState extends State<GalleryPage> {
               .toList(),
           emptyMessage: l10n.userNotFound,
           tabTitle: l10n.tabUsers,
+          categoryFilter: null,
         );
       case GalleryTab.candidates:
         return (
@@ -1215,6 +1298,7 @@ class _GalleryPageState extends State<GalleryPage> {
               .toList(),
           emptyMessage: l10n.noCandidatesYet,
           tabTitle: l10n.tabCandidate,
+          categoryFilter: null,
         );
       case GalleryTab.unavailable:
         return (
@@ -1223,6 +1307,23 @@ class _GalleryPageState extends State<GalleryPage> {
               .toList(),
           emptyMessage: l10n.noUnavailableYet,
           tabTitle: l10n.tabUnavailable,
+          categoryFilter: null,
+        );
+      case GalleryTab.catReal:
+      case GalleryTab.catAnime:
+      case GalleryTab.catOther:
+        final category = effectiveTab.mediaCategory!;
+        return (
+          usernames: vm.userGists.keys
+              .where(
+                (username) =>
+                    !vm.isUnavailable(username) &&
+                    vm.hasMediaCategory(username, category),
+              )
+              .toList(),
+          emptyMessage: l10n.noCategoryPostsYet,
+          tabTitle: effectiveTab.localizedTitle(l10n),
+          categoryFilter: category,
         );
     }
   }
@@ -1247,10 +1348,15 @@ class _GalleryPageState extends State<GalleryPage> {
       emptyMessage: scope.emptyMessage,
       tabTitle: scope.tabTitle,
       videosOnly: videosOnly,
+      categoryFilter: scope.categoryFilter,
     );
   }
 
-  Future<void> _openUserGallery(String username, {List<String>? scope}) async {
+  Future<void> _openUserGallery(
+    String username, {
+    List<String>? scope,
+    String? categoryFilter,
+  }) async {
     final vm = context.read<GalleryViewModel>();
 
     List<String> sortedUsernames;
@@ -1287,6 +1393,7 @@ class _GalleryPageState extends State<GalleryPage> {
             usernames: sortedUsernames,
             userGistIds: gistIds,
             initialIndex: initialIndex,
+            categoryFilter: categoryFilter,
           ),
         ),
       );

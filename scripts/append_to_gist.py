@@ -1071,6 +1071,11 @@ def process_multi_user_append(
             entry_data["is_candidate"] = True
         if user_has_video:
             entry_data["has_video"] = True
+        if isinstance(existing_entry, dict):
+            if existing_entry.get("cats"):
+                entry_data["cats"] = list(existing_entry["cats"])
+            if isinstance(existing_entry.get("cat_thumbs"), dict) and existing_entry["cat_thumbs"]:
+                entry_data["cat_thumbs"] = dict(existing_entry["cat_thumbs"])
         user_gists_map[canonical_user] = entry_data
         master_tweets = [t for t in master_tweets if extract_username(t).lower() != user.lower()]
         master_entry = build_master_thumbnail_entry(user, merged)
@@ -1108,6 +1113,10 @@ def process_multi_user_append(
                 e_dict["has_video"] = True
             if entry.get("last_media_updated_at"):
                 e_dict["last_media_updated_at"] = int(entry["last_media_updated_at"])
+            if entry.get("cats"):
+                e_dict["cats"] = list(entry["cats"])
+            if isinstance(entry.get("cat_thumbs"), dict) and entry["cat_thumbs"]:
+                e_dict["cat_thumbs"] = dict(entry["cat_thumbs"])
             unified_user_gists[u] = e_dict
         else:
             unified_user_gists[u] = {

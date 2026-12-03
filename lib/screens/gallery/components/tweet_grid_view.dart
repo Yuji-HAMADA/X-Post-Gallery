@@ -18,6 +18,7 @@ class TweetGridView extends StatelessWidget {
   final bool? hasNextAccount;
   final String? username;
   final String? userGistId;
+  final bool isFilteredSubset;
   final void Function(String deletedId, int remainingCount)? onItemDeleted;
   final VoidCallback? onUserEmptied;
 
@@ -32,6 +33,7 @@ class TweetGridView extends StatelessWidget {
     this.hasNextAccount,
     this.username,
     this.userGistId,
+    this.isFilteredSubset = false,
     this.onItemDeleted,
     this.onUserEmptied,
   });
@@ -59,6 +61,7 @@ class TweetGridView extends StatelessWidget {
         hasNextAccount: hasNextAccount,
         username: username,
         userGistId: userGistId,
+        isFilteredSubset: isFilteredSubset,
         onItemDeleted: onItemDeleted,
         onUserEmptied: onUserEmptied,
       ),
@@ -78,6 +81,7 @@ class TweetGridItem extends StatefulWidget {
   final bool? hasNextAccount;
   final String? username;
   final String? userGistId;
+  final bool isFilteredSubset;
   final void Function(String deletedId, int remainingCount)? onItemDeleted;
   final VoidCallback? onUserEmptied;
   final ValueListenable<bool>? muteNotifier;
@@ -97,6 +101,7 @@ class TweetGridItem extends StatefulWidget {
     this.hasNextAccount,
     this.username,
     this.userGistId,
+    this.isFilteredSubset = false,
     this.onItemDeleted,
     this.onUserEmptied,
     this.muteNotifier,
@@ -292,6 +297,7 @@ class _TweetGridItemState extends State<TweetGridItem> {
           initialIndex: widget.index,
           username: widget.username,
           userGistId: widget.userGistId,
+          isFilteredSubset: widget.isFilteredSubset,
           onItemDeleted: widget.onItemDeleted,
         ),
       ),

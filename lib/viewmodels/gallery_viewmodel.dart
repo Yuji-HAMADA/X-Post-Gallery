@@ -67,7 +67,7 @@ class GalleryViewModel extends ChangeNotifier {
   RandomDateFilter _randomDateFilter = const RandomDateFilter.all();
   RandomDateFilter get randomDateFilter => _randomDateFilter;
 
-  Set<GalleryTab> _hiddenGalleryTabs = {};
+  Set<GalleryTab> _hiddenGalleryTabs = GalleryTab.defaultHiddenTabs;
   Set<GalleryTab> get hiddenGalleryTabs => Set.unmodifiable(_hiddenGalleryTabs);
 
   bool _allowMobileWithoutPrompt = false;
@@ -278,6 +278,22 @@ class GalleryViewModel extends ChangeNotifier {
   bool isUnavailable(String username) =>
       _findEntryIgnoreCase(_userGistEntries, username)?.value.isUnavailable ??
       false;
+
+  /// [JA] アカウントが指定画像カテゴリ ('real' / 'anime' / 'other') に該当するか返す
+  /// [EN] Returns whether the account belongs to the specified media category
+  bool hasMediaCategory(String username, String category) =>
+      _findEntryIgnoreCase(_userGistEntries, username)
+          ?.value
+          .categories
+          .contains(category) ??
+      false;
+
+  /// [JA] アカウントの指定カテゴリ用代表サムネイルURL（未設定時は null）
+  /// [EN] Returns the representative thumbnail URL for the account's specified category, if any
+  String? categoryThumbnailUrl(String username, String category) =>
+      _findEntryIgnoreCase(_userGistEntries, username)
+          ?.value
+          .categoryThumbs[category];
 
   /// [JA] アカウントの取得不可 (is_unavailable) フラグを解除してマスターGistへ反映する
   /// [EN] Clears the is_unavailable flag for an account and persists to Master Gist
@@ -597,6 +613,15 @@ class GalleryViewModel extends ChangeNotifier {
 
   void clearSelection() {
     _selectedIds.clear();
+    notifyListeners();
+  }
+
+  /// [JA] 指定した投稿 ID 群を一括選択する
+  /// [EN] Selects all specified post IDs at once
+  void selectAll(Iterable<String> ids) {
+    final validIds = ids.where((id) => id.isNotEmpty);
+    if (validIds.isEmpty) return;
+    _selectedIds.addAll(validIds);
     notifyListeners();
   }
 
@@ -963,15 +988,61 @@ class GalleryViewModel extends ChangeNotifier {
           username: canonical,
           createdAt: latestRemaining.createdAt,
         );
-        final masterNeedsSync = currentMasterItem != null &&
+        final masterThumbChanged = currentMasterItem != null &&
             (deletedIds.contains(currentMasterItem.id) ||
                 currentMasterItem.id != nextThumb.id ||
                 currentMasterItem.createdAt != nextThumb.createdAt);
-        if (masterNeedsSync) {
-          _items = _items
-              .where((item) => item.extractedUsername?.toLowerCase() != lower)
-              .toList()
-            ..insert(0, nextThumb);
+
+        // 削除後に該当カテゴリの投稿が 0 件になった場合、Master Gist の cats / cat_thumbs も同期する
+        bool masterCatsChanged = false;
+        final existingEntryPair = _findEntryIgnoreCase(_userGistEntries, canonical);
+        if (existingEntryPair != null && existingEntryPair.value.categories.isNotEmpty) {
+          final entry = existingEntryPair.value;
+          final remainingByCat = <String, List<TweetItem>>{};
+          for (final item in remainingItems) {
+            final cat = item.category;
+            if (cat != null && cat.isNotEmpty) {
+              remainingByCat.putIfAbsent(cat, () => []).add(item);
+            }
+          }
+          final nextCats = entry.categories
+              .where((cat) => (remainingByCat[cat]?.isNotEmpty ?? false))
+              .toList();
+          final nextCatThumbs = <String, String>{};
+          for (final cat in nextCats) {
+            final remainingMediaUrls = remainingByCat[cat]!
+                .expand((i) => i.mediaUrls)
+                .toSet();
+            final oldThumb = entry.categoryThumbs[cat];
+            if (oldThumb != null && remainingMediaUrls.contains(oldThumb)) {
+              nextCatThumbs[cat] = oldThumb;
+            } else {
+              final replacement = remainingByCat[cat]!
+                  .where((i) => i.mediaUrls.isNotEmpty)
+                  .firstOrNull;
+              if (replacement != null) {
+                nextCatThumbs[cat] = replacement.mediaUrls.first;
+              }
+            }
+          }
+          if (!listEquals(entry.categories, nextCats) ||
+              !mapEquals(entry.categoryThumbs, nextCatThumbs)) {
+            _userGistEntries = Map<String, UserGistEntry>.from(_userGistEntries)
+              ..[existingEntryPair.key] = entry.copyWith(
+                categories: nextCats,
+                categoryThumbs: nextCatThumbs,
+              );
+            masterCatsChanged = true;
+          }
+        }
+
+        if (masterThumbChanged || masterCatsChanged) {
+          if (masterThumbChanged) {
+            _items = _items
+                .where((item) => item.extractedUsername?.toLowerCase() != lower)
+                .toList()
+              ..insert(0, nextThumb);
+          }
           notifyListeners();
           await _saveMasterGist();
         }

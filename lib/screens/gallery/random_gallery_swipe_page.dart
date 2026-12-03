@@ -19,6 +19,7 @@ class RandomGallerySwipePage extends StatefulWidget {
   final List<String> usernames;
   final String title;
   final bool videosOnly;
+  final String? categoryFilter;
   final List<TweetItem>? preloadedItems;
   final bool allowOpenUserGallery;
   final void Function(String deletedId, int remainingCount)? onItemDeleted;
@@ -28,6 +29,7 @@ class RandomGallerySwipePage extends StatefulWidget {
     required this.usernames,
     required this.title,
     this.videosOnly = false,
+    this.categoryFilter,
     this.preloadedItems,
     this.allowOpenUserGallery = true,
     this.onItemDeleted,
@@ -85,9 +87,14 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
     List<TweetItem> items,
     RandomDateFilter dateFilter,
   ) {
+    final catFilter = widget.categoryFilter;
+    final Iterable<TweetItem> categoryFiltered =
+        (catFilter != null && catFilter.isNotEmpty)
+        ? items.where((item) => item.category == catFilter)
+        : items;
     final Iterable<TweetItem> mediaFiltered = widget.videosOnly
-        ? items.where((item) => item.isVideo && item.videoUrl != null)
-        : items.where((item) => item.mediaUrls.isNotEmpty);
+        ? categoryFiltered.where((item) => item.isVideo && item.videoUrl != null)
+        : categoryFiltered.where((item) => item.mediaUrls.isNotEmpty);
     if (!dateFilter.isActive) return mediaFiltered.toList();
     return mediaFiltered.where(dateFilter.matchesTweet).toList();
   }
@@ -355,6 +362,7 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
           usernames: sortedUsernames,
           userGistIds: gistIds,
           initialIndex: initialIndex,
+          categoryFilter: widget.categoryFilter,
         ),
       ),
     );

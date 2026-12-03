@@ -65,6 +65,7 @@ data/.last_fetch_result_instagram.json
 data/.last_fetch_result_tiktok.json
 data/resume/
 data/.locks/
+data/classify_cache*.json
 assets/data/data.json
 assets/data/data_instagram.json
 assets/data/data_tiktok.json

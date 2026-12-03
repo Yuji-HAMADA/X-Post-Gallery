@@ -14,6 +14,7 @@ class DetailPage extends StatefulWidget {
   final int initialIndex;
   final String? username;
   final String? userGistId;
+  final bool isFilteredSubset;
   final void Function(String deletedId, int remainingCount)? onItemDeleted;
 
   const DetailPage({
@@ -22,6 +23,7 @@ class DetailPage extends StatefulWidget {
     required this.initialIndex,
     this.username,
     this.userGistId,
+    this.isFilteredSubset = false,
     this.onItemDeleted,
   });
 
@@ -117,7 +119,9 @@ class _DetailPageState extends State<DetailPage> {
       username: widget.username,
       gistId: widget.userGistId,
       allUserItems:
-          (widget.userGistId != null && widget.userGistId!.isNotEmpty)
+          (!widget.isFilteredSubset &&
+              widget.userGistId != null &&
+              widget.userGistId!.isNotEmpty)
               ? List<TweetItem>.from(_items)
               : null,
     );

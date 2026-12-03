@@ -14,12 +14,14 @@ class UserGallerySwipePage extends StatefulWidget {
   final List<String> usernames;
   final List<String?> userGistIds;
   final int initialIndex;
+  final String? categoryFilter;
 
   const UserGallerySwipePage({
     super.key,
     required this.usernames,
     required this.userGistIds,
     required this.initialIndex,
+    this.categoryFilter,
   });
 
   @override
@@ -216,6 +218,14 @@ class _UserGallerySwipePageState extends State<UserGallerySwipePage> {
     });
   }
 
+  /// [JA] カテゴリフィルタ指定時は該当カテゴリの投稿のみ抽出する（削除処理では元の全件を保持）
+  /// [EN] Filters posts by category when categoryFilter is set (full list is kept intact for deletions)
+  List<TweetItem> _visibleItemsFor(List<TweetItem> rawItems) {
+    final filter = widget.categoryFilter;
+    if (filter == null || filter.isEmpty) return rawItems;
+    return rawItems.where((item) => item.category == filter).toList();
+  }
+
   /// [JA] 現在表示中アカウントの投稿からランダム選択画面を開く（すべて / 動画のみ）
   /// [EN] Opens random selection view for the currently displayed account (all or videos only)
   Future<void> _openAccountRandomMode(
@@ -223,7 +233,7 @@ class _UserGallerySwipePageState extends State<UserGallerySwipePage> {
     required bool videosOnly,
   }) async {
     final l10n = AppLocalizations.of(context);
-    final items = _loadedItems[username] ?? const [];
+    final items = _visibleItemsFor(_loadedItems[username] ?? const []);
     final candidates = videosOnly
         ? items.where((item) => item.isVideo && item.videoUrl != null).toList()
         : items.where((item) => item.mediaUrls.isNotEmpty).toList();
@@ -304,12 +314,22 @@ class _UserGallerySwipePageState extends State<UserGallerySwipePage> {
                     ),
                   ),
             actions: [
-              if (isSelectionMode && gistId != null)
+              if (isSelectionMode && gistId != null) ...[
+                IconButton(
+                  icon: const Icon(Icons.select_all),
+                  tooltip: l10n.selectAll,
+                  onPressed: () {
+                    final visible = _visibleItemsFor(
+                      _loadedItems[username] ?? const [],
+                    );
+                    vm.selectAll(visible.map((e) => e.id));
+                  },
+                ),
                 IconButton(
                   icon: const Icon(Icons.delete, color: Colors.redAccent),
                   onPressed: () => _showDeleteConfirmDialog(username),
-                )
-              else ...[
+                ),
+              ] else ...[
                 IconButton(
                   icon: Icon(
                     vm.isPinned(username)
@@ -354,6 +374,12 @@ class _UserGallerySwipePageState extends State<UserGallerySwipePage> {
                         break;
                       case 'random_video':
                         _openAccountRandomMode(username, videosOnly: true);
+                        break;
+                      case 'select_all':
+                        final visible = _visibleItemsFor(
+                          _loadedItems[username] ?? const [],
+                        );
+                        vm.selectAll(visible.map((e) => e.id));
                         break;
                       case 'grid_columns':
                         showGridColumnsDialog(context, isAccountGallery: true);
@@ -444,6 +470,23 @@ class _UserGallerySwipePageState extends State<UserGallerySwipePage> {
                         ],
                       ),
                     ),
+                    if (_visibleItemsFor(_loadedItems[username] ?? const [])
+                        .isNotEmpty)
+                      PopupMenuItem(
+                        value: 'select_all',
+                        child: Row(
+                          children: [
+                            const Icon(Icons.select_all),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                l10n.selectAll,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     buildGridColumnsMenuItem(context),
                     buildRowHeightMenuItem(context),
                     buildRandomViewModeMenuItem(context),
@@ -490,11 +533,12 @@ class _UserGallerySwipePageState extends State<UserGallerySwipePage> {
             itemBuilder: (context, index) {
               final uname = widget.usernames[index];
               final isLoadingPage = _loading[uname] ?? false;
-              final items = _loadedItems[uname];
+              final rawItems = _loadedItems[uname];
 
-              if (isLoadingPage || items == null) {
+              if (isLoadingPage || rawItems == null) {
                 return const Center(child: CircularProgressIndicator());
               }
+              final items = _visibleItemsFor(rawItems);
               if (items.isEmpty) {
                 return Center(child: Text(l10n.noPostsFound));
               }
@@ -508,6 +552,7 @@ class _UserGallerySwipePageState extends State<UserGallerySwipePage> {
                 hasNextAccount: index < widget.usernames.length - 1,
                 username: uname,
                 userGistId: widget.userGistIds[index],
+                isFilteredSubset: widget.categoryFilter != null,
                 onItemDeleted: (deletedId, _) =>
                     _handleSingleItemDeleted(uname, deletedId),
                 onUserEmptied: () {

@@ -130,6 +130,10 @@ class AppLocalizations {
   String get tabUsers => isJapanese ? 'ユーザー' : 'Users';
   String get tabCandidate => isJapanese ? '候補' : 'Candidates';
   String get tabUnavailable => isJapanese ? '取得不可' : 'Unavailable';
+  String get tabCatReal => isJapanese ? '実写人物' : 'Real People';
+  String get tabCatAnime => isJapanese ? 'アニメ人物' : 'Anime Characters';
+  String get tabCatOther => isJapanese ? 'その他(画像)' : 'Other Media';
+  String get selectAll => isJapanese ? 'すべて選択' : 'Select all';
   String get visibleGalleriesLabel =>
       isJapanese ? '表示するギャラリー' : 'Visible galleries';
   String get alwaysVisibleLabel => isJapanese ? '常に表示' : 'Always visible';
@@ -150,6 +154,9 @@ class AppLocalizations {
       isJapanese ? '該当するアカウントはありません' : 'No other accounts yet';
   String get noUnavailableYet =>
       isJapanese ? '取得不可のアカウントはありません' : 'No unavailable accounts';
+  String get noCategoryPostsYet => isJapanese
+      ? 'このカテゴリに分類されたアカウントはまだありません'
+      : 'No classified accounts in this category yet';
   String get clearUnavailable => isJapanese ? '取得不可を解除' : 'Clear unavailable';
   String clearedUnavailableSuccess(String username) => isJapanese
       ? '@$username の取得不可を解除しました'

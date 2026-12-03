@@ -12,6 +12,7 @@ class TweetItem {
   final List<String> videoUrls;
   final String? videoThumbnailUrl;
   final bool isPinned;
+  final String? category;
 
   const TweetItem({
     required this.id,
@@ -23,6 +24,7 @@ class TweetItem {
     this.videoUrls = const [],
     this.videoThumbnailUrl,
     this.isPinned = false,
+    this.category,
   });
 
   bool get isVideo => videoUrls.isNotEmpty;
@@ -130,6 +132,9 @@ class TweetItem {
       videoThumbnailUrl: videoThumb ?? json['thumbnail_url']?.toString(),
       isPinned:
           json['is_pinned'] == true || json['tweet']?['is_pinned'] == true,
+      category: (json['cat'] as String?)?.isNotEmpty == true
+          ? json['cat'] as String
+          : null,
     );
   }
 
@@ -223,6 +228,7 @@ class TweetItem {
     List<String>? videoUrls,
     String? videoThumbnailUrl,
     bool? isPinned,
+    String? category,
   }) {
     return TweetItem(
       id: id ?? this.id,
@@ -234,6 +240,7 @@ class TweetItem {
       videoUrls: videoUrls ?? this.videoUrls,
       videoThumbnailUrl: videoThumbnailUrl ?? this.videoThumbnailUrl,
       isPinned: isPinned ?? this.isPinned,
+      category: category ?? this.category,
     );
   }
 
@@ -246,6 +253,7 @@ class TweetItem {
     if (videoUrl != null) 'video_url': videoUrl,
     if (videoUrls.isNotEmpty) 'video_urls': videoUrls,
     if (isPinned) 'is_pinned': true,
+    if (category != null && category!.isNotEmpty) 'cat': category,
   };
 
   /// [JA] マスターGist代表ツイート用（スリム形式: username + 先頭1枚のみ）
