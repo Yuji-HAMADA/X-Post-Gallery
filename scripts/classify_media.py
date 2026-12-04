@@ -315,12 +315,13 @@ def evaluate_grouping_quality(account_cat_counts, margins):
     }
 
 
-def patch_gist_file(gid, filename, data, session=None, max_retries=4):
+def patch_gist_file(gid, filename, data, session=None, max_retries=2):
     """
     [JA] GitHub Gist の指定ファイルを更新する。GITHUB_TOKEN/GH_TOKEN がある場合は
-         REST API PATCH (keep-alive) で更新し、429 / secondary rate limit (403) / 5xx は
-         Retry-After または 60s 単位のバックオフで自動リトライする。
-    [EN] Updates a GitHub Gist file via REST API PATCH with rate-limit-aware backoff, falling back to gh CLI.
+         REST API PATCH (keep-alive) で更新し、一時的な 429 / 5xx はリトライする。
+         Gist 編集の二次レート制限 (約100件/時間) に当たった場合は呼び出し元が即中断して
+         ウィンドウ回復待ちできるようエラー文字列を返す。
+    [EN] Updates a GitHub Gist file via REST API PATCH with bounded retry, falling back to gh CLI.
     """
     content_str = json.dumps(data, ensure_ascii=False, indent=2)
     token = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
@@ -347,11 +348,10 @@ def patch_gist_file(gid, filename, data, session=None, max_retries=4):
                     )
                     if is_rate_limit:
                         retry_after = r.headers.get("Retry-After")
-                        backoff_schedule = (60.0, 180.0, 300.0, 600.0)
                         wait_s = (
                             float(retry_after)
                             if (retry_after and retry_after.isdigit())
-                            else backoff_schedule[min(attempt, len(backoff_schedule) - 1)]
+                            else 30.0
                         )
                         if attempt < max_retries:
                             print(
@@ -360,6 +360,7 @@ def patch_gist_file(gid, filename, data, session=None, max_retries=4):
                             )
                             time.sleep(wait_s)
                             continue
+                        return False, f"RATE_LIMIT: {last_err}"
                     elif r.status_code in (500, 502, 503, 504):
                         if attempt < max_retries:
                             time.sleep(min(30.0, 2.0 ** (attempt + 1)))
@@ -402,8 +403,9 @@ def apply_categories_to_gists(
     targets,
     post_results,
     apply_workers=1,
-    apply_delay=1.2,
+    apply_delay=1.5,
     skip_refetch=False,
+    max_child_gists=0,
 ):
     """分類結果を子 Gist の各投稿 (cat) と Master Gist の user_gists (cats, cat_thumbs) へ安全に書き込む"""
     # 対象子Gistごとにユーザー一覧をまとめる
@@ -415,10 +417,12 @@ def apply_categories_to_gists(
     user_meta_lock = threading.Lock()
     updated_child_count = 0
     failed_child_count = 0
+    rate_limit_stopped = False
     total_gids = len(gid_to_users)
     mode_label = "Patching (skip-refetch)" if skip_refetch else "Re-fetching & patching"
     workers = max(1, min(int(apply_workers), max(total_gids, 1)))
-    print(f"☁️ {mode_label} {total_gids} child Gist(s) (workers={workers}, delay={apply_delay}s)...")
+    cap_label = f", cap={max_child_gists}" if max_child_gists > 0 else ""
+    print(f"☁️ {mode_label} {total_gids} child Gist(s) (workers={workers}, delay={apply_delay}s{cap_label})...")
 
     t_apply = time.time()
     api_sess = create_http_session(pool_size=max(workers + 2, 4))
@@ -435,7 +439,7 @@ def apply_categories_to_gists(
                 print(f"⚠️ Failed re-fetching child Gist {gid}: {e}", file=sys.stderr)
                 ginfo = gist_cache.get(gid)
                 if not ginfo:
-                    return False, True
+                    return False, True, False
                 fresh_fn, fresh_data = ginfo["filename"], ginfo["data"]
 
         changed = False
@@ -460,7 +464,8 @@ def apply_categories_to_gists(
             if not ok:
                 # 子Gist更新が失敗した場合、Master Gist に cats を登録しない（不整合防止）
                 print(f"⚠️ Failed to update child Gist {gid}: {err}", file=sys.stderr)
-                return False, True
+                is_rl = err.startswith("RATE_LIMIT:") or "rate limit" in err.lower()
+                return False, True, is_rl
             if apply_delay > 0:
                 time.sleep(apply_delay)
 
@@ -468,12 +473,18 @@ def apply_categories_to_gists(
             with user_meta_lock:
                 user_meta_map.update(local_meta)
 
-        return changed, False
+        return changed, False, False
 
     try:
         if workers == 1:
             for idx, (gid, usernames) in enumerate(gid_to_users.items(), 1):
-                updated, failed = _process_one_gist(gid, usernames)
+                if max_child_gists > 0 and updated_child_count >= max_child_gists:
+                    print(
+                        f"⏸️ Reached --max-child-gists cap ({max_child_gists}) to stay within "
+                        "GitHub's ~100 Gist edits/hour secondary limit. Committing progress to Master Gist."
+                    )
+                    break
+                updated, failed, is_rl = _process_one_gist(gid, usernames)
                 if updated:
                     updated_child_count += 1
                 if failed:
@@ -484,6 +495,14 @@ def apply_categories_to_gists(
                         f"  [{idx}/{total_gids}] child Gists processed "
                         f"(updated={updated_child_count}, failed={failed_child_count}, {elapsed:.1f}s)."
                     )
+                if is_rl:
+                    rate_limit_stopped = True
+                    print(
+                        "🛑 Hit GitHub Gist-edit secondary rate limit (~100 edits/hour). "
+                        "Stopping remaining child Gist PATCHes now and committing completed updates to Master Gist.",
+                        file=sys.stderr,
+                    )
+                    break
         else:
             with ThreadPoolExecutor(max_workers=workers) as ex:
                 futs = {
@@ -491,11 +510,13 @@ def apply_categories_to_gists(
                     for gid, usernames in gid_to_users.items()
                 }
                 for idx, fut in enumerate(as_completed(futs), 1):
-                    updated, failed = fut.result()
+                    updated, failed, is_rl = fut.result()
                     if updated:
                         updated_child_count += 1
                     if failed:
                         failed_child_count += 1
+                    if is_rl:
+                        rate_limit_stopped = True
                     if idx % 20 == 0 or idx == total_gids:
                         elapsed = max(time.time() - t_apply, 0.001)
                         print(
@@ -504,6 +525,11 @@ def apply_categories_to_gists(
                         )
     finally:
         api_sess.close()
+
+    print(
+        f"📌 Child Gist summary: updated={updated_child_count}, "
+        f"failed={failed_child_count}, rate_limit_stopped={rate_limit_stopped}"
+    )
 
     # Master Gist の user_gists に cats / cat_thumbs を反映（最新 Master を再フェッチして競合防止）
     fresh_filename, fresh_master = fetch_gist_data(master_gist_id)
@@ -694,7 +720,8 @@ def parse_args():
     p.add_argument("--batch-size", type=int, default=48)
     p.add_argument("--workers", type=int, default=32)
     p.add_argument("--apply-workers", type=int, default=1, help="Parallel workers for patching child Gists (default: 1 to avoid GitHub secondary rate limits)")
-    p.add_argument("--apply-delay", type=float, default=2.5, help="Delay seconds between child Gist PATCH requests (default: 2.5)")
+    p.add_argument("--apply-delay", type=float, default=1.5, help="Delay seconds between child Gist PATCH requests (default: 1.5)")
+    p.add_argument("--max-child-gists", type=int, default=0, help="Max child Gist PATCHes per run (0 = unlimited; e.g. 90 to stay under GitHub's ~100 Gist edits/hour limit)")
     p.add_argument("--skip-refetch", action="store_true", help="Skip re-fetching child Gists before patching (safe when crawler is stopped)")
     p.add_argument("--cache-save-interval", type=float, default=30.0, help="Seconds between cache file flushes")
     p.add_argument("--cache-file", default=None)
@@ -889,6 +916,7 @@ def main():
             apply_workers=args.apply_workers,
             apply_delay=args.apply_delay,
             skip_refetch=args.skip_refetch,
+            max_child_gists=args.max_child_gists,
         )
     else:
         print("🔍 Dry-run mode: no Gists were modified. Pass --apply to write results.")
