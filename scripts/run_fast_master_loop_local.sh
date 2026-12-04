@@ -258,6 +258,17 @@ while true; do
       echo "⚠️ Warning: sync_favorites.py exited with code $SYNC_RC. Proceeding with existing Slot 0 queue."
     fi
 
+    # X フォロー中アカウント一覧の定期自動同期（デフォルト 6 時間ごと、別ファイル following.json のみ更新）
+    if [[ "${PLATFORM:-x}" == "x" ]]; then
+      set +e
+      "$PYTHON_BIN" "$SCRIPT_DIR/sync_x_following.py" --min-interval-hours 6
+      FOLLOW_RC=$?
+      set -e
+      if [[ "$FOLLOW_RC" -ne 0 ]]; then
+        echo "⚠️ Warning: sync_x_following.py exited with code $FOLLOW_RC. Proceeding with crawl."
+      fi
+    fi
+
     UNFAV_ARGS=()
     if [[ "$UNFAVORITE_STALE_DAYS" != "0" && "$UNFAVORITE_STALE_DAYS" != "0.0" ]]; then
       UNFAV_ARGS=(--unfavorite-stale-days "$UNFAVORITE_STALE_DAYS")

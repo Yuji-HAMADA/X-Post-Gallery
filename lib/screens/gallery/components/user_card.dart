@@ -69,6 +69,7 @@ class UserCardsGrid extends StatelessWidget {
           thumbItem: thumbItem,
           isFavorite: forceFavorite || favoriteUsers.contains(username),
           isPinned: isPinned,
+          isFollowing: vm.isFollowing(username),
           columnCount: columnCount,
           hasVideo: hasVideo,
           onTap: () => onUserTap(username, scopeUsernames),
@@ -86,6 +87,7 @@ class UserCard extends StatelessWidget {
   final TweetItem thumbItem;
   final bool isFavorite;
   final bool isPinned;
+  final bool isFollowing;
   final int? columnCount;
   final bool? hasVideo;
   final VoidCallback onTap;
@@ -98,6 +100,7 @@ class UserCard extends StatelessWidget {
     required this.thumbItem,
     required this.isFavorite,
     this.isPinned = false,
+    this.isFollowing = false,
     this.columnCount,
     this.hasVideo,
     required this.onTap,
@@ -179,6 +182,25 @@ class UserCard extends StatelessWidget {
               ),
             ),
           ),
+          // 左下: フォロー中マーク（X フォロー中アカウントのみ表示）
+          if (isFollowing)
+            Positioned(
+              bottom: 22,
+              left: 2,
+              child: Container(
+                key: ValueKey('following_badge_$username'),
+                padding: const EdgeInsets.all(3),
+                decoration: const BoxDecoration(
+                  color: Colors.black38,
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(
+                  Icons.how_to_reg,
+                  color: Colors.lightBlueAccent,
+                  size: 16,
+                ),
+              ),
+            ),
           Positioned(
             bottom: 0,
             left: 0,

@@ -15,10 +15,12 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import io
 import json
 import os
+import queue
 import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
@@ -313,6 +315,84 @@ def evaluate_grouping_quality(account_cat_counts, margins):
     }
 
 
+def patch_gist_file(gid, filename, data, session=None, max_retries=4):
+    """
+    [JA] GitHub Gist の指定ファイルを更新する。GITHUB_TOKEN/GH_TOKEN がある場合は
+         REST API PATCH (keep-alive) で更新し、429 / secondary rate limit (403) / 5xx は
+         Retry-After または 60s 単位のバックオフで自動リトライする。
+    [EN] Updates a GitHub Gist file via REST API PATCH with rate-limit-aware backoff, falling back to gh CLI.
+    """
+    content_str = json.dumps(data, ensure_ascii=False, indent=2)
+    token = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
+    if token:
+        sess = session or create_http_session(pool_size=4)
+        own_sess = session is None
+        url = f"https://api.github.com/gists/{gid}"
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+        payload = {"files": {filename: {"content": content_str}}}
+        last_err = ""
+        try:
+            for attempt in range(max_retries + 1):
+                try:
+                    r = sess.patch(url, headers=headers, json=payload, timeout=60)
+                    if 200 <= r.status_code < 300:
+                        return True, ""
+                    last_err = f"HTTP {r.status_code}: {r.text[:200]}"
+                    is_rate_limit = r.status_code == 429 or (
+                        r.status_code == 403 and "rate limit" in r.text.lower()
+                    )
+                    if is_rate_limit:
+                        retry_after = r.headers.get("Retry-After")
+                        backoff_schedule = (60.0, 180.0, 300.0, 600.0)
+                        wait_s = (
+                            float(retry_after)
+                            if (retry_after and retry_after.isdigit())
+                            else backoff_schedule[min(attempt, len(backoff_schedule) - 1)]
+                        )
+                        if attempt < max_retries:
+                            print(
+                                f"⏳ GitHub secondary rate limit on {gid}. Waiting {wait_s:.0f}s (retry {attempt + 1}/{max_retries})...",
+                                file=sys.stderr,
+                            )
+                            time.sleep(wait_s)
+                            continue
+                    elif r.status_code in (500, 502, 503, 504):
+                        if attempt < max_retries:
+                            time.sleep(min(30.0, 2.0 ** (attempt + 1)))
+                            continue
+                    return False, last_err
+                except Exception as e:
+                    last_err = str(e)
+                    if attempt < max_retries:
+                        time.sleep(min(30.0, 2.0 ** (attempt + 1)))
+                        continue
+                    return False, last_err
+        finally:
+            if own_sess:
+                sess.close()
+        return False, last_err
+
+    fd, tmp = tempfile.mkstemp(suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content_str)
+        res = subprocess.run(
+            ["gh", "gist", "edit", gid, "-f", filename, tmp],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode != 0:
+            return False, res.stderr.strip()
+        return True, ""
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
 def apply_categories_to_gists(
     platform,
     master_gist_id,
@@ -321,6 +401,9 @@ def apply_categories_to_gists(
     gist_cache,
     targets,
     post_results,
+    apply_workers=1,
+    apply_delay=1.2,
+    skip_refetch=False,
 ):
     """分類結果を子 Gist の各投稿 (cat) と Master Gist の user_gists (cats, cat_thumbs) へ安全に書き込む"""
     # 対象子Gistごとにユーザー一覧をまとめる
@@ -329,22 +412,34 @@ def apply_categories_to_gists(
         gid_to_users.setdefault(gid, []).append(username)
 
     user_meta_map = {}
+    user_meta_lock = threading.Lock()
     updated_child_count = 0
+    failed_child_count = 0
     total_gids = len(gid_to_users)
-    print(f"☁️ Re-fetching & patching {total_gids} child Gist(s) safely...")
+    mode_label = "Patching (skip-refetch)" if skip_refetch else "Re-fetching & patching"
+    workers = max(1, min(int(apply_workers), max(total_gids, 1)))
+    print(f"☁️ {mode_label} {total_gids} child Gist(s) (workers={workers}, delay={apply_delay}s)...")
 
-    for idx, (gid, usernames) in enumerate(gid_to_users.items(), 1):
-        # 長時間推論中にクロールされた新規ポストを消さないよう、書き込み直前に最新の子Gistを再取得する
-        try:
-            fresh_fn, fresh_data = fetch_gist_data(gid)
-        except Exception as e:
-            print(f"⚠️ Failed re-fetching child Gist {gid}: {e}", file=sys.stderr)
-            ginfo = gist_cache.get(gid)
-            if not ginfo:
-                continue
+    t_apply = time.time()
+    api_sess = create_http_session(pool_size=max(workers + 2, 4))
+
+    def _process_one_gist(gid, usernames):
+        if skip_refetch and gid in gist_cache:
+            ginfo = gist_cache[gid]
             fresh_fn, fresh_data = ginfo["filename"], ginfo["data"]
+        else:
+            # 長時間推論中にクロールされた新規ポストを消さないよう、書き込み直前に最新の子Gistを再取得する
+            try:
+                fresh_fn, fresh_data = fetch_gist_data(gid)
+            except Exception as e:
+                print(f"⚠️ Failed re-fetching child Gist {gid}: {e}", file=sys.stderr)
+                ginfo = gist_cache.get(gid)
+                if not ginfo:
+                    return False, True
+                fresh_fn, fresh_data = ginfo["filename"], ginfo["data"]
 
         changed = False
+        local_meta = {}
         for username in usernames:
             tweets = get_user_tweets(fresh_data, username)
             if not tweets:
@@ -358,27 +453,57 @@ def apply_categories_to_gists(
                     changed = True
             cats, cat_thumbs = compute_account_category_metadata(tweets, post_results)
             if cats:
-                user_meta_map[username] = (cats, cat_thumbs)
+                local_meta[username] = (cats, cat_thumbs)
 
         if changed:
-            fd, tmp = tempfile.mkstemp(suffix=".json")
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    json.dump(fresh_data, f, ensure_ascii=False, indent=2)
-                res = subprocess.run(
-                    ["gh", "gist", "edit", gid, "-f", fresh_fn, tmp],
-                    capture_output=True,
-                    text=True,
-                )
-                if res.returncode != 0:
-                    print(f"⚠️ Failed to update child Gist {gid}: {res.stderr.strip()}", file=sys.stderr)
-                else:
+            ok, err = patch_gist_file(gid, fresh_fn, fresh_data, session=api_sess)
+            if not ok:
+                # 子Gist更新が失敗した場合、Master Gist に cats を登録しない（不整合防止）
+                print(f"⚠️ Failed to update child Gist {gid}: {err}", file=sys.stderr)
+                return False, True
+            if apply_delay > 0:
+                time.sleep(apply_delay)
+
+        if local_meta:
+            with user_meta_lock:
+                user_meta_map.update(local_meta)
+
+        return changed, False
+
+    try:
+        if workers == 1:
+            for idx, (gid, usernames) in enumerate(gid_to_users.items(), 1):
+                updated, failed = _process_one_gist(gid, usernames)
+                if updated:
                     updated_child_count += 1
-            finally:
-                if os.path.exists(tmp):
-                    os.unlink(tmp)
-        if idx % 20 == 0 or idx == total_gids:
-            print(f"  [{idx}/{total_gids}] child Gists processed (updated={updated_child_count}).")
+                if failed:
+                    failed_child_count += 1
+                if idx % 20 == 0 or idx == total_gids:
+                    elapsed = max(time.time() - t_apply, 0.001)
+                    print(
+                        f"  [{idx}/{total_gids}] child Gists processed "
+                        f"(updated={updated_child_count}, failed={failed_child_count}, {elapsed:.1f}s)."
+                    )
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                futs = {
+                    ex.submit(_process_one_gist, gid, usernames): gid
+                    for gid, usernames in gid_to_users.items()
+                }
+                for idx, fut in enumerate(as_completed(futs), 1):
+                    updated, failed = fut.result()
+                    if updated:
+                        updated_child_count += 1
+                    if failed:
+                        failed_child_count += 1
+                    if idx % 20 == 0 or idx == total_gids:
+                        elapsed = max(time.time() - t_apply, 0.001)
+                        print(
+                            f"  [{idx}/{total_gids}] child Gists processed "
+                            f"(updated={updated_child_count}, failed={failed_child_count}, {elapsed:.1f}s)."
+                        )
+    finally:
+        api_sess.close()
 
     # Master Gist の user_gists に cats / cat_thumbs を反映（最新 Master を再フェッチして競合防止）
     fresh_filename, fresh_master = fetch_gist_data(master_gist_id)
@@ -422,16 +547,156 @@ def apply_categories_to_gists(
         print("ℹ️ Master Gist category metadata unchanged.")
 
 
+def run_classification_pipeline(
+    work_items,
+    classify_batch_fn,
+    cache,
+    *,
+    batch_size=48,
+    workers=32,
+    download_fn=None,
+    cache_path=None,
+    cache_save_interval=30.0,
+    log_every=500,
+):
+    """
+    [JA] ダウンロード・前処理（複数ワーカースレッド）と GPU 推論（メインスレッド）を
+         有界キューで並列パイプライン実行する。チャンク待ちバリアを排除し、キャッシュ保存も
+         時間/件数ベースで間引くことで GPU 稼働率を最大化する。
+    [EN] Producer-consumer pipeline overlapping HTTP download/preprocessing with GPU batch inference.
+    """
+    total = len(work_items)
+    if total == 0:
+        return 0
+
+    t_start = time.time()
+    last_save_time = t_start
+    unsaved_updates = 0
+    processed = 0
+    failed_downloads = 0
+    next_log_at = log_every
+
+    item_iter = iter(work_items)
+    iter_lock = threading.Lock()
+    stop_event = threading.Event()
+    result_queue = queue.Queue(maxsize=max(batch_size * 4, 128))
+    sentinel = object()
+
+    num_workers = max(1, min(int(workers), total))
+
+    def _worker():
+        sess = create_http_session(pool_size=4) if download_fn is None else None
+        fn = download_fn or download_and_preprocess
+        try:
+            while not stop_event.is_set():
+                with iter_lock:
+                    try:
+                        _, tid, url = next(item_iter)
+                    except StopIteration:
+                        break
+                try:
+                    res = fn(sess, tid, url)
+                except Exception as e:
+                    res = (tid, None, str(e))
+                while not stop_event.is_set():
+                    try:
+                        result_queue.put(res, timeout=0.5)
+                        break
+                    except queue.Full:
+                        continue
+        finally:
+            if sess is not None:
+                sess.close()
+            while True:
+                try:
+                    result_queue.put(sentinel, timeout=0.5)
+                    break
+                except queue.Full:
+                    if stop_event.is_set():
+                        break
+
+    threads = [threading.Thread(target=_worker, daemon=True) for _ in range(num_workers)]
+    for th in threads:
+        th.start()
+
+    pending = []
+
+    def _flush_batch():
+        nonlocal unsaved_updates, last_save_time
+        if not pending:
+            return
+        batch_arr = np.stack([x[1] for x in pending], axis=0)
+        preds = classify_batch_fn(batch_arr)
+        for (tid, _), pred in zip(pending, preds):
+            cache[tid] = pred
+        unsaved_updates += len(pending)
+        pending.clear()
+        now = time.time()
+        if cache_path and unsaved_updates > 0 and (
+            unsaved_updates >= 2000 or (now - last_save_time) >= cache_save_interval
+        ):
+            save_cache(cache_path, cache)
+            unsaved_updates = 0
+            last_save_time = now
+
+    finished_workers = 0
+    try:
+        while finished_workers < num_workers:
+            item = result_queue.get()
+            if item is sentinel:
+                finished_workers += 1
+                continue
+            tid, arr, err = item
+            processed += 1
+            if arr is not None:
+                pending.append((tid, arr))
+                if len(pending) >= batch_size:
+                    _flush_batch()
+            else:
+                failed_downloads += 1
+
+            if processed >= next_log_at or processed == total:
+                elapsed = max(time.time() - t_start, 0.001)
+                rate = processed / elapsed
+                print(
+                    f"  [{processed}/{total}] {rate:.1f} posts/s "
+                    f"(failed={failed_downloads}, q={result_queue.qsize()})"
+                )
+                while next_log_at <= processed:
+                    next_log_at += log_every
+
+        _flush_batch()
+    except KeyboardInterrupt:
+        stop_event.set()
+        if cache_path and unsaved_updates > 0:
+            save_cache(cache_path, cache)
+        raise
+    finally:
+        stop_event.set()
+        for th in threads:
+            th.join(timeout=2.0)
+
+    if cache_path and unsaved_updates > 0:
+        save_cache(cache_path, cache)
+
+    return failed_downloads
+
+
 def parse_args():
     p = argparse.ArgumentParser(
         description="Classify Gist posts into real / anime / other using SigLIP 2 ONNX"
     )
     p.add_argument("--platform", default="x", choices=["x", "instagram", "tiktok"])
-    p.add_argument("--scope", default="pinned", choices=["pinned", "favorites"])
+    p.add_argument("--scope", default="pinned", choices=["pinned", "favorites", "users"])
+    p.add_argument("--skip-classified", action="store_true", help="Skip accounts that already have cats in Master Gist")
     p.add_argument("--sample-per-account", type=int, default=0, help="Limit posts per account (0 = all)")
     p.add_argument("--max-accounts", type=int, default=0, help="Limit number of accounts (0 = all)")
-    p.add_argument("--batch-size", type=int, default=32)
-    p.add_argument("--workers", type=int, default=16)
+    p.add_argument("--batch-size", type=int, default=48)
+    p.add_argument("--workers", type=int, default=32)
+    p.add_argument("--apply-workers", type=int, default=1, help="Parallel workers for patching child Gists (default: 1 to avoid GitHub secondary rate limits)")
+    p.add_argument("--apply-delay", type=float, default=2.5, help="Delay seconds between child Gist PATCH requests (default: 2.5)")
+    p.add_argument("--skip-refetch", action="store_true", help="Skip re-fetching child Gists before patching (safe when crawler is stopped)")
+    p.add_argument("--cache-save-interval", type=float, default=30.0, help="Seconds between cache file flushes")
     p.add_argument("--cache-file", default=None)
     p.add_argument("--report-json", default=None)
     p.add_argument("--force", action="store_true", help="Ignore existing cat / cache and re-classify")
@@ -445,20 +710,29 @@ def main():
     load_env_defaults()
     platform = normalize_platform(args.platform)
     master_id, fav_id = resolve_platform_gists(platform)
-    if not master_id or not fav_id:
-        print("❌ Error: MASTER_GIST_ID and FAVORITE_GIST_ID are required.", file=sys.stderr)
+    needs_favorites = args.scope in ("pinned", "favorites")
+    if not master_id or (needs_favorites and not fav_id):
+        print("❌ Error: MASTER_GIST_ID (and FAVORITE_GIST_ID for pinned/favorites) are required.", file=sys.stderr)
         sys.exit(1)
 
     cache_path = args.cache_file or os.path.join("data", f"classify_cache_{platform}.json")
     cache = {} if args.force else load_cache(cache_path)
 
-    print(f"🚀 Loading Master Gist & Favorites (platform={platform}, scope={args.scope}, apply={args.apply})...")
+    print(
+        f"🚀 Loading Master Gist (platform={platform}, scope={args.scope}, "
+        f"skip_classified={args.skip_classified}, apply={args.apply})..."
+    )
     master_filename, master_data = fetch_gist_data(master_id)
-    fav_data = fetch_favorites_json(fav_id)
-    targets = resolve_target_accounts(master_data, fav_data, scope=args.scope)
-    if args.max_accounts > 0:
-        targets = targets[: args.max_accounts]
-    print(f"📋 Target accounts: {len(targets)}")
+    fav_data = fetch_favorites_json(fav_id) if needs_favorites else None
+    all_targets = resolve_target_accounts(
+        master_data,
+        fav_data,
+        scope=args.scope,
+        skip_classified=args.skip_classified,
+    )
+    total_remaining = len(all_targets)
+    targets = all_targets[: args.max_accounts] if args.max_accounts > 0 else all_targets
+    print(f"📋 Target accounts: {len(targets)} (remaining in scope: {total_remaining})")
 
     unique_gids = list(dict.fromkeys(gid for _, gid in targets))
     print(f"📥 Fetching {len(unique_gids)} unique child Gist(s)...")
@@ -568,40 +842,15 @@ def main():
         clf = Siglip2OnnxClassifier()
         print(f"✅ Model ready. Providers: {clf.active_providers}")
 
-        http_sess = create_http_session(pool_size=max(args.workers + 4, 16))
-        processed = 0
-        chunk_size = max(args.batch_size * 4, 64)
-
-        for offset in range(0, len(work_items), chunk_size):
-            chunk = work_items[offset : offset + chunk_size]
-            downloaded = []
-            with ThreadPoolExecutor(max_workers=args.workers) as ex:
-                futs = [
-                    ex.submit(download_and_preprocess, http_sess, tid, url)
-                    for _, tid, url in chunk
-                ]
-                for fut in as_completed(futs):
-                    tid, arr, err = fut.result()
-                    if arr is not None:
-                        downloaded.append((tid, arr))
-                    else:
-                        failed_downloads += 1
-
-            for b in range(0, len(downloaded), args.batch_size):
-                sub = downloaded[b : b + args.batch_size]
-                batch_arr = np.stack([x[1] for x in sub], axis=0)
-                preds = clf.classify_batch(batch_arr)
-                for (tid, _), pred in zip(sub, preds):
-                    cache[tid] = pred
-
-            processed += len(chunk)
-            elapsed = max(time.time() - t_start, 0.001)
-            rate = processed / elapsed
-            if processed % (chunk_size * 2) == 0 or processed == len(work_items):
-                print(f"  [{processed}/{len(work_items)}] {rate:.1f} posts/s (failed={failed_downloads})")
-                save_cache(cache_path, cache)
-
-        save_cache(cache_path, cache)
+        failed_downloads = run_classification_pipeline(
+            work_items,
+            clf.classify_batch,
+            cache,
+            batch_size=args.batch_size,
+            workers=args.workers,
+            cache_path=cache_path,
+            cache_save_interval=args.cache_save_interval,
+        )
 
     # 集計・品質評価
     account_cat_counts = {}
@@ -637,6 +886,9 @@ def main():
             gist_cache,
             targets,
             cache,
+            apply_workers=args.apply_workers,
+            apply_delay=args.apply_delay,
+            skip_refetch=args.skip_refetch,
         )
     else:
         print("🔍 Dry-run mode: no Gists were modified. Pass --apply to write results.")

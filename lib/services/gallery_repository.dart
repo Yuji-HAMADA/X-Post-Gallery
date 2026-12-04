@@ -39,6 +39,7 @@ class GalleryRepository {
   static const String _keyCachedUpdatedAt = 'cached_updated_at';
   static const String _keyFavoriteUsers = 'favorite_users';
   static const String _keyManuallyAddedFavorites = 'manually_added_favorites';
+  static const String _keyFollowingUsers = 'following_users';
   static const String _keyFavoritesGistId = 'favorites_gist_id';
   static const String _keyUserPriorities = 'user_priorities';
   static const String _keyGridColumnCount = 'gallery_grid_column_count';
@@ -483,6 +484,26 @@ class GalleryRepository {
     await prefs.setStringList(
       _scopedKey(_keyManuallyAddedFavorites),
       users.map((u) => u.toLowerCase()).toSet().toList(),
+    );
+  }
+
+  /// [JA] キャッシュ済みフォロー中ユーザー（小文字正規化）を読み込む
+  /// [EN] Loads cached following usernames (lowercased) from SharedPreferences
+  Future<Set<String>> loadFollowingUsers() async {
+    final prefs = await SharedPreferences.getInstance();
+    return (prefs.getStringList(_scopedKey(_keyFollowingUsers)) ?? [])
+        .map((u) => u.toLowerCase())
+        .where((u) => u.isNotEmpty)
+        .toSet();
+  }
+
+  /// [JA] フォロー中ユーザー（小文字正規化）をローカル SharedPreferences に保存する
+  /// [EN] Saves following usernames (lowercased) to SharedPreferences
+  Future<void> saveFollowingUsers(Set<String> users) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(
+      _scopedKey(_keyFollowingUsers),
+      users.map((u) => u.toLowerCase()).where((u) => u.isNotEmpty).toSet().toList(),
     );
   }
 

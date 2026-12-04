@@ -71,6 +71,24 @@ class TestClassifyMedia(unittest.TestCase):
         favs = cm.resolve_target_accounts(master_data, fav_data, scope="favorites")
         self.assertEqual(favs, [("Alice", "g1"), ("Carol", "g3")])
 
+    def test_resolve_target_accounts_users_and_skip_classified(self):
+        master_data = {
+            "user_gists": {
+                "Alice": {"gist_id": "g1", "cats": ["real"]},
+                "Bob": {"gist_id": "g2", "is_unavailable": True},
+                "Cand": {"gist_id": "g3", "is_candidate": True},
+                "Carol": "g4",
+                "Dave": {"gist_id": "g5", "cats": []},
+            }
+        }
+        users_all = cm.resolve_target_accounts(master_data, None, scope="users")
+        self.assertEqual(users_all, [("Alice", "g1"), ("Carol", "g4"), ("Dave", "g5")])
+
+        users_unclassified = cm.resolve_target_accounts(
+            master_data, None, scope="users", skip_classified=True
+        )
+        self.assertEqual(users_unclassified, [("Carol", "g4"), ("Dave", "g5")])
+
     def test_evaluate_grouping_quality(self):
         acc_counts = {
             "u_pure_real": Counter({"real": 19, "other": 1}),          # 95% -> pure, other is 5% (<10%)
@@ -174,6 +192,144 @@ class TestClassifyMedia(unittest.TestCase):
             updated["user_gists"]["Bob"]["cat_thumbs"],
             {"anime": "https://example.com/a.jpg"},
         )
+
+    def test_run_classification_pipeline_batches_and_counts_failures(self):
+        work_items = [("u1", f"id_{i}", f"https://example.com/{i}.jpg") for i in range(10)]
+        cache = {}
+        batch_sizes = []
+
+        def fake_download(_sess, tid, url):
+            if tid in ("id_2", "id_7"):
+                return tid, None, "HTTP 404"
+            return tid, np.zeros((3, 4, 4), dtype=np.float32), None
+
+        def fake_classify(batch_arr):
+            batch_sizes.append(batch_arr.shape[0])
+            return [
+                {"cat": "real", "margin": 0.05, "scores": {"real": 0.1, "anime": 0.0, "other": 0.0}}
+                for _ in range(batch_arr.shape[0])
+            ]
+
+        failed = cm.run_classification_pipeline(
+            work_items,
+            fake_classify,
+            cache,
+            batch_size=3,
+            workers=4,
+            download_fn=fake_download,
+            cache_path=None,
+            log_every=100,
+        )
+        self.assertEqual(failed, 2)
+        self.assertEqual(len(cache), 8)
+        self.assertNotIn("id_2", cache)
+        self.assertNotIn("id_7", cache)
+        # 8件が batch_size=3 -> [3, 3, 2] に分割されること
+        self.assertEqual(batch_sizes, [3, 3, 2])
+
+    def test_patch_gist_file_uses_rest_api_and_retries_on_429(self):
+        calls = []
+
+        class _Resp:
+            def __init__(self, status_code, text="", headers=None):
+                self.status_code = status_code
+                self.text = text
+                self.headers = headers or {}
+
+        class _Sess:
+            def patch(self, url, headers=None, json=None, timeout=60):
+                calls.append((url, headers, json))
+                if len(calls) == 1:
+                    return _Resp(429, "rate limit", headers={"Retry-After": "0"})
+                return _Resp(200, "{}")
+
+        orig_tok = os.environ.get("GITHUB_TOKEN")
+        os.environ["GITHUB_TOKEN"] = "dummy_token"
+        try:
+            ok, err = cm.patch_gist_file("g123", "data.json", {"users": {}}, session=_Sess())
+        finally:
+            if orig_tok is None:
+                os.environ.pop("GITHUB_TOKEN", None)
+            else:
+                os.environ["GITHUB_TOKEN"] = orig_tok
+
+        self.assertTrue(ok)
+        self.assertEqual(err, "")
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(calls[0][0].endswith("/gists/g123"))
+
+    def test_apply_skips_master_cats_when_child_patch_fails(self):
+        written_master = {}
+        orig_patch = cm.patch_gist_file
+        orig_fetch = cm.fetch_gist_data
+        orig_validate = cm.validate_master_gist_update
+        orig_write = cm.write_master_gist_safely
+
+        def fake_patch(gid, filename, data, session=None):
+            if gid == "g_fail":
+                return False, "HTTP 403 rate limit"
+            return True, ""
+
+        master_payload = {
+            "user_screen_name": "x_master",
+            "user_gists": {
+                "OkUser": {"gist_id": "g_ok", "priority_updated_at": 0},
+                "FailUser": {"gist_id": "g_fail", "priority_updated_at": 0},
+            },
+            "tweets": [],
+        }
+
+        cm.patch_gist_file = fake_patch
+        cm.fetch_gist_data = lambda gid: ("data.json", master_payload)
+        cm.validate_master_gist_update = lambda init, final, platform="x": (True, "")
+        cm.write_master_gist_safely = lambda gid, fn, data, path: written_master.update(data)
+
+        try:
+            gist_cache = {
+                "g_ok": {
+                    "filename": "data.json",
+                    "data": {
+                        "users": {
+                            "OkUser": {
+                                "tweets": [{"id_str": "t1", "media_urls": ["https://example.com/1.jpg"]}]
+                            }
+                        }
+                    },
+                },
+                "g_fail": {
+                    "filename": "data.json",
+                    "data": {
+                        "users": {
+                            "FailUser": {
+                                "tweets": [{"id_str": "t2", "media_urls": ["https://example.com/2.jpg"]}]
+                            }
+                        }
+                    },
+                },
+            }
+            cm.apply_categories_to_gists(
+                "x",
+                "m1",
+                "data.json",
+                master_payload,
+                gist_cache,
+                [("OkUser", "g_ok"), ("FailUser", "g_fail")],
+                {
+                    "t1": {"cat": "real", "margin": 0.05},
+                    "t2": {"cat": "anime", "margin": 0.05},
+                },
+                apply_workers=1,
+                apply_delay=0.0,
+                skip_refetch=True,
+            )
+        finally:
+            cm.patch_gist_file = orig_patch
+            cm.fetch_gist_data = orig_fetch
+            cm.validate_master_gist_update = orig_validate
+            cm.write_master_gist_safely = orig_write
+
+        self.assertEqual(written_master["user_gists"]["OkUser"].get("cats"), ["real"])
+        self.assertNotIn("cats", written_master["user_gists"]["FailUser"])
 
 
 if __name__ == "__main__":

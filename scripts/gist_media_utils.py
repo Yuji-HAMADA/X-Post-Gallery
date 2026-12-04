@@ -97,18 +97,31 @@ def fetch_favorites_json(fav_gist_id):
     return json.loads(res.stdout)
 
 
-def resolve_target_accounts(master_data, fav_data, scope="pinned"):
-    fav_users = fav_data.get("favorite_users", []) or []
-    fav_set = {str(u).lower() for u in fav_users if u}
-    pinned_users = fav_data.get("pinned_users", []) or []
-
-    if scope == "pinned":
-        raw_targets = [str(u) for u in pinned_users if str(u).lower() in fav_set]
-    else:
-        raw_targets = [str(u) for u in fav_users if u]
-
+def resolve_target_accounts(
+    master_data,
+    fav_data=None,
+    scope="pinned",
+    skip_classified=False,
+):
     ug = master_data.get("user_gists", {}) or {}
     ug_lower = {k.lower(): (k, v) for k, v in ug.items()}
+
+    if scope == "users":
+        # Flutter の Users ギャラリー準拠: 取得不可・候補アカウントを除外した全ユーザー
+        raw_targets = [
+            str(k)
+            for k, v in ug.items()
+            if not (isinstance(v, dict) and v.get("is_candidate") is True)
+        ]
+    else:
+        fav_data = fav_data or {}
+        fav_users = fav_data.get("favorite_users", []) or []
+        fav_set = {str(u).lower() for u in fav_users if u}
+        pinned_users = fav_data.get("pinned_users", []) or []
+        if scope == "pinned":
+            raw_targets = [str(u) for u in pinned_users if str(u).lower() in fav_set]
+        else:
+            raw_targets = [str(u) for u in fav_users if u]
 
     targets = []
     seen = set()
@@ -120,8 +133,11 @@ def resolve_target_accounts(master_data, fav_data, scope="pinned"):
         if not info:
             continue
         canon, entry = info
-        if isinstance(entry, dict) and entry.get("is_unavailable") is True:
-            continue
+        if isinstance(entry, dict):
+            if entry.get("is_unavailable") is True:
+                continue
+            if skip_classified and entry.get("cats"):
+                continue
         gid = get_gist_id_from_entry(entry)
         if gid:
             seen.add(ul)

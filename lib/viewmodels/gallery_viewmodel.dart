@@ -316,6 +316,13 @@ class GalleryViewModel extends ChangeNotifier {
   Set<String> get favoriteUsers => _favoriteUsers;
   bool isFavorite(String username) => _favoriteUsers.contains(username);
 
+  // --- X フォロー中アカウント（FAVORITE_GIST_ID の following.json から同期） ---
+  Set<String> _followingUsers = {};
+  Set<String> get followingUsers => Set.unmodifiable(_followingUsers);
+  bool isFollowing(String username) =>
+      _currentSource == DataSource.x &&
+      _followingUsers.contains(username.toLowerCase());
+
   /// [JA] この端末で手動でお気に入り ON にしたユーザー（小文字正規化）。
   ///      [Auto-Unfavorite] 済みアカウントの再お気に入り登録を区別するために使用する。
   Set<String> _manuallyAddedFavorites = {};
@@ -383,6 +390,7 @@ class GalleryViewModel extends ChangeNotifier {
     _userGistEntries = {};
     _favoriteUsers = {};
     _manuallyAddedFavorites = {};
+    _followingUsers = {};
     _lastAutoUnfavoritedExcludedCount = 0;
     _selectedIds.clear();
     _recentlyModifiedChildGists.clear();
@@ -506,11 +514,17 @@ class GalleryViewModel extends ChangeNotifier {
 
       _favoriteUsers = await _repository.loadFavoriteUsers();
       _manuallyAddedFavorites = await _repository.loadManuallyAddedFavorites();
+      _followingUsers = _currentSource == DataSource.x
+          ? await _repository.loadFollowingUsers()
+          : {};
       _status = GalleryStatus.authenticated;
       _errorMessage = '';
 
       // 現在お気に入りになっているアカウントの candidate 属性を解除し、必要なら GIST を更新
       await cleanupCandidateFlagsForFavorites();
+      if (_currentSource == DataSource.x) {
+        await syncFollowingUsersFromGist();
+      }
       if (_status == GalleryStatus.authenticated && _errorMessage.isNotEmpty) {
         _errorMessage = '';
       }
@@ -785,10 +799,50 @@ class GalleryViewModel extends ChangeNotifier {
 
       await _repository.saveFavoritesGistId(gistId);
       await cleanupCandidateFlagsForFavorites();
+      if (_currentSource == DataSource.x) {
+        await syncFollowingUsersFromGist(gistId: gistId);
+      }
       notifyListeners();
       return true;
     } catch (e) {
       debugPrint('loadFavoritesFromGist error: $e');
+      return false;
+    }
+  }
+
+  /// [JA] FAVORITE_GIST_ID 内の following.json を読み込み、X フォロー中アカウント一覧を同期する
+  ///      ファイル未作成・ネットワークエラー時は既存のローカルキャッシュを保持して安全に終了する
+  /// [EN] Syncs X following usernames from `following.json` inside FAVORITE_GIST_ID
+  Future<bool> syncFollowingUsersFromGist({String? gistId}) async {
+    if (_currentSource != DataSource.x) return false;
+    try {
+      final targetGistId = (gistId != null && gistId.trim().isNotEmpty)
+          ? gistId.trim()
+          : (await loadFavoritesGistId())?.trim() ?? '';
+      if (targetGistId.isEmpty) return false;
+
+      final content = await _githubService.fetchGistContent(
+        targetGistId,
+        'following.json',
+      );
+      if (content == null || content.isEmpty) return false;
+      final decoded = jsonDecode(content);
+      if (decoded is! Map<String, dynamic>) return false;
+      final rawList = decoded['following_users'];
+      if (rawList is! List) return false;
+
+      final next = rawList
+          .map((e) => e.toString().trim().replaceFirst(RegExp(r'^@+'), '').toLowerCase())
+          .where((u) => u.isNotEmpty)
+          .toSet();
+      if (!setEquals(_followingUsers, next)) {
+        _followingUsers = next;
+        notifyListeners();
+      }
+      await _repository.saveFollowingUsers(next);
+      return true;
+    } catch (e) {
+      debugPrint('syncFollowingUsersFromGist error: $e');
       return false;
     }
   }

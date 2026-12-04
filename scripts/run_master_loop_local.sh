@@ -114,6 +114,17 @@ while true; do
     exit 41
   fi
 
+  # 2.5. X フォロー中アカウント一覧の定期自動同期（デフォルト 6 時間ごと、following.json のみ更新）
+  if [[ "${PLATFORM:-x}" == "x" && -x "$PROJECT_DIR/venv/bin/python" && -f "$SCRIPT_DIR/sync_x_following.py" ]]; then
+    set +e
+    "$PROJECT_DIR/venv/bin/python" "$SCRIPT_DIR/sync_x_following.py" --min-interval-hours 6
+    FOLLOW_RC=$?
+    set -e
+    if [[ "$FOLLOW_RC" -ne 0 ]]; then
+      echo "⚠️ Warning: sync_x_following.py exited with code $FOLLOW_RC. Proceeding with master loop."
+    fi
+  fi
+
   # 3. タイムライン収集および詳細取得完了後のギャラリーソート実行
   echo "▶️ [Step 3/3] Running run_sort_master_local.sh (Sorting Master Gallery)..."
   "$SCRIPT_DIR/run_sort_master_local.sh" || echo "⚠️ Warning: Master gallery sort encountered an error."
