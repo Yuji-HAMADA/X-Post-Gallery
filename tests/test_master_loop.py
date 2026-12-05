@@ -152,6 +152,56 @@ class TestMasterLoopScript(unittest.TestCase):
         x_login_page.url = "https://x.com/i/flow/login"
         self.assertIsNotNone(asyncio.run(etc.detect_timeline_auth_error(x_login_page, "x")))
 
+    def test_detect_timeline_auth_error_catches_tiktok_logged_out_following(self):
+        """TikTok /following の未ログイン画面を認証切れとして検知し、ログイン済みや /foryou は誤検知しないこと"""
+        # 未ログインの /following（ログインボタンあり・プロフィール/フィード無し）
+        logged_out_following = MagicMock()
+        logged_out_following.url = "https://www.tiktok.com/following"
+        logged_out_following.evaluate = AsyncMock(return_value={
+            "hasCaptcha": False,
+            "hasLoginButton": True,
+            "hasProfileNav": False,
+            "hasFeedItems": False,
+        })
+        reason = asyncio.run(etc.detect_timeline_auth_error(logged_out_following, "tiktok"))
+        self.assertIsNotNone(reason)
+        self.assertIn("logged-out", reason.lower())
+
+        # ログイン済みの /following（ログインボタン無し）
+        logged_in_following = MagicMock()
+        logged_in_following.url = "https://www.tiktok.com/following"
+        logged_in_following.evaluate = AsyncMock(return_value={
+            "hasCaptcha": False,
+            "hasLoginButton": False,
+            "hasProfileNav": True,
+            "hasFeedItems": True,
+        })
+        self.assertIsNone(asyncio.run(etc.detect_timeline_auth_error(logged_in_following, "tiktok")))
+
+        # 未ログインの /foryou はおすすめフィードとして取得可能なため誤検知しないこと
+        logged_out_foryou = MagicMock()
+        logged_out_foryou.url = "https://www.tiktok.com/foryou"
+        logged_out_foryou.evaluate = AsyncMock(return_value={
+            "hasCaptcha": False,
+            "hasLoginButton": True,
+            "hasProfileNav": False,
+            "hasFeedItems": False,
+        })
+        self.assertIsNone(asyncio.run(etc.detect_timeline_auth_error(logged_out_foryou, "tiktok")))
+
+        # CAPTCHA 画面は URL によらず検知すること
+        captcha_page = MagicMock()
+        captcha_page.url = "https://www.tiktok.com/foryou"
+        captcha_page.evaluate = AsyncMock(return_value={
+            "hasCaptcha": True,
+            "hasLoginButton": False,
+            "hasProfileNav": False,
+            "hasFeedItems": False,
+        })
+        captcha_reason = asyncio.run(etc.detect_timeline_auth_error(captcha_page, "tiktok"))
+        self.assertIsNotNone(captcha_reason)
+        self.assertIn("captcha", captcha_reason.lower())
+
 
 if __name__ == "__main__":
     unittest.main()

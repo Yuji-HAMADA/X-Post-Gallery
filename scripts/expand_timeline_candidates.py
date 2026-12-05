@@ -400,15 +400,32 @@ async def detect_timeline_auth_error(page, platform):
         if "/login" in url:
             return f"TikTok login redirect detected ({page.url})"
         try:
-            has_captcha = await page.evaluate("""() => {
+            dom = await page.evaluate("""() => {
                 const t = (document.body ? document.body.innerText : '').toLowerCase();
-                return t.includes('verify to continue') || t.includes('drag the slider')
+                const hasCaptcha = t.includes('verify to continue') || t.includes('drag the slider')
                     || t.includes('認証を完了') || !!document.querySelector('[id*="captcha"], [class*="captcha-verify"]');
+                const hasLoginButton = !!document.querySelector('[data-e2e="top-login-button"], [data-e2e="nav-login-button"]')
+                    || [...document.querySelectorAll('button, a')].some(el => {
+                        const txt = (el.innerText || '').trim().toLowerCase();
+                        return txt === 'log in' || txt === 'ログイン';
+                    });
+                const hasProfileNav = !!document.querySelector('[data-e2e="nav-profile"], [data-e2e="profile-icon"], [data-e2e="inbox-icon"]');
+                const hasFeedItems = !!document.querySelector('[data-e2e="recommend-list-item-container"], [data-e2e="feed-video"]');
+                return { hasCaptcha, hasLoginButton, hasProfileNav, hasFeedItems };
             }""")
         except Exception:
-            has_captcha = False
-        if has_captcha:
+            dom = {}
+        if dom is True or (isinstance(dom, dict) and dom.get("hasCaptcha")):
             return f"TikTok CAPTCHA/verification challenge detected ({page.url})"
+        # /following・/friends はログイン必須だが TikTok は /login へリダイレクトせず未ログイン画面のままになる
+        if (
+            isinstance(dom, dict)
+            and any(tok in url for tok in ("/following", "/friends"))
+            and dom.get("hasLoginButton")
+            and not dom.get("hasProfileNav")
+            and not dom.get("hasFeedItems")
+        ):
+            return f"TikTok logged-out state detected on {page.url} (session expired or invalid)"
     else:
         if "/i/flow/login" in url or url.rstrip("/").endswith("/login"):
             return f"X login redirect detected ({page.url})"
