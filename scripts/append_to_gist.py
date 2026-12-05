@@ -1153,6 +1153,100 @@ def validate_master_gist_update(initial_user_gists, final_output, platform="x"):
     return True, ""
 
 
+def merge_master_gist_updates(latest_master_data, updated_master_data, touched_users=None):
+    """
+    Master Gist 書き込み直前に再取得した最新データ (latest_master_data) に対し、
+    今回変更したユーザー (touched_users) の user_gists / tweets 差分だけをマージする。
+    並列稼働する classify_media.py 等が他ユーザーへ書き込んだ cats / cat_thumbs や
+    追加・削除・ピン変更を古いスナップショットで巻き戻すのを防ぐ。
+    """
+    if not is_master_gist_format(latest_master_data):
+        return updated_master_data
+
+    merged = dict(latest_master_data)
+    merged_user_gists = dict(latest_master_data.get("user_gists", {}))
+    updated_user_gists = updated_master_data.get("user_gists", {})
+    touched_lower = {
+        str(u).strip().lstrip("@").lower()
+        for u in (touched_users or [])
+        if u and str(u).strip()
+    }
+
+    if touched_lower:
+        for u_lower in touched_lower:
+            upd_key, upd_entry = find_user_gist_entry(updated_user_gists, u_lower)
+            if not upd_key:
+                continue
+            lat_key, lat_entry = find_user_gist_entry(merged_user_gists, u_lower)
+            target_key = lat_key or upd_key
+            if isinstance(upd_entry, dict):
+                new_entry = dict(upd_entry)
+                # 対象ユーザー自身が並列分類されていた場合も最新側の cats / cat_thumbs を温存
+                if isinstance(lat_entry, dict):
+                    if not new_entry.get("cats") and lat_entry.get("cats"):
+                        new_entry["cats"] = list(lat_entry["cats"])
+                    if (
+                        not new_entry.get("cat_thumbs")
+                        and isinstance(lat_entry.get("cat_thumbs"), dict)
+                        and lat_entry["cat_thumbs"]
+                    ):
+                        new_entry["cat_thumbs"] = dict(lat_entry["cat_thumbs"])
+                merged_user_gists[target_key] = new_entry
+            else:
+                merged_user_gists[target_key] = upd_entry
+
+        # tweets も対象ユーザー分だけ差し替え、他ユーザーは最新状態をそのまま維持
+        updated_tweets_by_user = {}
+        for t in updated_master_data.get("tweets", []):
+            u_low = str(t.get("username") or "").strip().lower()
+            if u_low in touched_lower:
+                updated_tweets_by_user.setdefault(u_low, []).append(t)
+
+        merged_tweets = []
+        replaced_users = set()
+        for t in latest_master_data.get("tweets", []):
+            u_low = str(t.get("username") or "").strip().lower()
+            if u_low in touched_lower:
+                if u_low not in replaced_users:
+                    merged_tweets.extend(updated_tweets_by_user.get(u_low, []))
+                    replaced_users.add(u_low)
+            else:
+                merged_tweets.append(t)
+        for u_low, t_list in updated_tweets_by_user.items():
+            if u_low not in replaced_users:
+                merged_tweets.extend(t_list)
+
+        merged["user_gists"] = merged_user_gists
+        merged["tweets"] = merged_tweets
+        return merged
+
+    # touched_users が特定できない場合でも、最新側の cats / cat_thumbs が欠落しないよう引き継ぐ
+    fallback = dict(updated_master_data)
+    fallback_ug = dict(updated_user_gists)
+    for lat_u, lat_entry in merged_user_gists.items():
+        if not isinstance(lat_entry, dict):
+            continue
+        upd_key, upd_entry = find_user_gist_entry(fallback_ug, lat_u)
+        if not upd_key or not isinstance(upd_entry, dict):
+            continue
+        new_entry = dict(upd_entry)
+        changed = False
+        if not new_entry.get("cats") and lat_entry.get("cats"):
+            new_entry["cats"] = list(lat_entry["cats"])
+            changed = True
+        if (
+            not new_entry.get("cat_thumbs")
+            and isinstance(lat_entry.get("cat_thumbs"), dict)
+            and lat_entry["cat_thumbs"]
+        ):
+            new_entry["cat_thumbs"] = dict(lat_entry["cat_thumbs"])
+            changed = True
+        if changed:
+            fallback_ug[upd_key] = new_entry
+    fallback["user_gists"] = fallback_ug
+    return fallback
+
+
 def write_master_gist_safely(gist_id, gist_filename, final_output, local_asset_path):
     """
     共有ローカルパス (assets/data/data.json) との競合を防ぐため、
@@ -1364,7 +1458,40 @@ def main():
         tweets_changed = (final_output.get("tweets", []) != initial_master_tweets)
 
     if gists_changed or tweets_changed or media_updated_changed or unavailable_changed:
-        ok, err_msg = validate_master_gist_update(initial_user_gists, final_output, platform=platform)
+        # 子 Gist 更新中に他プロセス (classify_media.py 等) が Master Gist を更新した可能性に備え、
+        # 書き込み直前に最新 Master Gist を再取得して対象ユーザー差分だけをマージする
+        validation_base = initial_user_gists
+        latest_filename, latest_master_data = fetch_gist_data(args.gist_id)
+        if is_master_gist_format(latest_master_data):
+            if user_lower and initial_had_master_user:
+                latest_has_user = any(
+                    k.lower() == user_lower
+                    for k in latest_master_data.get("user_gists", {}).keys()
+                )
+                if not latest_has_user:
+                    print(f"⚠️ User @{args.user} was removed from Master Gist before final commit. Aborting Master Gist update.")
+                    write_fetch_result(args.user, 0, status="cancelled_user_deleted")
+                    sys.exit(0)
+            touched_users = set()
+            if args.user:
+                touched_users.add(args.user.strip().lstrip("@").lower())
+            for t in new_tweets:
+                u = (t.get("username") or "").strip().lstrip("@").lower()
+                if u:
+                    touched_users.add(u)
+            final_output = merge_master_gist_updates(
+                latest_master_data,
+                final_output,
+                touched_users=touched_users or None,
+            )
+            if latest_filename:
+                gist_filename = latest_filename
+            validation_base = {
+                u: get_gist_id_from_entry(e)
+                for u, e in latest_master_data.get("user_gists", {}).items()
+            }
+
+        ok, err_msg = validate_master_gist_update(validation_base, final_output, platform=platform)
         if not ok:
             print(f"🚨 ABORTED Master Gist update: {err_msg}", file=sys.stderr)
             sys.exit(1)

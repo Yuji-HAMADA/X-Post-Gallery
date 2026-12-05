@@ -344,5 +344,71 @@ class TestAppendToGistQueueDefense(unittest.TestCase):
             )
             mock_fetch.assert_not_called()
 
+    def test_merge_master_gist_updates_preserves_concurrent_cats_and_other_users(self):
+        """子Gist更新中に別プロセスがMaster Gistへ書き込んだ cats/cat_thumbs や新規ユーザーを巻き戻さないこと"""
+        # latest: classify_media.py が bob と alice に cats/cat_thumbs を追記し、carol も追加された最新状態
+        latest_master = {
+            "user_screen_name": "master",
+            "user_gists": {
+                "alice": {
+                    "gist_id": "g_alice",
+                    "priority_updated_at": 0,
+                    "last_media_updated_at": 100,
+                    "cats": ["anime"],
+                    "cat_thumbs": {"anime": "https://img/a1.jpg"},
+                },
+                "bob": {
+                    "gist_id": "g_bob",
+                    "priority_updated_at": 0,
+                    "cats": ["real"],
+                    "cat_thumbs": {"real": "https://img/b1.jpg"},
+                },
+                "carol": {
+                    "gist_id": "g_carol",
+                    "priority_updated_at": 0,
+                },
+            },
+            "tweets": [
+                {"id_str": "10", "username": "alice", "media_urls": ["https://img/a_old.jpg"]},
+                {"id_str": "20", "username": "bob", "media_urls": ["https://img/b.jpg"]},
+                {"id_str": "30", "username": "carol", "media_urls": ["https://img/c.jpg"]},
+            ],
+        }
+        # updated: 古いスナップショット基準で alice だけ最新ツイート・時刻を更新した結果（bob/alice の cats も carol も無い）
+        stale_updated = {
+            "user_screen_name": "master",
+            "user_gists": {
+                "alice": {
+                    "gist_id": "g_alice",
+                    "priority_updated_at": 0,
+                    "last_media_updated_at": 200,
+                },
+                "bob": {
+                    "gist_id": "g_bob",
+                    "priority_updated_at": 0,
+                },
+            },
+            "tweets": [
+                {"id_str": "11", "username": "alice", "media_urls": ["https://img/a_new.jpg"]},
+                {"id_str": "20", "username": "bob", "media_urls": ["https://img/b.jpg"]},
+            ],
+        }
+
+        merged = append_to_gist.merge_master_gist_updates(
+            latest_master, stale_updated, touched_users={"alice"}
+        )
+
+        # alice の更新（last_media_updated_at & tweet）は反映されつつ、並列付与された cats/cat_thumbs も温存
+        self.assertEqual(merged["user_gists"]["alice"]["last_media_updated_at"], 200)
+        self.assertEqual(merged["user_gists"]["alice"]["cats"], ["anime"])
+        self.assertEqual(merged["user_gists"]["alice"]["cat_thumbs"], {"anime": "https://img/a1.jpg"})
+        # 未変更ユーザー bob の cats/cat_thumbs と並列追加された carol が消えないこと
+        self.assertEqual(merged["user_gists"]["bob"]["cats"], ["real"])
+        self.assertEqual(merged["user_gists"]["bob"]["cat_thumbs"], {"real": "https://img/b1.jpg"})
+        self.assertIn("carol", merged["user_gists"])
+        # tweets も alice のみ差し替わり、bob・carol は維持されること
+        tweet_ids = {t["username"]: t["id_str"] for t in merged["tweets"]}
+        self.assertEqual(tweet_ids, {"alice": "11", "bob": "20", "carol": "30"})
+
 if __name__ == "__main__":
     unittest.main()
