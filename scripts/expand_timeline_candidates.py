@@ -36,6 +36,7 @@ from extract_tiktok_media import (
     to_archive_tweet_format as tt_to_archive_tweet_format,
     write_tweets_output as tt_write_tweets_output,
 )
+from master_freshness import extract_master_media_timestamps, is_user_stale
 
 EXTRACT_ACCOUNTS_JS = """() => {
     const articles = document.querySelectorAll('article');
@@ -114,8 +115,8 @@ def load_master_gist_id():
                 pass
     return None
 
-def fetch_master_user_gists(gist_id):
-    """マスターGistから現在の全既存ユーザー一覧（user_gists/tweets/users）を取得して返す"""
+def fetch_master_data(gist_id):
+    """マスターGistの生JSONデータを取得して返す"""
     if not gist_id:
         return {}
     candidate_files = ["data.json", "gallary_data.json"]
@@ -148,7 +149,7 @@ def fetch_master_user_gists(gist_id):
                 data = json.loads(dl.stdout.strip())
                 if data:
                     break
-    except Exception as e:
+    except Exception:
         # 2. フォールバック: gh gist view
         for fn in candidate_files:
             try:
@@ -162,6 +163,11 @@ def fetch_master_user_gists(gist_id):
             except Exception:
                 continue
 
+    return data if isinstance(data, dict) else {}
+
+
+def extract_user_gists_from_master_data(data):
+    """マスターGistの生データから全既存ユーザー一覧（user_gists/tweets/users）を抽出する"""
     if not isinstance(data, dict):
         return {}
 
@@ -179,6 +185,33 @@ def fetch_master_user_gists(gist_id):
                 user_map[u] = {}
     return user_map
 
+
+def fetch_master_user_gists(gist_id):
+    """マスターGistから現在の全既存ユーザー一覧（user_gists/tweets/users）を取得して返す"""
+    return extract_user_gists_from_master_data(fetch_master_data(gist_id))
+
+
+def extract_fresh_existing_users(master_data, min_stale_days, now_ms=None):
+    """
+    Master Gist の最終メディア更新日時（未設定時は代表ポストの最終投稿日時）から
+    min_stale_days 日未満の既存アカウント名（小文字）の集合を返す。
+    """
+    if not min_stale_days or min_stale_days <= 0 or not isinstance(master_data, dict):
+        return set()
+    ts_map = extract_master_media_timestamps(master_data)
+    fresh = set()
+    for username_lower in ts_map.keys():
+        stale, _, _ = is_user_stale(
+            username_lower,
+            ts_map,
+            min_stale_days,
+            now_ms=now_ms,
+            require_timestamp=False,
+        )
+        if not stale:
+            fresh.add(username_lower)
+    return fresh
+
 def parse_args():
     parser = argparse.ArgumentParser(description="Timeline Candidate Account Collector")
     parser.add_argument("-g", "--gist-id", default=None, help="Master Gist ID (defaults to MASTER_GIST_ID env)")
@@ -192,6 +225,8 @@ def parse_args():
     parser.add_argument("--max-total-accounts", type=int, default=None, help="Max total accounts to process")
     parser.add_argument("--new-accounts-only", action="store_true",
                         help="Collect and process only brand-new accounts not yet in Master Gist")
+    parser.add_argument("--min-stale-days", type=float, default=0.0,
+                        help="Skip existing accounts whose Master Gist last post/media update is < DAYS old (default: 0 = disabled)")
     parser.add_argument("--max-new-accounts", type=int, default=None,
                         help="Max new accounts to collect per batch (stops early before scroll-batch-size when reached)")
     parser.add_argument("--rate-limit-wait", type=int, default=int(os.environ.get("RATE_LIMIT_WAIT", 900)),
@@ -597,7 +632,8 @@ async def run_expansion_loop(args, gist_id):
         sys.exit(1)
 
     print(f"🚀 Launching browser for timeline candidate expansion loop (platform={platform})...")
-    current_user_gists = fetch_master_user_gists(gist_id)
+    master_data = fetch_master_data(gist_id)
+    current_user_gists = extract_user_gists_from_master_data(master_data)
     existing_users_lower = {k.lower(): k for k in current_user_gists.keys()}
     candidate_users_lower = {
         k.lower() for k, v in current_user_gists.items()
@@ -610,6 +646,18 @@ async def run_expansion_loop(args, gist_id):
     processed_accounts_lower = set(candidate_users_lower) | set(unavailable_users_lower)
     if getattr(args, "new_accounts_only", False):
         processed_accounts_lower.update(existing_users_lower.keys())
+    else:
+        min_stale_days = float(getattr(args, "min_stale_days", 0.0) or 0.0)
+        if min_stale_days > 0:
+            fresh_users_lower = extract_fresh_existing_users(master_data, min_stale_days) & (
+                set(existing_users_lower.keys()) - candidate_users_lower - unavailable_users_lower
+            )
+            if fresh_users_lower:
+                processed_accounts_lower.update(fresh_users_lower)
+                print(
+                    f"⏭️ [Freshness Filter] Skipping {len(fresh_users_lower)} fresh existing account(s) "
+                    f"(< {min_stale_days:g}d since last post/media update)."
+                )
 
     cycle = 0
     total_processed = 0

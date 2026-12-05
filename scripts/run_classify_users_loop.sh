@@ -3,7 +3,7 @@
 # run_classify_users_loop.sh
 # X Users ギャラリーの未分類アカウントをバッチ分割で全量分類＆Gist反映するループ。
 # GitHub の Gist 編集二次レート制限（約 100 件/時間）を尊重し、1 時間ウィンドウ内の
-# 累計更新数が MAX_CHILD_GISTS (デフォルト 90) に達した時だけ残り時間を自動待機する。
+# 累計更新数が MAX_CHILD_GISTS (デフォルト 60) に達した時だけ残り時間を自動待機する。
 # ==============================================================================
 set -euo pipefail
 
@@ -11,11 +11,91 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$PROJECT_DIR"
 
-MAX_ACCOUNTS="${MAX_ACCOUNTS:-120}"
-MAX_CHILD_GISTS="${MAX_CHILD_GISTS:-90}"
-APPLY_DELAY="${APPLY_DELAY:-1.5}"
+MAX_ACCOUNTS="${MAX_ACCOUNTS:-80}"
+MAX_CHILD_GISTS="${MAX_CHILD_GISTS:-60}"
+APPLY_DELAY="${APPLY_DELAY:-2.0}"
+SKIP_REFETCH="${SKIP_REFETCH:-0}"
 MIN_API_REMAINING="${MIN_API_REMAINING:-500}"
 WINDOW_SECONDS="${WINDOW_SECONDS:-3720}" # 62分（GitHub 60分ローリング枠の安全マージン込み）
+
+show_usage() {
+  cat <<'EOF'
+Usage: run_classify_users_loop.sh [OPTIONS]
+
+Options:
+  -h, --help                     Show this help message and exit
+  --max-accounts <N>             Max accounts per batch (default: 80)
+  --max-child-gists <N>          Max child Gist PATCHes per rolling hour (default: 60)
+  --apply-delay <SEC>            Delay seconds between child Gist PATCHes (default: 2.0)
+  --skip-refetch                 Skip re-fetching child Gists before patching (ONLY when crawler is stopped)
+  --no-skip-refetch              Always re-fetch child Gists before patching (default; safe with running crawler)
+  --window-seconds <SEC>         Rolling budget window in seconds (default: 3720)
+  --min-api-remaining <N>        Minimum GitHub Core API remaining before waiting (default: 500)
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help)
+      show_usage
+      exit 0
+      ;;
+    --max-accounts)
+      MAX_ACCOUNTS="$2"
+      shift 2
+      ;;
+    --max-accounts=*)
+      MAX_ACCOUNTS="${1#*=}"
+      shift
+      ;;
+    --max-child-gists)
+      MAX_CHILD_GISTS="$2"
+      shift 2
+      ;;
+    --max-child-gists=*)
+      MAX_CHILD_GISTS="${1#*=}"
+      shift
+      ;;
+    --apply-delay)
+      APPLY_DELAY="$2"
+      shift 2
+      ;;
+    --apply-delay=*)
+      APPLY_DELAY="${1#*=}"
+      shift
+      ;;
+    --skip-refetch)
+      SKIP_REFETCH=1
+      shift
+      ;;
+    --no-skip-refetch)
+      SKIP_REFETCH=0
+      shift
+      ;;
+    --window-seconds)
+      WINDOW_SECONDS="$2"
+      shift 2
+      ;;
+    --window-seconds=*)
+      WINDOW_SECONDS="${1#*=}"
+      shift
+      ;;
+    --min-api-remaining)
+      MIN_API_REMAINING="$2"
+      shift 2
+      ;;
+    --min-api-remaining=*)
+      MIN_API_REMAINING="${1#*=}"
+      shift
+      ;;
+    *)
+      echo "❌ Error: Unknown option '$1'. Run with --help for usage." >&2
+      exit 1
+      ;;
+  esac
+done
+
+echo "🚀 Starting X Users classification loop: max_accounts=$MAX_ACCOUNTS, max_child_gists=$MAX_CHILD_GISTS, apply_delay=${APPLY_DELAY}s, skip_refetch=$SKIP_REFETCH"
 
 PREV_REM=-1
 BATCH=0
@@ -54,6 +134,11 @@ while true; do
     sleep "$WAIT"
   fi
 
+  REFETCH_ARGS=()
+  if [ "$SKIP_REFETCH" = "1" ]; then
+    REFETCH_ARGS+=(--skip-refetch)
+  fi
+
   PATCH_TS_BEFORE=$(date +%s)
   LOG=$(mktemp)
   set +e
@@ -61,7 +146,7 @@ while true; do
     --platform x \
     --scope users \
     --skip-classified \
-    --skip-refetch \
+    "${REFETCH_ARGS[@]}" \
     --max-accounts "$MAX_ACCOUNTS" \
     --max-child-gists "$REMAINING_BUDGET" \
     --apply-workers 1 \

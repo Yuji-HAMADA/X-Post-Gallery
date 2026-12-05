@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "scripts")))
 try:
@@ -201,6 +201,45 @@ class TestMasterLoopScript(unittest.TestCase):
         captcha_reason = asyncio.run(etc.detect_timeline_auth_error(captcha_page, "tiktok"))
         self.assertIsNotNone(captcha_reason)
         self.assertIn("captcha", captcha_reason.lower())
+
+    def test_extract_fresh_existing_users_and_parse_min_stale_days(self):
+        """--min-stale-days 指定時に最終ポスト/更新が閾値未満の既存アカウントのみスキップ対象になること"""
+        now_ms = 1_780_000_000_000  # 基準時刻
+        ms_per_hour = 3_600_000
+        master_data = {
+            "user_gists": {
+                # 6時間前に更新済み -> 1日未満なのでスキップ対象
+                "FreshUpdated": {"gist_id": "g1", "last_media_updated_at": now_ms - 6 * ms_per_hour},
+                # 30時間前に更新済み -> 1日以上経過しているため取得対象
+                "StaleUpdated": {"gist_id": "g2", "last_media_updated_at": now_ms - 30 * ms_per_hour},
+                # last_media_updated_at 未設定だが代表ポスト時刻が12時間前 -> スキップ対象
+                "FreshByTweet": {"gist_id": "g3"},
+                # タイムスタンプ完全未記録 -> 安全側で取得対象（スキップしない）
+                "NoTimestamp": {"gist_id": "g4"},
+            },
+            "tweets": [
+                {
+                    "id_str": "1",
+                    "username": "FreshByTweet",
+                    "created_at": "2026-05-28 21:06:40 JST",  # フォールバック検証用に直接時刻を上書きしない代わりにパッチ不可なら Unix 相当
+                }
+            ],
+        }
+        # now_ms と整合する created_at を設定（now_ms - 12h の UTC/JST 文字列）
+        from datetime import datetime, timezone, timedelta
+        dt_12h_ago_jst = datetime.fromtimestamp((now_ms - 12 * ms_per_hour) / 1000, tz=timezone(timedelta(hours=9)))
+        master_data["tweets"][0]["created_at"] = dt_12h_ago_jst.strftime("%Y-%m-%d %H:%M:%S JST")
+
+        fresh = etc.extract_fresh_existing_users(master_data, min_stale_days=1.0, now_ms=now_ms)
+        self.assertEqual(fresh, {"freshupdated", "freshbytweet"})
+
+        # min_stale_days=0 のときは何もスキップしない
+        self.assertEqual(etc.extract_fresh_existing_users(master_data, min_stale_days=0.0, now_ms=now_ms), set())
+
+        # CLI 引数パース確認
+        with patch.object(sys, "argv", ["expand_timeline_candidates.py", "--min-stale-days", "1.5"]):
+            parsed = etc.parse_args()
+            self.assertEqual(parsed.min_stale_days, 1.5)
 
 
 if __name__ == "__main__":
