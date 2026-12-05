@@ -15,6 +15,7 @@ import re
 import asyncio
 import json
 import os
+import random
 import sys
 import argparse
 import subprocess
@@ -30,6 +31,7 @@ from extract_tiktok_media import (
     advance_tiktok_feed,
     extract_items_from_payload as extract_tt_items_from_payload,
     is_allowed_tiktok_api_url,
+    jittered_sleep_seconds as tiktok_jittered_sleep,
     enable_fast_resource_blocking as enable_tt_resource_blocking,
     to_archive_tweet_format as tt_to_archive_tweet_format,
     write_tweets_output as tt_write_tweets_output,
@@ -196,6 +198,8 @@ def parse_args():
                         help="Seconds to wait when rate limited (code 42, default: 900s / 15m)")
     parser.add_argument("--account-cooldown", type=int, default=3,
                         help="Cooldown seconds between processing accounts (default: 3s)")
+    parser.add_argument("--account-cooldown-jitter", type=int, default=0,
+                        help="Max random extra cooldown seconds (0..N) added to --account-cooldown (default: 0s)")
     parser.add_argument("--no-headless", action="store_true", help="Run browser in headful mode")
     args = parser.parse_args()
     if not args.timeline_url:
@@ -525,7 +529,7 @@ async def collect_tiktok_batch_posts(page, tt_feed_posts, scroll_batch_size=10, 
         if len(collected) >= target_posts:
             break
         await advance_tiktok_feed(page, steps=5)
-        await asyncio.sleep(2.0)
+        await asyncio.sleep(tiktok_jittered_sleep(2.6, 0.8, 1.5))
         raw_seen = _drain()
         if raw_seen == 0:
             stalls += 1
@@ -840,9 +844,12 @@ async def run_expansion_loop(args, gist_id):
                                 existing_users_lower[acc_lower] = account
                                 candidate_users_lower.add(acc_lower)
 
-                        # 連続アクセスによるレートリミットを予防するためのクールダウン
-                        if args.account_cooldown > 0:
-                            await asyncio.sleep(args.account_cooldown)
+                        # 連続アクセスによるレートリミットを予防するためのクールダウン（ジッター対応）
+                        cooldown_sec = max(0, args.account_cooldown)
+                        if args.account_cooldown_jitter > 0:
+                            cooldown_sec += random.randint(0, args.account_cooldown_jitter)
+                        if cooldown_sec > 0:
+                            await asyncio.sleep(cooldown_sec)
 
                         if args.max_total_accounts and total_processed >= args.max_total_accounts:
                             print(f"🛑 Reached maximum total accounts limit ({args.max_total_accounts}).")

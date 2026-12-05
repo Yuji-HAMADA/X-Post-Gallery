@@ -232,6 +232,38 @@ class TestTikTokPipeline(unittest.TestCase):
         self.assertEqual({c["name"] for c in c1}, {"sessionid", "sid_tt"})
         self.assertTrue(all(c["domain"] == ".tiktok.com" for c in c1))
 
+    def test_jittered_sleep_seconds_within_bounds(self):
+        """jittered_sleep_seconds が指定レンジ内のランダム秒数を返すこと"""
+        for _ in range(30):
+            val = tt_ext.jittered_sleep_seconds(2.0, min_ratio=0.8, max_ratio=1.5)
+            self.assertGreaterEqual(val, 1.6)
+            self.assertLessEqual(val, 3.0)
+
+    def test_scheduled_fetch_help_exposes_tiktok_safety_options(self):
+        """run_scheduled_fetch_local.sh --help にジッター・上限オプションが表示されること"""
+        import subprocess
+        res = subprocess.run(
+            ["bash", "scripts/run_scheduled_fetch_local.sh", "--help"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0)
+        self.assertIn("--account-cooldown-jitter", res.stdout)
+        self.assertIn("--max-accounts-per-cycle", res.stdout)
+
+    def test_tiktok_following_loop_script_help(self):
+        """run_tiktok_following_loop_local.sh --help が正常終了し主要オプションを表示すること"""
+        import subprocess
+        res = subprocess.run(
+            ["bash", "scripts/run_tiktok_following_loop_local.sh", "--help"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0)
+        self.assertIn("--interval-hours", res.stdout)
+        self.assertIn("--jitter-minutes", res.stdout)
+        self.assertIn("--scroll-batch-size", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -14,12 +14,17 @@ cd "$PROJECT_DIR"
 source "$SCRIPT_DIR/platform_env.sh"
 resolve_venv_python "$PROJECT_DIR"
 
-# --- 引数の先読み（--help / --slot / --platform / --min-stale-days / --unfavorite-stale-days / --num-existing / --account-cooldown 対応） ---
+# --- 引数の先読み（--help / --slot / --platform / --min-stale-days / --unfavorite-stale-days / --num-existing / --account-cooldown / --account-cooldown-jitter / --max-accounts-per-cycle 対応） ---
 TARGET_SLOT="auto"
 MIN_STALE_DAYS=""
 UNFAVORITE_STALE_DAYS=""
 NUM_EXISTING_OVERRIDE=""
 ACCOUNT_COOLDOWN=5
+ACCOUNT_COOLDOWN_SET=false
+ACCOUNT_COOLDOWN_JITTER=0
+ACCOUNT_COOLDOWN_JITTER_SET=false
+MAX_ACCOUNTS_PER_CYCLE=0
+MAX_ACCOUNTS_PER_CYCLE_SET=false
 while [[ $# -gt 0 ]]; do
   case $1 in
     -h|--help)
@@ -27,14 +32,16 @@ while [[ $# -gt 0 ]]; do
 Usage: run_scheduled_fetch_local.sh [OPTIONS]
 
 Options:
-  -h, --help                     Show this help message and exit
-  --slot <0|1|auto>              Target queue slot (default: auto)
+  -h, --help                         Show this help message and exit
+  --slot <0|1|auto>                  Target queue slot (default: auto)
   --platform <x|instagram|tiktok>
-                                 Target platform (default: $PLATFORM or x)
-  --min-stale-days <DAYS>        Only crawl Slot 0 users whose Master Gist last media update is >= DAYS old
-  --unfavorite-stale-days <DAYS> Remove Slot 0 user from Favorites if crawl yields 0 new posts and last update >= DAYS old
-  --num-existing <N>             Override fetch count per user for Slot 0
-  --account-cooldown <SEC>       Cooldown seconds between accounts (default: 5)
+                                     Target platform (default: $PLATFORM or x)
+  --min-stale-days <DAYS>            Only crawl Slot 0 users whose Master Gist last media update is >= DAYS old
+  --unfavorite-stale-days <DAYS>     Remove Slot 0 user from Favorites if crawl yields 0 new posts and last update >= DAYS old
+  --num-existing <N>                 Override fetch count per user for Slot 0
+  --account-cooldown <SEC>           Base cooldown seconds between accounts (default: 5; TikTok: 20)
+  --account-cooldown-jitter <SEC>    Max random extra jitter seconds added to cooldown (default: 0; TikTok: 15)
+  --max-accounts-per-cycle <N>       Max accounts to process per run (default: 0=unlimited; TikTok: 15)
 EOF
       exit 0
       ;;
@@ -80,10 +87,32 @@ EOF
       ;;
     --account-cooldown)
       ACCOUNT_COOLDOWN="$2"
+      ACCOUNT_COOLDOWN_SET=true
       shift 2
       ;;
     --account-cooldown=*)
       ACCOUNT_COOLDOWN="${1#*=}"
+      ACCOUNT_COOLDOWN_SET=true
+      shift
+      ;;
+    --account-cooldown-jitter)
+      ACCOUNT_COOLDOWN_JITTER="$2"
+      ACCOUNT_COOLDOWN_JITTER_SET=true
+      shift 2
+      ;;
+    --account-cooldown-jitter=*)
+      ACCOUNT_COOLDOWN_JITTER="${1#*=}"
+      ACCOUNT_COOLDOWN_JITTER_SET=true
+      shift
+      ;;
+    --max-accounts-per-cycle)
+      MAX_ACCOUNTS_PER_CYCLE="$2"
+      MAX_ACCOUNTS_PER_CYCLE_SET=true
+      shift 2
+      ;;
+    --max-accounts-per-cycle=*)
+      MAX_ACCOUNTS_PER_CYCLE="${1#*=}"
+      MAX_ACCOUNTS_PER_CYCLE_SET=true
       shift
       ;;
     *)
@@ -95,6 +124,39 @@ done
 # --- 2. .env 読み込み & プラットフォーム解決 ---
 load_project_env "$PROJECT_DIR"
 resolve_platform_env "$PROJECT_DIR"
+
+# TikTok 向けアカウント制限/BAN 予防の安全デフォルト（X / Instagram の挙動には一切影響しない）
+if [ "$PLATFORM" = "tiktok" ]; then
+  if [ "$ACCOUNT_COOLDOWN_SET" = false ]; then
+    ACCOUNT_COOLDOWN=20
+  fi
+  if [ "$ACCOUNT_COOLDOWN_JITTER_SET" = false ]; then
+    ACCOUNT_COOLDOWN_JITTER=15
+  fi
+  if [ "$MAX_ACCOUNTS_PER_CYCLE_SET" = false ]; then
+    MAX_ACCOUNTS_PER_CYCLE=15
+  fi
+  echo "🛡️ [TikTok Safety] cooldown=${ACCOUNT_COOLDOWN}s (+0..${ACCOUNT_COOLDOWN_JITTER}s jitter), max_accounts_per_cycle=${MAX_ACCOUNTS_PER_CYCLE}"
+fi
+
+sleep_account_cooldown() {
+  local base="${ACCOUNT_COOLDOWN:-0}"
+  local jitter="${ACCOUNT_COOLDOWN_JITTER:-0}"
+  local extra=0
+  if [ "$jitter" -gt 0 ]; then
+    extra=$(( RANDOM % (jitter + 1) ))
+  fi
+  local total=$(( base + extra ))
+  if [ "$total" -gt 0 ]; then
+    if [ "$jitter" -gt 0 ]; then
+      echo "⏳ [Cooldown] Waiting ${total}s (${base}s + ${extra}s jitter) before next account..."
+    fi
+    sleep "$total"
+  fi
+}
+
+TOTAL_PROCESSED_ACCOUNTS=0
+HIT_CYCLE_ACCOUNT_CAP=false
 
 # --- 3. 二重起動防止ロック ---
 resolve_lock_dir "$PROJECT_DIR"
@@ -457,7 +519,15 @@ process_slot() {
       fi
     fi
 
+    # --- 1サイクルあたりのアカウント巡回上限チェック（TikTok 等の BAN 予防） ---
+    if [ "$MAX_ACCOUNTS_PER_CYCLE" -gt 0 ] && [ "$TOTAL_PROCESSED_ACCOUNTS" -ge "$MAX_ACCOUNTS_PER_CYCLE" ]; then
+      echo "🛑 [Safety Cap] Reached max accounts per cycle ($MAX_ACCOUNTS_PER_CYCLE) for $PLATFORM_LABEL. Stopping slot scan cleanly."
+      HIT_CYCLE_ACCOUNT_CAP=true
+      break
+    fi
+
     # --- クロール / URLリフレッシュ実行 ---
+    TOTAL_PROCESSED_ACCOUNTS=$((TOTAL_PROCESSED_ACCOUNTS + 1))
     if [ "$ACTION" = "refresh_urls" ]; then
       echo ""
       echo "🔄 Slot $slot_num [$((i+1))/$entry_count]: @$USER (platform=$PLATFORM, action=refresh_urls)"
@@ -549,9 +619,7 @@ process_slot() {
     if [ "$ACTION" = "refresh_urls" ]; then
       echo "🗑️ [Slot $slot_num] Consumed refresh_urls job for @$USER."
       remove_refresh_queue_entry "$slot_id" "$USER"
-      if [ "$ACCOUNT_COOLDOWN" -gt 0 ]; then
-        sleep "$ACCOUNT_COOLDOWN"
-      fi
+      sleep_account_cooldown
       continue
     fi
 
@@ -580,9 +648,7 @@ process_slot() {
         if "$PYTHON_BIN" "$PROJECT_DIR/scripts/sync_favorites.py" --remove-user "$USER"; then
           update_queue_gist_jq "$slot_id" "true" --arg user "$USER" \
             '.users = [.users[] | select((.user | ascii_downcase) != ($user | ascii_downcase))]' || true
-          if [ "$ACCOUNT_COOLDOWN" -gt 0 ]; then
-            sleep "$ACCOUNT_COOLDOWN"
-          fi
+          sleep_account_cooldown
           continue
         else
           echo "⚠️ [Auto-Unfavorite] Failed to update favorites.json for @$USER. Falling back to normal Adaptive Skip." >&2
@@ -622,10 +688,8 @@ process_slot() {
         '.users = [.users[] | if (.user | ascii_downcase) == ($user | ascii_downcase) and ((.action // "") != "refresh_urls") then . + {"done": true, "skip_count": $sc, "skip_remaining": $sr, "last_saved_count": $scnt, "from_scratch": false} else . end]' || true
     fi
 
-    # レート制限緩和のための待機
-    if [ "$ACCOUNT_COOLDOWN" -gt 0 ]; then
-      sleep "$ACCOUNT_COOLDOWN"
-    fi
+    # レート制限緩和のための待機（ジッター対応）
+    sleep_account_cooldown
   done
 
   # スロット走査終了時に未フラッシュの保留スキップを一括反映
@@ -660,6 +724,11 @@ while [ $LOOP_COUNT -lt $MAX_LOOPS ]; do
       fi
     fi
   done
+
+  if [ "$HIT_CYCLE_ACCOUNT_CAP" = true ]; then
+    echo "🛑 [Safety Cap] Reached max accounts per cycle ($MAX_ACCOUNTS_PER_CYCLE). Exiting scheduled fetch cleanly."
+    break
+  fi
 
   if [ "$PROCESSED" = false ]; then
     echo "✅ No unprocessed entries in target slot(s). All done."

@@ -153,6 +153,32 @@ while [[ $# -gt 0 ]]; do
       SCHED_COMMON_ARGS+=("--account-cooldown" "${1#*=}")
       shift
       ;;
+    --account-cooldown-jitter)
+      if [[ $# -lt 2 ]]; then
+        echo "❌ Error: --account-cooldown-jitter requires a numeric argument." >&2
+        exit 1
+      fi
+      EXPAND_ARGS+=("--account-cooldown-jitter" "$2")
+      SCHED_COMMON_ARGS+=("--account-cooldown-jitter" "$2")
+      shift 2
+      ;;
+    --account-cooldown-jitter=*)
+      EXPAND_ARGS+=("--account-cooldown-jitter" "${1#*=}")
+      SCHED_COMMON_ARGS+=("--account-cooldown-jitter" "${1#*=}")
+      shift
+      ;;
+    --max-accounts-per-cycle)
+      if [[ $# -lt 2 ]]; then
+        echo "❌ Error: --max-accounts-per-cycle requires a numeric argument." >&2
+        exit 1
+      fi
+      SCHED_COMMON_ARGS+=("--max-accounts-per-cycle" "$2")
+      shift 2
+      ;;
+    --max-accounts-per-cycle=*)
+      SCHED_COMMON_ARGS+=("--max-accounts-per-cycle" "${1#*=}")
+      shift
+      ;;
     --slot)
       if [[ $# -lt 2 ]]; then
         echo "❌ Error: --slot requires an argument (0|1|auto)." >&2

@@ -15,6 +15,7 @@ import argparse
 import asyncio
 import json
 import os
+import random
 import re
 import sys
 import time
@@ -28,6 +29,16 @@ RESULT_FILE = os.path.join(DATA_DIR, ".last_fetch_result_tiktok.json")
 RESUME_DIR = os.path.join(DATA_DIR, "resume")
 RESUME_TTL_SECONDS = 24 * 3600
 JST = timezone(timedelta(hours=9))
+
+
+def jittered_sleep_seconds(base, min_ratio=0.8, max_ratio=1.5):
+    """
+    [JA] 機械的な一定間隔アクセスを避けるため、基準秒数にランダムな揺らぎ（ジッター）を加える。
+    [EN] Applies random jitter to a base sleep duration to avoid mechanical fixed-interval crawling.
+    """
+    low = max(0.1, float(base) * float(min_ratio))
+    high = max(low, float(base) * float(max_ratio))
+    return random.uniform(low, high)
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -122,7 +133,7 @@ async def advance_tiktok_feed(page, steps=5):
                 await page.keyboard.press("ArrowDown")
             except Exception:
                 pass
-        await asyncio.sleep(0.55)
+        await asyncio.sleep(jittered_sleep_seconds(0.85, 0.75, 1.45))
 
     # 内部スクロールコンテナ末尾まで進めてプリフェッチ（次バッチ取得）を促す
     try:
@@ -636,7 +647,7 @@ async def run():
         except Exception as e:
             print(f"⚠️ Navigation warning: {e}")
 
-        await asyncio.sleep(4.0)
+        await asyncio.sleep(jittered_sleep_seconds(4.2, 0.85, 1.35))
 
         block_status = await detect_block_status(page)
         if block_status == "auth_error":
@@ -699,7 +710,7 @@ async def run():
                     await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
                 except Exception:
                     await page.mouse.wheel(0, 1800)
-            await asyncio.sleep(2.2)
+            await asyncio.sleep(jittered_sleep_seconds(2.8, 0.8, 1.5))
 
             b_stat = await detect_block_status(page)
             if b_stat == "auth_error":
