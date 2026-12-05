@@ -12,6 +12,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$PROJECT_DIR"
 
+# run_expand_timeline_local.sh / run_sort_master_local.sh は環境変数 PLATFORM で
+# ロックファイル・Gist ID・認証ファイルを X と完全分離する
+export PLATFORM="tiktok"
+
 INTERVAL_HOURS=6
 JITTER_MINUTES=30
 SCROLL_BATCH_SIZE=25
@@ -114,7 +118,6 @@ while true; do
 
   set +e
   "$SCRIPT_DIR/run_expand_timeline_local.sh" \
-    --platform tiktok \
     --timeline-url "$TIMELINE_URL" \
     --scroll-batch-size "$SCROLL_BATCH_SIZE" \
     --max-cycles 1 \
@@ -135,8 +138,8 @@ while true; do
     exit "$RC"
   fi
 
-  # Master ギャラリーの軽量ソート
-  "$SCRIPT_DIR/run_sort_master_local.sh" --platform tiktok || echo "⚠️ Warning: TikTok master gallery sort failed."
+  # Master ギャラリーの軽量ソート（export PLATFORM="tiktok" により TikTok Master をソート）
+  "$SCRIPT_DIR/run_sort_master_local.sh" || echo "⚠️ Warning: TikTok master gallery sort failed."
 
   if [ "$MAX_RUNS" -gt 0 ] && [ "$RUN" -ge "$MAX_RUNS" ]; then
     echo "🏁 Completed $RUN/$MAX_RUNS TikTok Following sync run(s). Exiting."

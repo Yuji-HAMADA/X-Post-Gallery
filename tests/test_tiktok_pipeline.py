@@ -264,6 +264,12 @@ class TestTikTokPipeline(unittest.TestCase):
         self.assertIn("--jitter-minutes", res.stdout)
         self.assertIn("--scroll-batch-size", res.stdout)
 
+        # 環境変数 PLATFORM="tiktok" でロック・Master Gist を X と分離していること
+        with open("scripts/run_tiktok_following_loop_local.sh", "r", encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn('export PLATFORM="tiktok"', src)
+        self.assertNotIn("run_sort_master_local.sh\" --platform", src)
+
 
 if __name__ == "__main__":
     unittest.main()
