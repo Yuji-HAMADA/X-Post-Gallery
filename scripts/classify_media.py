@@ -323,7 +323,7 @@ def patch_gist_file(gid, filename, data, session=None, max_retries=2):
          ウィンドウ回復待ちできるようエラー文字列を返す。
     [EN] Updates a GitHub Gist file via REST API PATCH with bounded retry, falling back to gh CLI.
     """
-    content_str = json.dumps(data, ensure_ascii=False, indent=2)
+    content_str = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     token = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
     if token:
         sess = session or create_http_session(pool_size=4)

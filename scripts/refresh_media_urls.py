@@ -204,7 +204,7 @@ def _edit_gist_json(gist_id, filename, payload):
         with tempfile.NamedTemporaryFile(
             mode="w", suffix=".json", prefix="refresh_gist_", delete=False, encoding="utf-8"
         ) as tf:
-            json.dump(payload, tf, ensure_ascii=False, indent=2)
+            json.dump(payload, tf, ensure_ascii=False, separators=(",", ":"))
             tmp_path = tf.name
         res = subprocess.run(["gh", "gist", "edit", gist_id, "-f", filename, tmp_path])
         if res.returncode != 0:

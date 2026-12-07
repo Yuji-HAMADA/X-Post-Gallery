@@ -280,7 +280,7 @@ def prune_dead_posts_in_gists(
             fd, tmp = tempfile.mkstemp(suffix=".json")
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    json.dump(fresh_data, f, ensure_ascii=False, indent=2)
+                    json.dump(fresh_data, f, ensure_ascii=False, separators=(",", ":"))
                 res = subprocess.run(
                     ["gh", "gist", "edit", gid, "-f", fresh_fn, tmp],
                     capture_output=True,

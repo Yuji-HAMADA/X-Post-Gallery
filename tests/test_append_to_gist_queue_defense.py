@@ -410,5 +410,49 @@ class TestAppendToGistQueueDefense(unittest.TestCase):
         tweet_ids = {t["username"]: t["id_str"] for t in merged["tweets"]}
         self.assertEqual(tweet_ids, {"alice": "11", "bob": "20", "carol": "30"})
 
+    def test_single_user_child_gist_accumulates_up_to_10000_without_truncating_at_2000(self):
+        """単独占有の子Gistは2,000件超でも新規Gist乱立や切り捨てをせず10,000件まで蓄積し、相乗り時は単独Gistへ全件移行すること"""
+        make_tweets = lambda n: [{"id_str": str(i), "media_urls": [f"https://img/{i}.jpg"]} for i in range(n)]
+
+        # 1. 単独占有Gist: 3,500件になっても同一Gistにそのまま保存され、create_gist_for_user は呼ばれない
+        solo_data = {"users": {"alice": {"tweets": make_tweets(2100)}}, "deleted_ids": ["999999"]}
+        solo_cache = {"g_solo": {"filename": "data.json", "data": solo_data, "is_modified": False}}
+        with patch("append_to_gist.create_gist_for_user") as mock_create:
+            final_id, updated = append_to_gist.update_or_migrate_user_gist_in_memory(
+                "g_solo", solo_data, "alice", make_tweets(3500), solo_cache
+            )
+            mock_create.assert_not_called()
+        self.assertEqual(final_id, "g_solo")
+        self.assertEqual(len(updated["users"]["alice"]["tweets"]), 3500)
+        self.assertEqual(updated.get("deleted_ids"), ["999999"])
+
+        # 2. 相乗りGistで合計2,000件超: 新規単独Gistへ移行しつつ 2,500件が2,000件に切り捨てられないこと
+        shared_data = {
+            "users": {
+                "alice": {"tweets": make_tweets(1500)},
+                "bob": {"tweets": make_tweets(400)},
+            }
+        }
+        shared_cache = {"g_shared": {"filename": "data.json", "data": shared_data, "is_modified": False}}
+        with patch("append_to_gist.create_gist_for_user", return_value="g_new_alice") as mock_create:
+            final_id, updated = append_to_gist.update_or_migrate_user_gist_in_memory(
+                "g_shared", shared_data, "alice", make_tweets(2500), shared_cache
+            )
+            mock_create.assert_called_once()
+            self.assertEqual(len(mock_create.call_args[0][1]), 2500)
+        self.assertEqual(final_id, "g_new_alice")
+        self.assertEqual(len(updated["users"]["alice"]["tweets"]), 2500)
+        self.assertNotIn("alice", shared_cache["g_shared"]["data"]["users"])
+        self.assertIn("bob", shared_cache["g_shared"]["data"]["users"])
+        self.assertTrue(shared_cache["g_shared"]["is_modified"])
+
+        # 3. 10,000件超過時は USER_MAX_TWEETS (10,000件) で上限キャップされること
+        with patch("append_to_gist.create_gist_for_user") as mock_create:
+            final_id, updated = append_to_gist.update_or_migrate_user_gist_in_memory(
+                "g_solo", solo_data, "alice", make_tweets(10500), solo_cache
+            )
+            mock_create.assert_not_called()
+        self.assertEqual(len(updated["users"]["alice"]["tweets"]), append_to_gist.USER_MAX_TWEETS)
+
 if __name__ == "__main__":
     unittest.main()

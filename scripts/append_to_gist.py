@@ -25,7 +25,8 @@ TIKTOK_TWEETS_JS = os.path.join(DATA_DIR, "tiktok_tweets.js")
 RESULT_FILE = os.path.join(DATA_DIR, ".last_fetch_result.json")
 IG_RESULT_FILE = os.path.join(DATA_DIR, ".last_fetch_result_instagram.json")
 TIKTOK_RESULT_FILE = os.path.join(DATA_DIR, ".last_fetch_result_tiktok.json")
-GIST_MAX_TWEETS = 2000  # 移動先Gistの上限
+GIST_MAX_TWEETS = 2000   # 複数ユーザー相乗り時の分割閾値 & 1回の最大取得件数上限
+USER_MAX_TWEETS = 10000  # 1ユーザー単独Gistでの累計保持上限（コンパクトJSONで ~4MB < GitHub 10MB制限）
 IG_URL_REFRESH_BUFFER_SECONDS = 24 * 3600        # Instagram画像署名URL (寿命~4日) の事前リフレッシュ閾値（残り24時間）
 IG_VIDEO_URL_REFRESH_BUFFER_SECONDS = 6 * 3600   # Instagram動画署名URL (寿命~24時間) の事前リフレッシュ閾値（残り6時間）
 TIKTOK_URL_REFRESH_BUFFER_SECONDS = 12 * 3600    # TikTokサムネイル/画像URL (寿命~48時間) の事前リフレッシュ閾値（残り12時間）
@@ -849,7 +850,7 @@ def create_gist_for_user(user, tweets):
     tmp_file = os.path.join(tmp_dir, "data.json")
     try:
         with open(tmp_file, 'w', encoding='utf-8') as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
+            json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
         result = subprocess.run(
             ["gh", "gist", "create", tmp_file, "-d", "Gallery User Data"],
             capture_output=True, text=True,
@@ -871,20 +872,33 @@ def update_or_migrate_user_gist_in_memory(promote_gist_id, promote_data, user, m
 
     existing_deleted_ids = list(promote_data.get("deleted_ids") or [])
     users_data = dict(promote_data.get("users", {}))
-    # 他の全ユーザの全ポスト数を合計
+    user_lower = user.lower()
+
+    # 1ユーザーの累計保持上限（USER_MAX_TWEETS）を超える分のみ古い方からトリミング
+    if len(merged_tweets) > USER_MAX_TWEETS:
+        print(f"⚠️  User tweet cap reached ({len(merged_tweets)} > {USER_MAX_TWEETS}). Keeping newest {USER_MAX_TWEETS}.")
+        merged_tweets = merged_tweets[:USER_MAX_TWEETS]
+
+    # 他の全ユーザ数と全ポスト数を合計（大文字小文字非区別）
+    other_users_count = sum(
+        1 for u_name in users_data.keys()
+        if u_name.lower() != user_lower
+    )
     current_total = sum(
         len(u.get("tweets", []))
         for u_name, u in users_data.items()
-        if u_name != user
+        if u_name.lower() != user_lower
     )
 
-    if current_total + len(merged_tweets) > GIST_MAX_TWEETS:
-        merged_tweets = merged_tweets[:GIST_MAX_TWEETS]
-        print(f"⚠️  Limit reached ({GIST_MAX_TWEETS}). Creating new Gist...")
+    # 相乗りGistで合計件数が分割閾値を超える場合のみ、対象ユーザーを単独の新規Gistへ移行する
+    # （既に単独占有している子Gistなら新規作成せず同一Gistへ USER_MAX_TWEETS まで蓄積）
+    if other_users_count > 0 and current_total + len(merged_tweets) > GIST_MAX_TWEETS:
+        print(f"⚠️  Shared Gist limit reached ({current_total} + {len(merged_tweets)} > {GIST_MAX_TWEETS}). Migrating @{user} to dedicated Gist...")
         new_id = create_gist_for_user(user, merged_tweets)
         # 移行元のGistからユーザのデータを削除（メモリ上）
-        if user in users_data:
-            del users_data[user]
+        existing_key = next((k for k in users_data.keys() if k.lower() == user_lower), None)
+        if existing_key is not None:
+            del users_data[existing_key]
             # 移行元Gistの更新をキューに積む（deleted_ids を保持）
             source_payload = {"users": users_data}
             if existing_deleted_ids:
@@ -894,6 +908,9 @@ def update_or_migrate_user_gist_in_memory(promote_gist_id, promote_data, user, m
         return new_id, {"users": {user: {"tweets": merged_tweets}}}
 
     # 追記保存（メモリ上、既存の deleted_ids を必ず保持する）
+    existing_key = next((k for k in users_data.keys() if k.lower() == user_lower), None)
+    if existing_key is not None and existing_key != user:
+        del users_data[existing_key]
     users_data[user] = {"tweets": merged_tweets}
     updated_data = {"users": users_data}
     if existing_deleted_ids:
@@ -1091,7 +1108,7 @@ def process_multi_user_append(
             fd, tmp = tempfile.mkstemp(suffix=".json")
             try:
                 with os.fdopen(fd, 'w', encoding='utf-8') as f:
-                    json.dump(cache_info["data"], f, ensure_ascii=False, indent=2)
+                    json.dump(cache_info["data"], f, ensure_ascii=False, separators=(",", ":"))
                 subprocess.run(["gh", "gist", "edit", g_id, "-f", cache_info["filename"], tmp])
             finally:
                 if os.path.exists(tmp):
