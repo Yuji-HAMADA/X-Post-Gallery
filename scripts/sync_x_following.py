@@ -265,12 +265,24 @@ def fetch_x_following_handles(
     with sync_playwright() as p:
         browser = p.chromium.launch(
             headless=headless,
-            args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
+            args=[
+                "--disable-blink-features=AutomationControlled",
+                "--no-sandbox",
+                "--disable-setuid-sandbox",
+                "--disable-dev-shm-usage",
+            ],
         )
         context = browser.new_context(
             storage_state=auth_path,
             viewport={"width": 1280, "height": 900},
             locale="ja-JP",
+        )
+        # 低スペック環境でのタイムアウト・メモリ消費を防ぐため不要なメディア系リソースを遮断
+        context.route(
+            "**/*",
+            lambda route: route.abort()
+            if route.request.resource_type in ("image", "media", "font")
+            else route.continue_(),
         )
         page = context.new_page()
 
@@ -311,12 +323,12 @@ def fetch_x_following_handles(
         try:
             target_handle = normalize_handle(self_handle)
             if not target_handle:
-                page.goto("https://x.com/home", wait_until="domcontentloaded", timeout=30000)
+                page.goto("https://x.com/home", wait_until="domcontentloaded", timeout=45000)
                 page.wait_for_timeout(3000)
                 if "/login" in page.url or "/i/flow/login" in page.url:
                     raise RuntimeError("X session is not authenticated (redirected to login).")
                 profile_link = page.locator('a[data-testid="AppTabBar_Profile_Link"]').first
-                profile_link.wait_for(state="attached", timeout=15000)
+                profile_link.wait_for(state="attached", timeout=30000)
                 href = profile_link.get_attribute("href") or ""
                 target_handle = normalize_handle(href.strip("/").split("/")[0])
                 if not target_handle:
@@ -324,10 +336,10 @@ def fetch_x_following_handles(
 
             following_url = f"https://x.com/{target_handle}/following"
             print("🔎 Opening X Following list and capturing GraphQL cursor...")
-            page.goto(following_url, wait_until="domcontentloaded", timeout=30000)
+            page.goto(following_url, wait_until="domcontentloaded", timeout=45000)
 
-            # 初回 Following GraphQL レスポンス待機（最大15秒）
-            for _ in range(30):
+            # 初回 Following GraphQL レスポンス待機（最大30秒）
+            for _ in range(60):
                 if "url" in captured_first or rate_limited:
                     break
                 page.wait_for_timeout(500)

@@ -117,6 +117,27 @@ class TestSyncXFollowing(unittest.TestCase):
         self.assertIn("%22count%22%3A50", next_url)
         self.assertIn("features=", next_url)
 
+    def test_imports_without_requests_installed(self):
+        """requests 未導入のクローラー専用 venv でも gist_media_utils / sync_x_following が import できること"""
+        import importlib
+        from unittest.mock import patch
+
+        saved = {
+            name: sys.modules.pop(name, None)
+            for name in ("sync_x_following", "gist_media_utils", "requests", "requests.adapters")
+        }
+        try:
+            with patch.dict(sys.modules, {"requests": None, "requests.adapters": None}):
+                gmu_mod = importlib.import_module("gist_media_utils")
+                sxf_mod = importlib.import_module("sync_x_following")
+                self.assertTrue(callable(gmu_mod.load_env_defaults))
+                self.assertTrue(callable(sxf_mod.build_following_payload))
+        finally:
+            for name in ("sync_x_following", "gist_media_utils", "requests", "requests.adapters"):
+                sys.modules.pop(name, None)
+                if saved[name] is not None:
+                    sys.modules[name] = saved[name]
+
 
 if __name__ == "__main__":
     unittest.main()

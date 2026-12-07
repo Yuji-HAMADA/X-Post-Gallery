@@ -13,9 +13,6 @@ import re
 import subprocess
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
-import requests
-from requests.adapters import HTTPAdapter
-
 from append_to_gist import get_gist_id_from_entry, normalize_platform
 
 CATEGORIES = ("real", "anime", "other")
@@ -78,6 +75,9 @@ def to_fast_thumbnail_url(url):
 
 
 def create_http_session(pool_size=24):
+    import requests
+    from requests.adapters import HTTPAdapter
+
     sess = requests.Session()
     adapter = HTTPAdapter(pool_connections=pool_size, pool_maxsize=pool_size)
     sess.mount("https://", adapter)
