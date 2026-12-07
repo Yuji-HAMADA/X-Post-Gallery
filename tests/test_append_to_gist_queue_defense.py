@@ -454,5 +454,35 @@ class TestAppendToGistQueueDefense(unittest.TestCase):
             mock_create.assert_not_called()
         self.assertEqual(len(updated["users"]["alice"]["tweets"]), append_to_gist.USER_MAX_TWEETS)
 
+    @patch("append_to_gist.subprocess.run")
+    def test_fetch_gist_data_retries_transient_gh_api_error_and_fast_fails_404(self, mock_run):
+        """fetch_gist_data が一時的な gh api 失敗(502等)をリトライ回復し、404は即終了すること"""
+        import json as _json
+        import subprocess as _sp
+
+        err_502 = _sp.CalledProcessError(1, ["gh", "api", "gists/g1"], stderr="gh: HTTP 502 Bad Gateway")
+        ok_res = MagicMock(returncode=0)
+        ok_res.stdout = _json.dumps({
+            "files": {
+                "data.json": {
+                    "truncated": False,
+                    "content": _json.dumps({"users": {"alice": {"tweets": []}}}),
+                }
+            }
+        })
+        mock_run.side_effect = [err_502, ok_res]
+        fn, data = append_to_gist.fetch_gist_data("g1", max_retries=3, retry_delays=(0, 0))
+        self.assertEqual(fn, "data.json")
+        self.assertIn("alice", data["users"])
+        self.assertEqual(mock_run.call_count, 2)
+
+        # 404 はリトライせず 1 回で即終了
+        mock_run.reset_mock()
+        mock_run.side_effect = _sp.CalledProcessError(1, ["gh", "api", "gists/missing"], stderr="gh: Not Found (HTTP 404)")
+        with self.assertRaises(SystemExit) as cm:
+            append_to_gist.fetch_gist_data("missing", max_retries=3, retry_delays=(0, 0))
+        self.assertEqual(cm.exception.code, 1)
+        self.assertEqual(mock_run.call_count, 1)
+
 if __name__ == "__main__":
     unittest.main()

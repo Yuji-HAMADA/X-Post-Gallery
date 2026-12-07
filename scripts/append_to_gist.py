@@ -594,16 +594,40 @@ def _tweet_belongs_to_user(tweet, user):
 # Gist 取得
 # ---------------------------------------------------------------------------
 
-def fetch_gist_data(gist_id):
-    try:
-        result = subprocess.run(
-            ["gh", "api", f"gists/{gist_id}"],
-            capture_output=True, text=True, check=True,
-        )
-        gist_meta = json.loads(result.stdout)
-    except Exception as e:
-        print(f"❌ Failed to fetch Gist metadata: {e}")
+def fetch_gist_data(gist_id, max_retries=3, retry_delays=(2, 5)):
+    gist_meta = None
+    last_err = None
+    last_stderr = ""
+    attempts = max(1, int(max_retries))
+    for attempt in range(attempts):
+        try:
+            result = subprocess.run(
+                ["gh", "api", f"gists/{gist_id}"],
+                capture_output=True, text=True, check=True,
+            )
+            gist_meta = json.loads(result.stdout)
+            break
+        except Exception as e:
+            last_err = e
+            last_stderr = (getattr(e, "stderr", None) or "").strip()
+            # 404 は恒久エラーのため即終了
+            if "HTTP 404" in last_stderr or "404 Not Found" in last_stderr:
+                break
+            if attempt + 1 < attempts:
+                delay = retry_delays[min(attempt, len(retry_delays) - 1)] if retry_delays else 0
+                detail = f" ({last_stderr})" if last_stderr else ""
+                print(
+                    f"⚠️ Transient error fetching Gist metadata (attempt {attempt + 1}/{attempts}): "
+                    f"{e}{detail}. Retrying in {delay}s...",
+                    file=sys.stderr,
+                )
+                if delay > 0:
+                    time.sleep(delay)
+    if gist_meta is None:
+        detail = f" | stderr: {last_stderr}" if last_stderr else ""
+        print(f"❌ Failed to fetch Gist metadata: {last_err}{detail}")
         sys.exit(1)
+
     candidate_files = ["data.json", "gallary_data.json"]
     files = gist_meta.get("files", {})
     for filename in candidate_files:
@@ -619,15 +643,26 @@ def fetch_gist_data(gist_id):
         raw_url = file_info.get("raw_url")
         if not raw_url:
             continue
-        try:
-            dl = subprocess.run(
-                ["curl", "-sf", "-L", raw_url],
-                capture_output=True, text=True,
-            )
-            if dl.returncode == 0:
-                return filename, json.loads(dl.stdout)
-        except Exception:
-            pass
+        for attempt in range(attempts):
+            try:
+                dl = subprocess.run(
+                    ["curl", "-sf", "-L", raw_url],
+                    capture_output=True, text=True,
+                )
+                if dl.returncode == 0:
+                    return filename, json.loads(dl.stdout)
+                dl_err = (dl.stderr or "").strip()
+            except Exception as e:
+                dl_err = str(e)
+            if attempt + 1 < attempts:
+                delay = retry_delays[min(attempt, len(retry_delays) - 1)] if retry_delays else 0
+                print(
+                    f"⚠️ Transient error downloading raw Gist file {filename} "
+                    f"(attempt {attempt + 1}/{attempts}): {dl_err or 'non-zero exit'}. Retrying in {delay}s...",
+                    file=sys.stderr,
+                )
+                if delay > 0:
+                    time.sleep(delay)
     print("❌ No valid data found in Gist.")
     sys.exit(1)
 
