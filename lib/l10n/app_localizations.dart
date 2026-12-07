@@ -137,7 +137,6 @@ class AppLocalizations {
   String get visibleGalleriesLabel =>
       isJapanese ? '表示するギャラリー' : 'Visible galleries';
   String get alwaysVisibleLabel => isJapanese ? '常に表示' : 'Always visible';
-  String get randomSelection => isJapanese ? 'ランダム選択' : 'Random selection';
   String get randomSelectionAll =>
       isJapanese ? 'ランダム選択（すべて）' : 'Random selection (All)';
   String get randomSelectionVideos =>
@@ -193,8 +192,6 @@ class AppLocalizations {
       isJapanese ? '削除失敗: $error' : 'Failed to delete: $error';
   String get deleteFailedGeneric =>
       isJapanese ? '削除に失敗しました' : 'Failed to delete';
-  String userNotFoundOnX(String username) =>
-      isJapanese ? 'ユーザー @$username は見つかりませんでした' : 'User @$username was not found on X';
   String linkOpenError(String error) =>
       isJapanese ? 'リンクを開けませんでした: $error' : 'Failed to open link: $error';
   String get failedToLoadImagesCheckUser => isJapanese
@@ -224,7 +221,6 @@ class AppLocalizations {
       : 'Please enter at least $minLength characters';
   String tooltipAddNewUser(String username) =>
       isJapanese ? '@$username を新規追加' : 'Add new user @$username';
-  String get userIdLabel => isJapanese ? 'ユーザーID' : 'User ID';
   String get unlockGalleryTitle =>
       isJapanese ? 'ギャラリーのロック解除' : 'Unlock Gallery';
   String get enterGistIdPrompt =>
@@ -270,8 +266,6 @@ class AppLocalizations {
       isJapanese ? 'お気に入りを読み込みました' : 'Loaded favorites successfully';
   String get loadFailedCheckId =>
       isJapanese ? '読込に失敗しました。Gist IDを確認してください' : 'Load failed. Please check Gist ID';
-  String get verifyingOnX =>
-      isJapanese ? 'Xで確認中...' : 'Verifying on X...';
   String get deletingProgress =>
       isJapanese ? '削除中...' : 'Deleting...';
   String get videoLoadFailed =>
@@ -348,7 +342,6 @@ class AppLocalizations {
       : 'Failed to fetch batch gist ($gistId)';
 
   // --- データ取得元切替 (X / Instagram / TikTok) ---
-  String get dataSourceLabel => isJapanese ? '取得元' : 'Source';
   String get tooltipSwitchDataSource => isJapanese
       ? '取得元を切り替え (X / Instagram / TikTok)'
       : 'Switch source (X / Instagram / TikTok)';

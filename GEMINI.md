@@ -6,7 +6,7 @@ Project instructions for Gemini CLI / Antigravity CLI (`x_post_gallery`).
 PostViewer (`x_post_gallery`): Flutter gallery app syncing scraped X media via GitHub Gist, paired with a local crawler pipeline.
 
 ## Core Rules
-1. **Token Economy (Highest Priority)**a
+1. **Token Economy (Highest Priority)**
    - Output only essentials, diffs, and commands; omit greetings, preambles, postscripts, and fluff.
    - Prefer careful reasoning over trial-and-error turns; minimize tool calls and context bloat.
    - Use targeted reads (line ranges, grep) instead of reading whole files unnecessarily.

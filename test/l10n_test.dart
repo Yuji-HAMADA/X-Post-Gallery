@@ -70,7 +70,44 @@ void main() {
       expect(l10n.enterGistIdPrompt, 'Gist IDを入力してください:');
       expect(l10n.enterGistIdError, 'Gist IDを入力してください');
       expect(l10n.gistIdLabel, 'Gist ID');
-      expect(l10n.userIdLabel, 'ユーザーID');
+      expect(l10n.execute, '実行');
+      expect(l10n.reload, '再読み込み');
+      expect(l10n.gridColumnsLabel, '列数');
+      expect(l10n.randomDateFilterCustomDaysHint, '日数（例: 14）');
+      expect(l10n.randomDateFilterCustomDaysError, '1以上の整数を入力してください');
+      expect(l10n.show, '表示');
+      expect(l10n.tooltipDeleteUser, 'ユーザーを削除');
+      expect(l10n.tabFavorites, 'お気に入り');
+      expect(l10n.tabUsers, 'ユーザー');
+      expect(l10n.tabCandidate, '候補');
+      expect(
+        l10n.noFavoritesYet,
+        'お気に入りはまだありません\nユーザーカードのハートをタップして追加',
+      );
+      expect(l10n.noCandidatesYet, '候補はまだありません');
+      expect(l10n.noPostsFound, 'ポストが見つかりませんでした');
+      expect(l10n.noFavoriteUsersRegistered, 'お気に入りユーザーが登録されていません');
+      expect(l10n.deletedCount(3), '3 件を削除しました');
+      expect(l10n.addedToQueue('user1'), 'キューに追加しました: @user1');
+      expect(l10n.failedToAddToQueue, 'キューへの追加に失敗しました');
+      expect(l10n.deletedUserSuccess('user1'), '@user1 を削除しました');
+      expect(l10n.deleteConfirmTitle, '削除確認');
+      expect(l10n.deleteImagesConfirmMessage(2), '2 件の画像を削除しますか？');
+      expect(l10n.deleteUserTitle, 'ユーザー削除');
+      expect(
+        l10n.deleteUserConfirmMessage('user1'),
+        'ユーザー @user1 と、そのすべてのポストをマスターGistおよびローカルキャッシュから完全に削除しますか？\n(Gist自体の削除ではなく、インデックスからの除外です)',
+      );
+      expect(l10n.pleaseLoginWithMasterGist, 'マスターGist IDでログインしてください');
+      expect(l10n.savingToGist, 'Gistに保存中...');
+      expect(l10n.saveCompleted, '保存完了');
+      expect(l10n.saveFailed, 'Gistへの保存に失敗しました');
+      expect(l10n.loadFromGistTitle, 'Gistから読込');
+      expect(l10n.loadingFromGist, '読込中...');
+      expect(l10n.loadedFavoritesSuccess, 'お気に入りを読み込みました');
+      expect(l10n.loadFailedCheckId, '読込に失敗しました。Gist IDを確認してください');
+      expect(l10n.deletingProgress, '削除中...');
+      expect(l10n.rateLimitRetryAfter(5), ' (約5分後に再試行可能)');
       expect(l10n.waitingForAuthentication, '認証待ち...');
       expect(l10n.deleteAllDataWarning, '全てのデータが削除されます');
       expect(l10n.deleteFailedGeneric, '削除に失敗しました');
@@ -102,7 +139,6 @@ void main() {
       expect(l10n.columnsCount(2), '2列');
       expect(l10n.networkError('err'), '通信エラーが発生しました: err');
       expect(l10n.masterGistUpdateFailed(null), 'マスターGistの更新に失敗しました');
-      expect(l10n.dataSourceLabel, '取得元');
       expect(
         l10n.tooltipSwitchDataSource,
         '取得元を切り替え (X / Instagram / TikTok)',
@@ -232,7 +268,50 @@ void main() {
       expect(l10n.enterGistIdPrompt, 'Please enter Gist ID:');
       expect(l10n.enterGistIdError, 'Please enter Gist ID');
       expect(l10n.gistIdLabel, 'Gist ID');
-      expect(l10n.userIdLabel, 'User ID');
+      expect(l10n.execute, 'Execute');
+      expect(l10n.reload, 'Reload');
+      expect(l10n.gridColumnsLabel, 'Columns');
+      expect(l10n.randomDateFilterCustomDaysHint, 'Days (e.g. 14)');
+      expect(
+        l10n.randomDateFilterCustomDaysError,
+        'Enter a positive integer (1 or more)',
+      );
+      expect(l10n.show, 'Show');
+      expect(l10n.tooltipDeleteUser, 'Delete user');
+      expect(l10n.tabFavorites, 'Favorites');
+      expect(l10n.tabUsers, 'Users');
+      expect(l10n.tabCandidate, 'Candidates');
+      expect(
+        l10n.noFavoritesYet,
+        'No favorites yet\nTap the heart icon on a user card to add',
+      );
+      expect(l10n.noCandidatesYet, 'No candidates yet');
+      expect(l10n.noPostsFound, 'No posts found');
+      expect(l10n.noFavoriteUsersRegistered, 'No favorite users registered');
+      expect(l10n.deletedCount(3), '3 item(s) deleted');
+      expect(l10n.addedToQueue('user1'), 'Added to fetch queue: @user1');
+      expect(l10n.failedToAddToQueue, 'Failed to add to queue');
+      expect(l10n.deletedUserSuccess('user1'), 'Deleted user @user1');
+      expect(l10n.deleteConfirmTitle, 'Confirm Delete');
+      expect(l10n.deleteImagesConfirmMessage(2), 'Delete 2 image(s)?');
+      expect(l10n.deleteUserTitle, 'Delete User');
+      expect(
+        l10n.deleteUserConfirmMessage('user1'),
+        'Permanently remove @user1 and all posts from Master Gist and local cache?\n(Removes from gallery index; does not delete the Gist itself)',
+      );
+      expect(
+        l10n.pleaseLoginWithMasterGist,
+        'Please log in with Master Gist ID',
+      );
+      expect(l10n.savingToGist, 'Saving to Gist...');
+      expect(l10n.saveCompleted, 'Save Completed');
+      expect(l10n.saveFailed, 'Failed to save to Gist');
+      expect(l10n.loadFromGistTitle, 'Load from Gist');
+      expect(l10n.loadingFromGist, 'Loading from Gist...');
+      expect(l10n.loadedFavoritesSuccess, 'Loaded favorites successfully');
+      expect(l10n.loadFailedCheckId, 'Load failed. Please check Gist ID');
+      expect(l10n.deletingProgress, 'Deleting...');
+      expect(l10n.rateLimitRetryAfter(5), ' (Retry in ~5 min)');
       expect(l10n.waitingForAuthentication, 'Waiting for authentication...');
       expect(l10n.deleteAllDataWarning, 'All data will be deleted');
       expect(l10n.deleteFailedGeneric, 'Failed to delete');
@@ -265,7 +344,6 @@ void main() {
       expect(l10n.columnsCount(2), '2 Columns');
       expect(l10n.networkError('err'), 'Network error: err');
       expect(l10n.masterGistUpdateFailed(null), 'Failed to update Master Gist');
-      expect(l10n.dataSourceLabel, 'Source');
       expect(
         l10n.tooltipSwitchDataSource,
         'Switch source (X / Instagram / TikTok)',
@@ -403,7 +481,7 @@ void main() {
                         CheckedPopupMenuItem<String>(
                           value: 'random',
                           checked: false,
-                          child: Text(l10n.randomSelection),
+                          child: Text(l10n.randomSelectionAll),
                         ),
                         PopupMenuItem(
                           value: 'search',
@@ -429,9 +507,9 @@ void main() {
       await tester.pumpAndSettle();
 
       // 英語のメニュー項目が表示されていること
-      expect(find.text('Random selection'), findsOneWidget);
+      expect(find.text('Random selection (All)'), findsOneWidget);
       expect(find.text('User Search'), findsOneWidget);
-      expect(find.text('ランダム選択'), findsNothing);
+      expect(find.text('ランダム選択（すべて）'), findsNothing);
       expect(find.text('ユーザー検索'), findsNothing);
     });
   });

@@ -220,13 +220,9 @@ if ! [[ "$RATE_LIMIT_WAIT" =~ ^[0-9]+$ ]]; then
 fi
 
 source "$SCRIPT_DIR/platform_env.sh"
+resolve_venv_python "$PROJECT_DIR"
 load_project_env "$PROJECT_DIR"
 resolve_platform_env "$PROJECT_DIR"
-
-PYTHON_BIN="$PROJECT_DIR/venv/bin/python"
-if [ ! -x "$PYTHON_BIN" ]; then
-  PYTHON_BIN="python3"
-fi
 
 CYCLE=0
 

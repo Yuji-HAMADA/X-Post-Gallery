@@ -3,8 +3,8 @@
 Gist構成の不整合を検証し、修復（不要なマッピングとタイムラインツイートの削除）を行うスクリプト。
 
 使い方:
-  python3 scripts/verify_and_repair_gists.py             # 検証のみ (Dry-run)
-  python3 scripts/verify_and_repair_gists.py --repair    # 実際にマスターGistを修正
+  ./venv/bin/python scripts/verify_and_repair_gists.py             # 検証のみ (Dry-run)
+  ./venv/bin/python scripts/verify_and_repair_gists.py --repair    # 実際にマスターGistを修正
 """
 
 import argparse
@@ -386,7 +386,7 @@ def main():
 
         if not args.repair:
             print("\n💡 [DRY-RUN] 修復を行うには --repair オプションを指定して実行してください。")
-            print("   例: python3 scripts/verify_and_repair_gists.py --repair")
+            print("   例: ./venv/bin/python scripts/verify_and_repair_gists.py --repair")
             print("   (Gist自体の削除は行わず、マスターGistのマッピングと不要ツイートのみを安全に削除します)")
         else:
             print("\n=== 修復の実行 ===")
