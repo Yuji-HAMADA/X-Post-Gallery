@@ -101,6 +101,10 @@ def parse_args():
                         help="キューGistの削除検知チェックをスキップ（タイムライン収集経由などキュー外呼び出し用）")
     parser.add_argument("--mark-unavailable", action="store_true",
                         help="対象ユーザーをマスターGist上で is_unavailable=true にマークする（クロール実行なし）")
+    parser.add_argument("--pending-master-file", default=None,
+                        help="Master Gist への更新差分を即時 PATCH せず指定JSONファイルへ保留記録する（バッチ一括反映用）")
+    parser.add_argument("--flush-pending-master", default=None,
+                        help="指定ファイルに保留されている Master Gist 更新差分を1回の PATCH で一括反映して終了する")
     args = parser.parse_args()
     if args.num > GIST_MAX_TWEETS:
         print(f"⚠️  --num {args.num} exceeds limit. Capping at {GIST_MAX_TWEETS}.")
@@ -591,8 +595,11 @@ def _tweet_belongs_to_user(tweet, user):
     return False
 
 # ---------------------------------------------------------------------------
-# Gist 取得
+# Gist 取得（同一プロセス内の updated_at 一致時は raw_url 再ダウンロードを省略）
 # ---------------------------------------------------------------------------
+
+_GIST_RAW_CACHE = {}  # { gist_id: {"updated_at": str, "filename": str, "raw": str} }
+
 
 def fetch_gist_data(gist_id, max_retries=3, retry_delays=(2, 5)):
     gist_meta = None
@@ -628,6 +635,7 @@ def fetch_gist_data(gist_id, max_retries=3, retry_delays=(2, 5)):
         print(f"❌ Failed to fetch Gist metadata: {last_err}{detail}")
         sys.exit(1)
 
+    meta_updated_at = gist_meta.get("updated_at") or ""
     candidate_files = ["data.json", "gallary_data.json"]
     files = gist_meta.get("files", {})
     for filename in candidate_files:
@@ -640,6 +648,18 @@ def fetch_gist_data(gist_id, max_retries=3, retry_delays=(2, 5)):
                 return filename, json.loads(file_info["content"])
             except Exception:
                 pass
+        # 同一リビジョン (updated_at 一致) なら大容量 raw_url の再ダウンロードを省略
+        cached = _GIST_RAW_CACHE.get(gist_id)
+        if (
+            meta_updated_at
+            and cached
+            and cached.get("updated_at") == meta_updated_at
+            and cached.get("filename") == filename
+        ):
+            try:
+                return filename, json.loads(cached["raw"])
+            except Exception:
+                _GIST_RAW_CACHE.pop(gist_id, None)
         raw_url = file_info.get("raw_url")
         if not raw_url:
             continue
@@ -650,7 +670,14 @@ def fetch_gist_data(gist_id, max_retries=3, retry_delays=(2, 5)):
                     capture_output=True, text=True,
                 )
                 if dl.returncode == 0:
-                    return filename, json.loads(dl.stdout)
+                    parsed = json.loads(dl.stdout)
+                    if meta_updated_at:
+                        _GIST_RAW_CACHE[gist_id] = {
+                            "updated_at": meta_updated_at,
+                            "filename": filename,
+                            "raw": dl.stdout,
+                        }
+                    return filename, parsed
                 dl_err = (dl.stderr or "").strip()
             except Exception as e:
                 dl_err = str(e)
@@ -1304,23 +1331,230 @@ def write_master_gist_safely(gist_id, gist_filename, final_output, local_asset_p
     共有ローカルパス (assets/data/data.json) との競合を防ぐため、
     プロセス固有の一時ファイルから gh gist edit を実行し、ローカルミラーはアトミック置換する。
     """
+    payload_str = json.dumps(final_output, ensure_ascii=False, indent=2)
     fd, tmp_upload = tempfile.mkstemp(suffix=".json", prefix="master_upload_")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(final_output, f, ensure_ascii=False, indent=2)
-        subprocess.run(["gh", "gist", "edit", gist_id, "-f", gist_filename, tmp_upload])
+            f.write(payload_str)
+        res = subprocess.run(
+            ["gh", "gist", "edit", gist_id, "-f", gist_filename, tmp_upload],
+            capture_output=True,
+            text=True,
+        )
+        if isinstance(res.returncode, int) and res.returncode != 0:
+            err_detail = (res.stderr or res.stdout or "").strip()
+            raise RuntimeError(f"gh gist edit failed for {gist_id} (rc={res.returncode}): {err_detail}")
     finally:
         if os.path.exists(tmp_upload):
             os.unlink(tmp_upload)
+    _GIST_RAW_CACHE.pop(gist_id, None)
 
     try:
         os.makedirs(os.path.dirname(local_asset_path) or ".", exist_ok=True)
         tmp_local = f"{local_asset_path}.tmp.{os.getpid()}"
         with open(tmp_local, "w", encoding="utf-8") as f:
-            json.dump(final_output, f, ensure_ascii=False, indent=2)
+            f.write(payload_str)
         os.replace(tmp_local, local_asset_path)
     except Exception as e:
         print(f"⚠️ Warning: Failed to update local mirror {local_asset_path}: {e}", file=sys.stderr)
+
+
+def load_pending_master_updates(pending_path):
+    """保留中の Master Gist 更新差分ファイルを読み込む（未存在・破損時は None）"""
+    if not pending_path or not os.path.exists(pending_path):
+        return None
+    try:
+        with open(pending_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and isinstance(data.get("entries"), dict):
+            return data
+    except Exception as e:
+        print(f"⚠️ Warning: Failed to read pending master updates file {pending_path}: {e}", file=sys.stderr)
+    return None
+
+
+def count_pending_master_updates(pending_path):
+    """保留ファイルに溜まっている未反映ユーザー数を返す"""
+    data = load_pending_master_updates(pending_path)
+    if not data:
+        return 0
+    return len(data.get("entries") or {})
+
+
+def record_pending_master_updates(
+    pending_path,
+    master_gist_id,
+    platform,
+    updated_master_data,
+    touched_users,
+    existing_users_before=None,
+):
+    """
+    対象ユーザー分の Master Gist 差分 (user_gists エントリ & 代表ツイート) を
+    ローカルの保留ファイルへアトミックに追記保存する。
+    """
+    if not pending_path or not touched_users:
+        return 0
+
+    existing_pending = load_pending_master_updates(pending_path)
+    if (
+        existing_pending
+        and existing_pending.get("gist_id") == master_gist_id
+        and normalize_platform(existing_pending.get("platform") or platform) == normalize_platform(platform)
+    ):
+        entries = dict(existing_pending.get("entries") or {})
+        tweets_by_user = dict(existing_pending.get("tweets") or {})
+        was_existing_map = dict(existing_pending.get("was_existing") or {})
+    else:
+        entries = {}
+        tweets_by_user = {}
+        was_existing_map = {}
+
+    updated_ug = updated_master_data.get("user_gists", {}) or {}
+    updated_tweets = updated_master_data.get("tweets", []) or []
+    existing_before_lower = {
+        str(u).strip().lstrip("@").lower()
+        for u in (existing_users_before or [])
+        if u and str(u).strip()
+    }
+
+    recorded = 0
+    for raw_u in touched_users:
+        u_lower = str(raw_u).strip().lstrip("@").lower()
+        if not u_lower:
+            continue
+        upd_key, upd_entry = find_user_gist_entry(updated_ug, u_lower)
+        if not upd_key:
+            continue
+        for old_k in [k for k in entries.keys() if k.lower() == u_lower and k != upd_key]:
+            del entries[old_k]
+        entries[upd_key] = dict(upd_entry) if isinstance(upd_entry, dict) else upd_entry
+
+        # 新規追加ユーザー (was_existing=False) が同一バッチ内で再更新されても False を維持
+        if u_lower not in was_existing_map:
+            was_existing_map[u_lower] = (u_lower in existing_before_lower)
+
+        user_tweets = [
+            t for t in updated_tweets
+            if str(t.get("username") or "").strip().lower() == u_lower
+        ]
+        if user_tweets:
+            tweets_by_user[u_lower] = user_tweets
+        recorded += 1
+
+    if recorded == 0:
+        return 0
+
+    payload = {
+        "gist_id": master_gist_id,
+        "platform": normalize_platform(platform),
+        "entries": entries,
+        "tweets": tweets_by_user,
+        "was_existing": was_existing_map,
+    }
+    os.makedirs(os.path.dirname(pending_path) or ".", exist_ok=True)
+    tmp_path = f"{pending_path}.tmp.{os.getpid()}"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False)
+    os.replace(tmp_path, pending_path)
+    return len(entries)
+
+
+def flush_pending_master_updates(pending_path, master_gist_id=None, platform=None):
+    """
+    保留ファイルに蓄積された Master Gist 更新差分を最新 Master Gist へマージし、
+    1 回の PATCH で一括反映する。成功後に保留ファイルを削除して反映ユーザー数を返す。
+    """
+    pending = load_pending_master_updates(pending_path)
+    if not pending:
+        return 0
+
+    target_gist_id = master_gist_id or pending.get("gist_id")
+    if not target_gist_id:
+        return 0
+    if master_gist_id and pending.get("gist_id") and pending.get("gist_id") != master_gist_id:
+        print(
+            f"⚠️ Warning: Pending master file gist_id mismatch ({pending.get('gist_id')} != {master_gist_id}). Skipping flush.",
+            file=sys.stderr,
+        )
+        return 0
+
+    target_platform = normalize_platform(platform or pending.get("platform") or "x")
+    entries = pending.get("entries") or {}
+    tweets_by_user = pending.get("tweets") or {}
+    was_existing_map = pending.get("was_existing") or {}
+    if not entries:
+        try:
+            os.unlink(pending_path)
+        except OSError:
+            pass
+        return 0
+
+    latest_filename, latest_master_data = fetch_gist_data(target_gist_id)
+    if not is_master_gist_format(latest_master_data):
+        raise RuntimeError(f"Target {target_gist_id} is not a Master Gist.")
+
+    latest_ug = latest_master_data.get("user_gists", {}) or {}
+    latest_ug_lowers = {k.lower() for k in latest_ug.keys()}
+
+    # 削除防御: 既存ユーザーだったアカウントが保留中にMaster Gistから削除されていたら復活させない
+    eligible_users = set()
+    skipped_deleted = 0
+    for u_key in entries.keys():
+        u_lower = u_key.lower()
+        if was_existing_map.get(u_lower) is True and u_lower not in latest_ug_lowers:
+            skipped_deleted += 1
+            continue
+        eligible_users.add(u_lower)
+
+    if skipped_deleted:
+        print(f"🛡️ Skipped {skipped_deleted} deleted user(s) during deferred Master Gist flush.")
+
+    if not eligible_users:
+        try:
+            os.unlink(pending_path)
+        except OSError:
+            pass
+        return 0
+
+    synthetic_tweets = []
+    for u_lower in eligible_users:
+        t_list = tweets_by_user.get(u_lower) or []
+        if isinstance(t_list, list):
+            synthetic_tweets.extend(t_list)
+        elif isinstance(t_list, dict):
+            synthetic_tweets.append(t_list)
+
+    synthetic_updated = {
+        "user_screen_name": latest_master_data.get("user_screen_name", ""),
+        "user_gists": entries,
+        "tweets": synthetic_tweets,
+    }
+    merged = merge_master_gist_updates(
+        latest_master_data,
+        synthetic_updated,
+        touched_users=eligible_users,
+    )
+    validation_base = {
+        u: get_gist_id_from_entry(e)
+        for u, e in latest_ug.items()
+    }
+    ok, err_msg = validate_master_gist_update(validation_base, merged, platform=target_platform)
+    if not ok:
+        raise RuntimeError(f"ABORTED deferred Master Gist flush: {err_msg}")
+
+    write_master_gist_safely(
+        target_gist_id,
+        latest_filename or "data.json",
+        merged,
+        get_master_asset_path_for_platform(target_platform),
+    )
+    try:
+        os.unlink(pending_path)
+    except OSError:
+        pass
+    print(f"✅ Flushed {len(eligible_users)} deferred Master Gist update(s) in 1 PATCH.")
+    return len(eligible_users)
 
 
 def main():
@@ -1328,6 +1562,15 @@ def main():
     platform = normalize_platform(getattr(args, "platform", "x"))
     if platform in ("instagram", "tiktok"):
         os.environ["PLATFORM"] = platform
+
+    flush_pending_path = getattr(args, "flush_pending_master", None)
+    if isinstance(flush_pending_path, str) and flush_pending_path:
+        flush_pending_master_updates(
+            flush_pending_path,
+            master_gist_id=args.gist_id,
+            platform=platform,
+        )
+        sys.exit(0)
 
     if getattr(args, "mark_unavailable", False) is True:
         if not args.user:
@@ -1450,11 +1693,14 @@ def main():
     )
 
     # --- 防御策: 保存直前の最新マスターGist再フェッチと削除検知 ---
-    # クロール中に他ユーザーの追加・削除があった場合の上書き競合を防ぐため最新マスターGistを取得
-    gist_filename, fresh_master_data = fetch_gist_data(args.gist_id)
-    if not is_master_gist_format(fresh_master_data):
-        print(f"❌ Error: {args.gist_id} is not a Master Gist.")
-        sys.exit(1)
+    # skip_extract 時は直前に取得した full_data をそのまま再利用し、重複ダウンロードを避ける
+    if skip_extract:
+        fresh_master_data = full_data
+    else:
+        gist_filename, fresh_master_data = fetch_gist_data(args.gist_id)
+        if not is_master_gist_format(fresh_master_data):
+            print(f"❌ Error: {args.gist_id} is not a Master Gist.")
+            sys.exit(1)
 
     if user_lower:
         # 1. 抽出前にマスターGistにいたが、抽出完了時に削除されていたケースの検知
@@ -1510,62 +1756,75 @@ def main():
         tweets_changed = (final_output.get("tweets", []) != initial_master_tweets)
 
     if gists_changed or tweets_changed or media_updated_changed or unavailable_changed:
-        # 子 Gist 更新中に他プロセス (classify_media.py 等) が Master Gist を更新した可能性に備え、
-        # 書き込み直前に最新 Master Gist を再取得して対象ユーザー差分だけをマージする
-        validation_base = initial_user_gists
-        latest_filename, latest_master_data = fetch_gist_data(args.gist_id)
-        if is_master_gist_format(latest_master_data):
-            if user_lower and initial_had_master_user:
-                latest_has_user = any(
-                    k.lower() == user_lower
-                    for k in latest_master_data.get("user_gists", {}).keys()
-                )
-                if not latest_has_user:
-                    print(f"⚠️ User @{args.user} was removed from Master Gist before final commit. Aborting Master Gist update.")
-                    write_fetch_result(args.user, 0, status="cancelled_user_deleted")
-                    sys.exit(0)
-            touched_users = set()
-            if args.user:
-                touched_users.add(args.user.strip().lstrip("@").lower())
-            for t in new_tweets:
-                u = (t.get("username") or "").strip().lstrip("@").lower()
-                if u:
-                    touched_users.add(u)
-            final_output = merge_master_gist_updates(
-                latest_master_data,
-                final_output,
-                touched_users=touched_users or None,
-            )
-            if latest_filename:
-                gist_filename = latest_filename
-            validation_base = {
-                u: get_gist_id_from_entry(e)
-                for u, e in latest_master_data.get("user_gists", {}).items()
-            }
+        touched_users = set()
+        if args.user:
+            touched_users.add(args.user.strip().lstrip("@").lower())
+        for t in new_tweets:
+            u = (t.get("username") or "").strip().lstrip("@").lower()
+            if u:
+                touched_users.add(u)
 
-        ok, err_msg = validate_master_gist_update(validation_base, final_output, platform=platform)
-        if not ok:
-            print(f"🚨 ABORTED Master Gist update: {err_msg}", file=sys.stderr)
-            sys.exit(1)
-        reason = (
-            "User Gist ID changed"
-            if gists_changed
-            else (
-                f"Cleared unavailable flag for @{args.user}"
-                if unavailable_changed and args.user and not tweets_changed and not media_updated_changed
+        pending_master_file = getattr(args, "pending_master_file", None)
+        if isinstance(pending_master_file, str) and pending_master_file and touched_users:
+            total_pending = record_pending_master_updates(
+                pending_master_file,
+                args.gist_id,
+                platform,
+                final_output,
+                touched_users,
+                existing_users_before=initial_user_gists.keys(),
+            )
+            print(f"📝 Queued Master Gist update for batch flush (pending={total_pending}).")
+        else:
+            # 子 Gist 更新中に他プロセス (classify_media.py 等) が Master Gist を更新した可能性に備え、
+            # 書き込み直前に最新 Master Gist を再取得して対象ユーザー差分だけをマージする
+            validation_base = initial_user_gists
+            latest_filename, latest_master_data = fetch_gist_data(args.gist_id)
+            if is_master_gist_format(latest_master_data):
+                if user_lower and initial_had_master_user:
+                    latest_has_user = any(
+                        k.lower() == user_lower
+                        for k in latest_master_data.get("user_gists", {}).keys()
+                    )
+                    if not latest_has_user:
+                        print(f"⚠️ User @{args.user} was removed from Master Gist before final commit. Aborting Master Gist update.")
+                        write_fetch_result(args.user, 0, status="cancelled_user_deleted")
+                        sys.exit(0)
+                final_output = merge_master_gist_updates(
+                    latest_master_data,
+                    final_output,
+                    touched_users=touched_users or None,
+                )
+                if latest_filename:
+                    gist_filename = latest_filename
+                validation_base = {
+                    u: get_gist_id_from_entry(e)
+                    for u, e in latest_master_data.get("user_gists", {}).items()
+                }
+
+            ok, err_msg = validate_master_gist_update(validation_base, final_output, platform=platform)
+            if not ok:
+                print(f"🚨 ABORTED Master Gist update: {err_msg}", file=sys.stderr)
+                sys.exit(1)
+            reason = (
+                "User Gist ID changed"
+                if gists_changed
                 else (
-                    f"Latest thumbnail updated for @{args.user}"
-                    if tweets_changed and args.user
+                    f"Cleared unavailable flag for @{args.user}"
+                    if unavailable_changed and args.user and not tweets_changed and not media_updated_changed
                     else (
-                        f"Media timestamp updated for @{args.user}"
-                        if media_updated_changed and args.user
-                        else "Timeline batch posts updated"
+                        f"Latest thumbnail updated for @{args.user}"
+                        if tweets_changed and args.user
+                        else (
+                            f"Media timestamp updated for @{args.user}"
+                            if media_updated_changed and args.user
+                            else "Timeline batch posts updated"
+                        )
                     )
                 )
             )
-        )
-        write_master_gist_safely(args.gist_id, gist_filename, final_output, output_file)
-        print(f"✅ Master Gist updated! ({reason})")
+            write_master_gist_safely(args.gist_id, gist_filename, final_output, output_file)
+            print(f"✅ Master Gist updated! ({reason})")
     else:
         print(f"ℹ️ User Gist ID and latest thumbnail unchanged. Skipped Master Gist update.")
 

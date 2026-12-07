@@ -78,8 +78,11 @@ load_project_env "$PROJECT_DIR"
 resolve_platform_env "$PROJECT_DIR"
 
 CYCLE=0
+STOP_REQUESTED=0
 
-trap 'echo -e "\n🛑 Master loop stopped."; exit 0' INT TERM
+# Ctrl-C / SIGTERM 受信時は子プロセス（expand_timeline_candidates.py 等）の
+# Master Gist フラッシュ完了を待ってから安全にループを終了する
+trap 'STOP_REQUESTED=1; echo -e "\n🛑 Interrupt received. Waiting for current step to finish & flush Master Gist..."' INT TERM
 
 while true; do
   CYCLE=$((CYCLE + 1))
@@ -102,6 +105,10 @@ while true; do
     echo "🚨 [$(date '+%Y-%m-%d %H:%M:%S')] Auth session expired for $PLATFORM_LABEL (exit 41). Stopping master loop immediately." >&2
     exit 41
   fi
+  if [[ "$STOP_REQUESTED" -eq 1 ]]; then
+    echo "🛑 Master loop stopped cleanly."
+    exit 0
+  fi
 
   # 2. 続けてスケジュール・キューフェッチを実行
   echo "▶️ [Step 2/3] Running run_scheduled_fetch_local.sh..."
@@ -112,6 +119,10 @@ while true; do
   if [[ "$STEP2_RC" -eq 41 ]]; then
     echo "🚨 [$(date '+%Y-%m-%d %H:%M:%S')] Auth session expired for $PLATFORM_LABEL (exit 41). Stopping master loop immediately." >&2
     exit 41
+  fi
+  if [[ "$STOP_REQUESTED" -eq 1 ]]; then
+    echo "🛑 Master loop stopped cleanly."
+    exit 0
   fi
 
   # 2.5. X フォロー中アカウント一覧の定期自動同期（デフォルト 6 時間ごと、following.json のみ更新）
@@ -124,10 +135,18 @@ while true; do
       echo "⚠️ Warning: sync_x_following.py exited with code $FOLLOW_RC. Proceeding with master loop."
     fi
   fi
+  if [[ "$STOP_REQUESTED" -eq 1 ]]; then
+    echo "🛑 Master loop stopped cleanly."
+    exit 0
+  fi
 
   # 3. タイムライン収集および詳細取得完了後のギャラリーソート実行
   echo "▶️ [Step 3/3] Running run_sort_master_local.sh (Sorting Master Gallery)..."
   "$SCRIPT_DIR/run_sort_master_local.sh" || echo "⚠️ Warning: Master gallery sort encountered an error."
+  if [[ "$STOP_REQUESTED" -eq 1 ]]; then
+    echo "🛑 Master loop stopped cleanly."
+    exit 0
+  fi
 
   if [[ "$MAX_CYCLES" -gt 0 && "$CYCLE" -ge "$MAX_CYCLES" ]]; then
     echo "🏁 Completed Loop Cycle #$CYCLE/$MAX_CYCLES (Platform: $PLATFORM_LABEL). Stopping master loop."

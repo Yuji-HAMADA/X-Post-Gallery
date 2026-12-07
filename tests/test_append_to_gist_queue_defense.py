@@ -484,5 +484,143 @@ class TestAppendToGistQueueDefense(unittest.TestCase):
         self.assertEqual(cm.exception.code, 1)
         self.assertEqual(mock_run.call_count, 1)
 
+    @patch("append_to_gist.subprocess.run")
+    def test_fetch_gist_data_reuses_raw_cache_when_updated_at_unchanged(self, mock_run):
+        """大容量(truncated)Gistは同一updated_atならraw_urlのcurl再ダウンロードを省略し、updated_at変化時のみ再取得すること"""
+        import json as _json
+
+        append_to_gist._GIST_RAW_CACHE.clear()
+        meta_v1 = MagicMock(returncode=0)
+        meta_v1.stdout = _json.dumps({
+            "updated_at": "2026-12-07T07:00:00Z",
+            "files": {
+                "data.json": {
+                    "truncated": True,
+                    "raw_url": "https://gist.githubusercontent.com/raw/v1/data.json",
+                }
+            },
+        })
+        curl_v1 = MagicMock(returncode=0)
+        curl_v1.stdout = _json.dumps({"user_gists": {"alice": {"gist_id": "g1"}}, "tweets": []})
+
+        meta_v2 = MagicMock(returncode=0)
+        meta_v2.stdout = _json.dumps({
+            "updated_at": "2026-12-07T07:01:00Z",
+            "files": {
+                "data.json": {
+                    "truncated": True,
+                    "raw_url": "https://gist.githubusercontent.com/raw/v2/data.json",
+                }
+            },
+        })
+        curl_v2 = MagicMock(returncode=0)
+        curl_v2.stdout = _json.dumps({"user_gists": {"alice": {"gist_id": "g1"}, "bob": {"gist_id": "g2"}}, "tweets": []})
+
+        # 1回目(v1: gh api + curl) -> 2回目(v1: gh api のみ、curl 省略) -> 3回目(v2: gh api + curl)
+        mock_run.side_effect = [meta_v1, curl_v1, meta_v1, meta_v2, curl_v2]
+
+        _, d1 = append_to_gist.fetch_gist_data("master_cached")
+        d1["user_gists"]["mutated"] = {"gist_id": "x"}  # 呼び出し側ミューテーションがキャッシュを汚さないこと
+        _, d2 = append_to_gist.fetch_gist_data("master_cached")
+        self.assertEqual(list(d2["user_gists"].keys()), ["alice"])
+        self.assertEqual(mock_run.call_count, 3)  # 2回目は curl されていない
+
+        _, d3 = append_to_gist.fetch_gist_data("master_cached")
+        self.assertEqual(sorted(d3["user_gists"].keys()), ["alice", "bob"])
+        self.assertEqual(mock_run.call_count, 5)
+        append_to_gist._GIST_RAW_CACHE.clear()
+
+    def test_pending_master_record_and_flush_merges_safely_and_recovers_on_failure(self):
+        """保留ファイルへの記録→一括フラッシュが並列cats保持・削除防御・新規追加・失敗時ファイル保持を満たすこと"""
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            pending_path = os.path.join(tmpdir, ".pending_master_updates_x.json")
+
+            # 1. 既存ユーザー alice と 削除予定ユーザー ghost を保留記録
+            upd1 = {
+                "user_gists": {
+                    "alice": {"gist_id": "g_alice", "priority_updated_at": 0, "last_media_updated_at": 200},
+                    "ghost": {"gist_id": "g_ghost", "priority_updated_at": 0, "last_media_updated_at": 201},
+                },
+                "tweets": [
+                    {"id_str": "11", "username": "alice", "media_urls": ["https://img/a_new.jpg"]},
+                    {"id_str": "99", "username": "ghost", "media_urls": ["https://img/g.jpg"]},
+                ],
+            }
+            cnt = append_to_gist.record_pending_master_updates(
+                pending_path, "master_1", "x", upd1, {"alice", "ghost"}, existing_users_before={"alice", "ghost"}
+            )
+            self.assertEqual(cnt, 2)
+
+            # 2. 新規候補ユーザー newcand を追加記録
+            upd2 = {
+                "user_gists": {
+                    "newcand": {"gist_id": "g_new", "priority_updated_at": 300, "is_candidate": True, "last_media_updated_at": 300},
+                },
+                "tweets": [
+                    {"id_str": "30", "username": "newcand", "media_urls": ["https://img/n.jpg"]},
+                ],
+            }
+            cnt = append_to_gist.record_pending_master_updates(
+                pending_path, "master_1", "x", upd2, {"newcand"}, existing_users_before={"alice", "ghost"}
+            )
+            self.assertEqual(cnt, 3)
+            self.assertEqual(append_to_gist.count_pending_master_updates(pending_path), 3)
+
+            # 最新 Master Gist: ghost は削除済み、alice と bob には並列分類で cats が付与されている
+            latest_master = {
+                "user_screen_name": "master",
+                "user_gists": {
+                    "alice": {
+                        "gist_id": "g_alice",
+                        "priority_updated_at": 0,
+                        "last_media_updated_at": 100,
+                        "cats": ["anime"],
+                        "cat_thumbs": {"anime": "https://img/a_cat.jpg"},
+                    },
+                    "bob": {
+                        "gist_id": "g_bob",
+                        "priority_updated_at": 0,
+                        "cats": ["real"],
+                    },
+                },
+                "tweets": [
+                    {"id_str": "10", "username": "alice", "media_urls": ["https://img/a_old.jpg"]},
+                    {"id_str": "20", "username": "bob", "media_urls": ["https://img/b.jpg"]},
+                ],
+            }
+
+            # 3. 書き込み失敗時は保留ファイルが消えないこと（次回起動時リカバリ用）
+            with patch("append_to_gist.fetch_gist_data", return_value=("data.json", latest_master)), \
+                 patch("append_to_gist.write_master_gist_safely", side_effect=RuntimeError("network down")):
+                with self.assertRaises(RuntimeError):
+                    append_to_gist.flush_pending_master_updates(pending_path, master_gist_id="master_1", platform="x")
+            self.assertTrue(os.path.exists(pending_path))
+
+            # 4. 正常フラッシュ時は1回の書き込みで alice更新(cats温存)・newcand追加・bob維持・ghost復活防止され、ファイル削除
+            written = {}
+            def _capture_write(gid, fn, data, path):
+                written["gid"] = gid
+                written["data"] = data
+
+            with patch("append_to_gist.fetch_gist_data", return_value=("data.json", latest_master)), \
+                 patch("append_to_gist.write_master_gist_safely", side_effect=_capture_write):
+                flushed = append_to_gist.flush_pending_master_updates(
+                    pending_path, master_gist_id="master_1", platform="x"
+                )
+            self.assertEqual(flushed, 2)  # alice + newcand (ghost は削除済みのためスキップ)
+            self.assertFalse(os.path.exists(pending_path))
+            ug = written["data"]["user_gists"]
+            self.assertEqual(ug["alice"]["last_media_updated_at"], 200)
+            self.assertEqual(ug["alice"]["cats"], ["anime"])
+            self.assertEqual(ug["alice"]["cat_thumbs"], {"anime": "https://img/a_cat.jpg"})
+            self.assertEqual(ug["bob"]["cats"], ["real"])
+            self.assertIn("newcand", ug)
+            self.assertTrue(ug["newcand"]["is_candidate"])
+            self.assertNotIn("ghost", ug)
+            tweet_ids = {t["username"]: t["id_str"] for t in written["data"]["tweets"]}
+            self.assertEqual(tweet_ids, {"alice": "11", "bob": "20", "newcand": "30"})
+
 if __name__ == "__main__":
     unittest.main()

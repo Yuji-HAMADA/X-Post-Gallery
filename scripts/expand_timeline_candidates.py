@@ -16,6 +16,7 @@ import asyncio
 import json
 import os
 import random
+import signal
 import sys
 import argparse
 import subprocess
@@ -23,6 +24,7 @@ import time
 from playwright.async_api import async_playwright
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+from append_to_gist import count_pending_master_updates, flush_pending_master_updates
 from extract_media import AUTH_PATH, DATA_DIR, dismiss_modals, enable_fast_resource_blocking, wait_for_timeline
 from extract_instagram_media import AUTH_PATH as IG_AUTH_PATH, extract_posts_from_payload as extract_ig_posts_from_payload
 from extract_tiktok_media import (
@@ -236,6 +238,8 @@ def parse_args():
                         help="Cooldown seconds between processing accounts (default: 3s)")
     parser.add_argument("--account-cooldown-jitter", type=int, default=0,
                         help="Max random extra cooldown seconds (0..N) added to --account-cooldown (default: 0s)")
+    parser.add_argument("--master-flush-every", type=int, default=10,
+                        help="Batch Master Gist updates and flush every N accounts, at cycle end, and on Ctrl-C (0 = cycle end/interrupt only, -1 = immediate per-account update, default: 10)")
     parser.add_argument("--no-headless", action="store_true", help="Run browser in headful mode")
     args = parser.parse_args()
     if not args.timeline_url:
@@ -353,7 +357,7 @@ async def collect_batch_accounts(page, scroll_batch_size=10, excluded_accounts_l
 
     return batch_accounts[:max_accounts] if max_accounts else batch_accounts
 
-def process_account(gist_id, username, num, is_existing, platform="x"):
+def process_account(gist_id, username, num, is_existing, platform="x", pending_master_file=None):
     """
     既存/新規アカウントに応じて append_to_gist.py を呼び出す。
     - 既存アカウント: --stop-on-existing (既存ギャラリー所属維持)
@@ -365,6 +369,8 @@ def process_account(gist_id, username, num, is_existing, platform="x"):
     cmd = [python_bin, append_script, "-g", gist_id, "-u", username, "-n", str(num), "--skip-queue-check"]
     if platform in ("instagram", "tiktok"):
         cmd.extend(["--platform", platform])
+    if pending_master_file:
+        cmd.extend(["--pending-master-file", pending_master_file])
     if is_existing:
         print(f"\n📂 Processing EXISTING account: @{username} (Stop on existing: Yes, Keep Gallery: Yes)")
         cmd.append("-s")
@@ -633,6 +639,40 @@ async def run_expansion_loop(args, gist_id):
         sys.exit(1)
 
     print(f"🚀 Launching browser for timeline candidate expansion loop (platform={platform})...")
+    master_flush_every = int(getattr(args, "master_flush_every", 10))
+    use_deferred_master = (master_flush_every >= 0) and (platform != "tiktok")
+    pending_master_file = (
+        os.path.join(DATA_DIR, f".pending_master_updates_{platform}.json")
+        if use_deferred_master
+        else None
+    )
+
+    def _safe_flush_pending(reason_label=""):
+        if not pending_master_file:
+            return 0
+        pending_cnt = count_pending_master_updates(pending_master_file)
+        if pending_cnt <= 0:
+            return 0
+        if reason_label:
+            print(f"\n☁️ Flushing {pending_cnt} pending Master Gist update(s) ({reason_label})...")
+        try:
+            return flush_pending_master_updates(
+                pending_master_file,
+                master_gist_id=gist_id,
+                platform=platform,
+            )
+        except Exception as e:
+            print(
+                f"⚠️ Warning: Failed to flush pending Master Gist updates ({e}). "
+                f"Pending file kept at {pending_master_file} for automatic recovery on next run.",
+                file=sys.stderr,
+            )
+            return 0
+
+    # 前回の強制終了・電源断で未反映ファイルが残っていれば起動直後に自動リカバリ
+    if pending_master_file and count_pending_master_updates(pending_master_file) > 0:
+        _safe_flush_pending("startup recovery")
+
     master_data = fetch_master_data(gist_id)
     current_user_gists = extract_user_gists_from_master_data(master_data)
     existing_users_lower = {k.lower(): k for k in current_user_gists.keys()}
@@ -663,6 +703,29 @@ async def run_expansion_loop(args, gist_id):
     cycle = 0
     total_processed = 0
     auth_error_reason = None
+    stop_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    installed_signals = []
+
+    def _request_graceful_stop(sig_name):
+        if not stop_event.is_set():
+            print(f"\n🛑 Received {sig_name}. Finishing current step and flushing pending Master Gist updates...")
+            stop_event.set()
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, _request_graceful_stop, sig.name)
+            installed_signals.append(sig)
+        except (NotImplementedError, RuntimeError):
+            pass
+
+    async def _interruptible_sleep(seconds):
+        if seconds <= 0 or stop_event.is_set():
+            return
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=seconds)
+        except asyncio.TimeoutError:
+            pass
 
     async with async_playwright() as p:
         launch_kwargs = {"headless": not args.no_headless}
@@ -855,6 +918,8 @@ async def run_expansion_loop(args, gist_id):
                     except Exception:
                         pass
                     for idx, account in enumerate(batch_accounts, start=1):
+                        if stop_event.is_set():
+                            break
                         acc_lower = account.lower()
                         processed_accounts_lower.add(acc_lower)
 
@@ -871,7 +936,15 @@ async def run_expansion_loop(args, gist_id):
                         fetch_num = args.num_existing if is_existing else args.num
                         print(f"\n--- [Cycle {cycle} | Account {idx}/{len(batch_accounts)}] @{target_account} (Existing: {is_existing}, Fetch Count: {fetch_num}) ---")
                         account_start = time.monotonic()
-                        ret_code = await asyncio.to_thread(process_account, gist_id, target_account, fetch_num, is_existing, platform)
+                        ret_code = await asyncio.to_thread(
+                            process_account,
+                            gist_id,
+                            target_account,
+                            fetch_num,
+                            is_existing,
+                            platform,
+                            pending_master_file,
+                        )
 
                         if ret_code == 41:
                             account_elapsed = time.monotonic() - account_start
@@ -881,14 +954,26 @@ async def run_expansion_loop(args, gist_id):
                             break
 
                         # レート制限 (code 42) 検知時の自動待機＆リトライ
-                        if ret_code == 42:
+                        if ret_code == 42 and not stop_event.is_set():
+                            # 長時間の 429 待機に入る前に、ここまで溜まった Master Gist 差分を先に出しておく
+                            await asyncio.to_thread(_safe_flush_pending, "before rate-limit pause")
                             wait_mins = round(args.rate_limit_wait / 60, 1)
                             print(f"\n🚨 Rate limit detected from {platform} (exit code 42) while processing @{account}.")
                             print(f"⏳ Pausing for {args.rate_limit_wait}s (~{wait_mins} min) until rate limit resets...")
-                            await asyncio.sleep(args.rate_limit_wait)
+                            await _interruptible_sleep(args.rate_limit_wait)
+                            if stop_event.is_set():
+                                break
                             print(f"🔄 Retrying @{target_account} after cooldown...")
                             account_start = time.monotonic()
-                            ret_code = await asyncio.to_thread(process_account, gist_id, target_account, fetch_num, is_existing, platform)
+                            ret_code = await asyncio.to_thread(
+                                process_account,
+                                gist_id,
+                                target_account,
+                                fetch_num,
+                                is_existing,
+                                platform,
+                                pending_master_file,
+                            )
 
                         if ret_code == 44 and is_existing:
                             print(f"🚫 @{target_account} returned exit 44. Marking is_unavailable in Master Gist...")
@@ -916,22 +1001,38 @@ async def run_expansion_loop(args, gist_id):
                             if not is_existing:
                                 existing_users_lower[acc_lower] = account
                                 candidate_users_lower.add(acc_lower)
+                            if (
+                                pending_master_file
+                                and master_flush_every > 0
+                                and count_pending_master_updates(pending_master_file) >= master_flush_every
+                            ):
+                                await asyncio.to_thread(
+                                    _safe_flush_pending,
+                                    f"every {master_flush_every} accounts",
+                                )
 
-                        # 連続アクセスによるレートリミットを予防するためのクールダウン（ジッター対応）
-                        cooldown_sec = max(0, args.account_cooldown)
-                        if args.account_cooldown_jitter > 0:
-                            cooldown_sec += random.randint(0, args.account_cooldown_jitter)
-                        if cooldown_sec > 0:
-                            await asyncio.sleep(cooldown_sec)
+                        if stop_event.is_set():
+                            break
 
                         if args.max_total_accounts and total_processed >= args.max_total_accounts:
                             print(f"🛑 Reached maximum total accounts limit ({args.max_total_accounts}).")
                             break
+
+                        # バッチ最終アカウント処理後は不要なクールダウン待機をスキップ
+                        if idx < len(batch_accounts):
+                            cooldown_sec = max(0, args.account_cooldown)
+                            if args.account_cooldown_jitter > 0:
+                                cooldown_sec += random.randint(0, args.account_cooldown_jitter)
+                            if cooldown_sec > 0:
+                                await _interruptible_sleep(cooldown_sec)
                 else:
                     print(f"ℹ️ No new accounts found in this {args.scroll_batch_size}-scroll batch.")
 
-                if auth_error_reason:
+                if auth_error_reason or stop_event.is_set():
                     break
+
+                # サイクル完了時点で未反映の Master Gist 差分があればフラッシュ
+                await asyncio.to_thread(_safe_flush_pending, f"end of cycle {cycle}")
 
                 if args.max_total_accounts and total_processed >= args.max_total_accounts:
                     break
@@ -941,8 +1042,17 @@ async def run_expansion_loop(args, gist_id):
                     break
 
                 print(f"\n✅ [Cycle {cycle}] Completed image fetching. Reloading timeline for next cycle in 3 seconds...")
-                await asyncio.sleep(3)
+                await _interruptible_sleep(3)
+                if stop_event.is_set():
+                    break
         finally:
+            for sig in installed_signals:
+                try:
+                    loop.remove_signal_handler(sig)
+                except Exception:
+                    pass
+            # 中断 (Ctrl-C / SIGTERM)・例外・終了のいずれでも未反映差分を Master Gist へ確実に反映
+            _safe_flush_pending("interrupt" if stop_event.is_set() else "shutdown")
             if response_handler is not None:
                 try:
                     page.remove_listener("response", response_handler)
