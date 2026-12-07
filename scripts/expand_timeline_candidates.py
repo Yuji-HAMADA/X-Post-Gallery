@@ -19,6 +19,7 @@ import random
 import sys
 import argparse
 import subprocess
+import time
 from playwright.async_api import async_playwright
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
@@ -869,9 +870,12 @@ async def run_expansion_loop(args, gist_id):
                         target_account = existing_users_lower[acc_lower] if is_existing else account
                         fetch_num = args.num_existing if is_existing else args.num
                         print(f"\n--- [Cycle {cycle} | Account {idx}/{len(batch_accounts)}] @{target_account} (Existing: {is_existing}, Fetch Count: {fetch_num}) ---")
+                        account_start = time.monotonic()
                         ret_code = await asyncio.to_thread(process_account, gist_id, target_account, fetch_num, is_existing, platform)
 
                         if ret_code == 41:
+                            account_elapsed = time.monotonic() - account_start
+                            print(f"⏱️ [Cycle {cycle} | Account {idx}/{len(batch_accounts)}] @{target_account} finished in {account_elapsed:.1f}s (exit={ret_code})")
                             auth_error_reason = f"Extractor reported session expired (exit 41) on @{account}"
                             _print_auth_error_banner(platform, auth_error_reason)
                             break
@@ -883,6 +887,7 @@ async def run_expansion_loop(args, gist_id):
                             print(f"⏳ Pausing for {args.rate_limit_wait}s (~{wait_mins} min) until rate limit resets...")
                             await asyncio.sleep(args.rate_limit_wait)
                             print(f"🔄 Retrying @{target_account} after cooldown...")
+                            account_start = time.monotonic()
                             ret_code = await asyncio.to_thread(process_account, gist_id, target_account, fetch_num, is_existing, platform)
 
                         if ret_code == 44 and is_existing:
@@ -902,6 +907,9 @@ async def run_expansion_loop(args, gist_id):
                                 ],
                             )
                             unavailable_users_lower.add(acc_lower)
+
+                        account_elapsed = time.monotonic() - account_start
+                        print(f"⏱️ [Cycle {cycle} | Account {idx}/{len(batch_accounts)}] @{target_account} finished in {account_elapsed:.1f}s (exit={ret_code})")
 
                         if ret_code == 0:
                             total_processed += 1

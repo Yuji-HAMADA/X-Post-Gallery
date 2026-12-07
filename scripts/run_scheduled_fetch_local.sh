@@ -528,6 +528,8 @@ process_slot() {
 
     # --- クロール / URLリフレッシュ実行 ---
     TOTAL_PROCESSED_ACCOUNTS=$((TOTAL_PROCESSED_ACCOUNTS + 1))
+    local ACCOUNT_START_MS
+    ACCOUNT_START_MS=$(date +%s%3N)
     if [ "$ACTION" = "refresh_urls" ]; then
       echo ""
       echo "🔄 Slot $slot_num [$((i+1))/$entry_count]: @$USER (platform=$PLATFORM, action=refresh_urls)"
@@ -554,6 +556,11 @@ process_slot() {
         ./append_gist.sh "${PLATFORM_FLAGS[@]}" -g "$MASTER_GIST_ID" -u "$USER" -n "$COUNT" || EXIT_CODE=$?
       fi
     fi
+
+    local ACCOUNT_END_MS ACCOUNT_ELAPSED_S
+    ACCOUNT_END_MS=$(date +%s%3N)
+    ACCOUNT_ELAPSED_S=$(awk -v s="$ACCOUNT_START_MS" -v e="$ACCOUNT_END_MS" 'BEGIN { d = (e - s) / 1000.0; if (d < 0) d = 0; printf "%.1f", d }')
+    echo "⏱️ Slot $slot_num [$((i+1))/$entry_count] @$USER finished in ${ACCOUNT_ELAPSED_S}s (exit=$EXIT_CODE)"
 
     # レートリミット (42) 検知
     if [ $EXIT_CODE -eq 42 ]; then
