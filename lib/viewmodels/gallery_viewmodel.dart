@@ -234,6 +234,10 @@ class GalleryViewModel extends ChangeNotifier {
   Map<String, int> _userPriorities = {};
   Map<String, int> get userPriorities => _userPriorities;
 
+  /// [JA] お気に入りタップで Candidate 属性をローカル解除したが Master Gist へ未反映の変更があるか
+  /// [EN] Whether any local Candidate->Favorite promotions are pending a batched Master Gist save
+  bool _hasPendingCandidateMasterUpdate = false;
+
   /// [JA] 現在ピン留め中のアカウント一覧（favorites.json 同期用）
   /// [EN] List of currently pinned accounts (synced via favorites.json)
   List<String> get pinnedUsers => _userPriorities.entries
@@ -494,6 +498,7 @@ class GalleryViewModel extends ChangeNotifier {
       _userName = data.userName;
       _userGists = data.userGists;
       _userGistEntries = data.userGistEntries;
+      _hasPendingCandidateMasterUpdate = false;
 
       // ピン留めは SharedPreferences + favorites.json を正とする。
       // ローカル未保存の初回のみマスターGistの priority_updated_at > 0 を自動移行する。
@@ -731,6 +736,7 @@ class GalleryViewModel extends ChangeNotifier {
           _manuallyAddedFavorites = {};
           await _repository.saveManuallyAddedFavorites(const {});
         }
+        await _flushPendingCandidateMasterUpdate();
         _errorMessage = '';
         return gistId;
       }
@@ -750,6 +756,7 @@ class GalleryViewModel extends ChangeNotifier {
           _manuallyAddedFavorites = {};
           await _repository.saveManuallyAddedFavorites(const {});
         }
+        await _flushPendingCandidateMasterUpdate();
         _errorMessage = '';
         return gistId;
       }
@@ -888,6 +895,20 @@ class GalleryViewModel extends ChangeNotifier {
     return false;
   }
 
+  /// [JA] お気に入りタップで保留されていた Candidate 解除を Master Gist へ一括反映する
+  /// [EN] Flushes deferred Candidate->Favorite promotions to Master Gist in a single batch
+  Future<void> _flushPendingCandidateMasterUpdate() async {
+    if (!_hasPendingCandidateMasterUpdate) return;
+    try {
+      final saved = await _saveMasterGist();
+      if (saved) {
+        _hasPendingCandidateMasterUpdate = false;
+      }
+    } catch (e) {
+      debugPrint('_flushPendingCandidateMasterUpdate save master gist error: $e');
+    }
+  }
+
   Future<void> toggleFavorite(String username) async {
     final isAdding = !_favoriteUsers.contains(username);
     final lower = username.toLowerCase();
@@ -901,9 +922,9 @@ class GalleryViewModel extends ChangeNotifier {
     await _repository.saveFavoriteUsers(_favoriteUsers);
     await _repository.saveManuallyAddedFavorites(_manuallyAddedFavorites);
 
-    // Candidateからお気に入りに移動した場合はcandidate属性を永続的に外してマスターGistを更新
+    // Candidateからお気に入りに移動した場合はメモリ上のcandidate属性を即座に外し、
+    // Master Gistへの反映はUploadボタン押下時（saveFavoritesToGist）にまとめて行う
     if (isAdding && isCandidate(username)) {
-      final lower = username.toLowerCase();
       final updatedEntries = Map<String, UserGistEntry>.from(_userGistEntries);
       final updatedUserGists = Map<String, String>.from(_userGists);
       bool found = false;
@@ -929,12 +950,7 @@ class GalleryViewModel extends ChangeNotifier {
 
       _userGistEntries = updatedEntries;
       _userGists = updatedUserGists;
-
-      try {
-        await _saveMasterGist();
-      } catch (e) {
-        debugPrint('toggleFavorite save master gist error: $e');
-      }
+      _hasPendingCandidateMasterUpdate = true;
     }
 
     notifyListeners();

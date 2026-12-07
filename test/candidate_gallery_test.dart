@@ -88,7 +88,7 @@ void main() {
       expect(jsonStr.contains('"is_candidate":true'), isTrue);
     });
 
-    test('Candidate user moves to favorite via toggleFavorite, candidate attribute is cleared permanently and master gist updated', () async {
+    test('Candidate user moves to favorite via toggleFavorite without immediate Gist PATCH, and flushes to master gist on saveFavoritesToGist', () async {
       final repo = _MockRepoForCandidateTest();
       final github = _MockGitHubServiceForCandidateTest();
       final vm = GalleryViewModel(repository: repo, githubService: github);
@@ -98,25 +98,37 @@ void main() {
       // 初期状態: cand_user は candidate
       expect(vm.isCandidate('cand_user'), isTrue);
       expect(vm.isFavorite('cand_user'), isFalse);
-      github.lastUpdatedContent = null;
+      github.updatedFiles.clear();
 
-      // cand_user をお気に入りに追加
+      // cand_user をお気に入りに追加（ローカル反映のみで Gist 通信は行わない）
       await vm.toggleFavorite('cand_user');
 
       // お気に入りになり、candidate 属性が解除されていること
       expect(vm.isFavorite('cand_user'), isTrue);
       expect(vm.isCandidate('cand_user'), isFalse);
+      // タップ時点では Master Gist へ通信しない（1秒待ち防止）
+      expect(github.updatedFiles, isEmpty);
 
-      // Gist が更新され、cand_user の is_candidate が含まれなくなっていること
-      expect(github.lastUpdatedContent, isNotNull);
-      expect(github.lastUpdatedContent!.contains('"cand_user"'), isTrue);
-      expect(github.lastUpdatedContent!.contains('"is_candidate":true'), isFalse);
+      // Upload (saveFavoritesToGist) 時に favorites.json と Master Gist が反映されること
+      final uploadedId = await vm.saveFavoritesToGist();
+      expect(uploadedId, 'fav_gist_123');
+      expect(github.updatedFiles['favorites.json'], isNotNull);
+      expect(github.updatedFiles['data.json'], isNotNull);
+      expect(github.updatedFiles['data.json']!.contains('"cand_user"'), isTrue);
+      expect(github.updatedFiles['data.json']!.contains('"is_candidate":true'), isFalse);
+
+      // 2回目の Upload では Master Gist を重複更新しないこと
+      github.updatedFiles.clear();
+      await vm.saveFavoritesToGist();
+      expect(github.updatedFiles.containsKey('favorites.json'), isTrue);
+      expect(github.updatedFiles.containsKey('data.json'), isFalse);
 
       // お気に入りを解除しても、二度と candidate には戻らない
-      github.lastUpdatedContent = null;
+      github.updatedFiles.clear();
       await vm.toggleFavorite('cand_user');
       expect(vm.isFavorite('cand_user'), isFalse);
       expect(vm.isCandidate('cand_user'), isFalse);
+      expect(github.updatedFiles, isEmpty);
     });
 
     test('Candidate user with case difference clears candidate flag permanently on favorite and unfavorite', () async {
@@ -209,6 +221,12 @@ class _MockRepoForCandidateTest extends GalleryRepository {
   }
 
   @override
+  Future<String?> loadFavoritesGistId() async => 'fav_gist_123';
+
+  @override
+  Future<void> saveFavoritesGistId(String gistId) async {}
+
+  @override
   Future<Map<String, int>> loadUserPriorities() async => {};
   @override
   Future<void> saveUserPriorities(Map<String, int> priorities) async {}
@@ -216,6 +234,15 @@ class _MockRepoForCandidateTest extends GalleryRepository {
 
 class _MockGitHubServiceForCandidateTest extends GitHubService {
   String? lastUpdatedContent;
+  final Map<String, String> updatedFiles = {};
+
+  @override
+  Future<String?> fetchGistContent(String gistId, String filename) async {
+    if (filename == 'favorites.json') {
+      return '{"favorite_users":[]}';
+    }
+    return null;
+  }
 
   @override
   Future<bool> updateGistFile({
@@ -224,6 +251,7 @@ class _MockGitHubServiceForCandidateTest extends GitHubService {
     required String content,
   }) async {
     lastUpdatedContent = content;
+    updatedFiles[filename] = content;
     return true;
   }
 
