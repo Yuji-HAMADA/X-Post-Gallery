@@ -520,6 +520,14 @@ def extract_tweets_from_graphql_payload(payload, fallback_user=""):
                         records.append(rec)
             continue
 
+        if inst_type == "TimelineReplaceEntry":
+            entry = inst.get("entry")
+            if isinstance(entry, dict):
+                content = entry.get("content", {})
+                if isinstance(content, dict) and content.get("cursorType") == "Bottom" and content.get("value"):
+                    bottom_cursor = str(content["value"])
+            continue
+
         if inst_type != "TimelineAddEntries":
             continue
 
@@ -874,6 +882,212 @@ async def dismiss_modals(page, click_timeout_ms=2000):
     except Exception:
         pass
 
+
+class GraphQLTimelineTracker:
+    """UserTweets / UserOriginalsTimeline のページネーション状態・カーソル・終端を追跡する。"""
+
+    def __init__(self):
+        self.responses_count = 0
+        self.http_error_count = 0
+        self.last_http_status = None
+        self.last_bottom_cursor = None
+        self.consecutive_empty_pages = 0
+        self.cursor_repeated_count = 0
+        self.consecutive_no_cursor = 0
+        self.inflight_requests = 0
+        self.all_seen_page_tids = set()
+
+    def on_request_start(self):
+        self.inflight_requests += 1
+
+    def on_request_failed(self):
+        self.inflight_requests = max(0, self.inflight_requests - 1)
+
+    def on_http_error(self, status):
+        self.inflight_requests = max(0, self.inflight_requests - 1)
+        self.http_error_count += 1
+        self.last_http_status = status
+
+    def on_response_200(self, page_tids, bottom_cursor, has_graphql_errors=False):
+        self.inflight_requests = max(0, self.inflight_requests - 1)
+        self.responses_count += 1
+        self.last_http_status = 200
+
+        new_tids = [t for t in (page_tids or []) if t not in self.all_seen_page_tids]
+        self.all_seen_page_tids.update(new_tids)
+
+        if has_graphql_errors:
+            # GraphQL errors を含む応答は終端と誤判定しない
+            self.http_error_count += 1
+            return
+
+        if len(new_tids) == 0:
+            self.consecutive_empty_pages += 1
+        else:
+            self.consecutive_empty_pages = 0
+
+        if bottom_cursor:
+            self.consecutive_no_cursor = 0
+            if bottom_cursor == self.last_bottom_cursor and len(new_tids) == 0:
+                self.cursor_repeated_count += 1
+            else:
+                self.cursor_repeated_count = 0
+            self.last_bottom_cursor = bottom_cursor
+        else:
+            self.consecutive_no_cursor += 1
+            self.last_bottom_cursor = None
+
+    def confirmed_end_reason(self, stall_count=0):
+        """GraphQL 応答からタイムラインの真の終端が確定している場合に理由文字列を返す。"""
+        if self.responses_count == 0:
+            return None
+        if self.consecutive_empty_pages >= 2:
+            return "empty_pages"
+        if self.cursor_repeated_count >= 2:
+            return "cursor_unchanged"
+        if self.consecutive_no_cursor >= 1 and stall_count >= 1:
+            return "no_bottom_cursor"
+        return None
+
+    def summary(self):
+        return (
+            f"responses={self.responses_count}, "
+            f"has_bottom_cursor={'yes' if self.last_bottom_cursor else 'no'}, "
+            f"inflight={self.inflight_requests}, "
+            f"gql_errors={self.http_error_count}, "
+            f"empty_pages={self.consecutive_empty_pages}"
+        )
+
+
+TIMELINE_RETRY_BUTTON_TEXTS = (
+    "やり直す",
+    "再読み込み",
+    "もう一度試す",
+    "Retry",
+    "Try again",
+    "Reload",
+)
+
+
+async def click_timeline_retry_button(page, click_timeout_ms=2000):
+    """タイムライン内に表示された『やり直す / Retry』ボタンを検出してクリックする。"""
+    for txt in TIMELINE_RETRY_BUTTON_TEXTS:
+        try:
+            btn = await page.query_selector(
+                f'main button:text-is("{txt}"), main div[role="button"]:text-is("{txt}")'
+            )
+            if not btn:
+                continue
+            if not await btn.is_visible():
+                continue
+            await btn.click(timeout=click_timeout_ms)
+            print(f"🔄 Clicked timeline retry button: '{txt}'")
+            return True
+        except Exception:
+            continue
+    return False
+
+
+async def perform_timeline_scroll(page, stall_count, graphql_mode_active):
+    """
+    タイムラインの次ページ取得用スクロールを実行する。
+    ストール時 (stall_count >= 1) はモーダル解除・Retryボタン押下に加え、
+    一度上へ戻してから最下部へ再スクロールする『揺さぶりスクロール』で
+    IntersectionObserver / 仮想リストの次ページ取得を再発火させる。
+    """
+    clicked_retry = False
+    if stall_count > 0:
+        await dismiss_modals(page)
+        clicked_retry = await click_timeline_retry_button(page)
+
+        # 上方向へ戻してから最下部へ再スクロール（最下部固定による無反応を打破）
+        up_offsets = (600, 1200, 1800, 900)
+        up_px = up_offsets[(stall_count - 1) % len(up_offsets)]
+        try:
+            await page.evaluate(f"window.scrollBy(0, -{up_px})")
+            await asyncio.sleep(0.35)
+            await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+        except Exception:
+            try:
+                await page.mouse.wheel(0, -up_px)
+                await asyncio.sleep(0.35)
+                await page.mouse.wheel(0, up_px + 1600)
+            except Exception:
+                pass
+        try:
+            await page.mouse.wheel(0, 1600)
+        except Exception:
+            pass
+        if stall_count >= 4 and stall_count % 2 == 0:
+            try:
+                await page.keyboard.press("End")
+            except Exception:
+                pass
+        return clicked_retry
+
+    # 通常スクロール: GraphQL直接抽出時は最下部へ一気に移動、DOMフォールバック時は1000px刻み
+    try:
+        if graphql_mode_active:
+            await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+        else:
+            await page.evaluate("window.scrollBy(0, 1000)")
+    except Exception:
+        await page.mouse.wheel(0, 2000 if graphql_mode_active else 1000)
+    return False
+
+
+async def wait_after_scroll(
+    page,
+    stall_count,
+    graphql_mode_active,
+    gql_tracker,
+    prev_responses,
+    has_queued_records_fn,
+    is_rate_limited_fn,
+    poll_interval=0.2,
+):
+    """
+    スクロール後に次ページの到着を待機する。
+    - GraphQL 応答到着・キュー追加・レート制限検知時は即座に復帰する。
+    - 進行中リクエストやローディングスピナーがある場合は最大 4.0s まで延長待機する。
+    - ストール時はバックオフ（1.5s -> 2.0s -> 2.5s -> 3.0s）して遅い応答を取りこぼさない。
+    """
+    if stall_count > 0:
+        base_wait = min(1.0 + 0.5 * stall_count, 3.0)
+        min_wait = 0.0
+    else:
+        base_wait = 0.9 if graphql_mode_active else 1.2
+        min_wait = 0.7 if graphql_mode_active else base_wait
+    max_wait = max(base_wait, 4.0)
+
+    loop = asyncio.get_event_loop()
+    start = loop.time()
+    while True:
+        if is_rate_limited_fn():
+            return
+        elapsed = loop.time() - start
+        if elapsed >= min_wait and (
+            has_queued_records_fn() or gql_tracker.responses_count > prev_responses
+        ):
+            return
+
+        if elapsed >= max_wait:
+            return
+
+        if elapsed >= base_wait:
+            spinner_visible = False
+            if gql_tracker.inflight_requests <= 0:
+                try:
+                    spinner = await page.query_selector('div[role="progressbar"]')
+                    if spinner:
+                        spinner_visible = await spinner.is_visible()
+                except Exception:
+                    spinner_visible = False
+            if gql_tracker.inflight_requests <= 0 and not spinner_visible:
+                return
+
+        await asyncio.sleep(poll_interval)
+
 async def wait_for_timeline(page, timeout=25, is_ready_fn=None):
     """タイムライン（GraphQL応答・article・空状態）が揃うまでモーダル解除や微小スクロールを挟みながら待機"""
     tweet_selectors = ['article', '[data-testid="tweet"]']
@@ -1176,6 +1390,15 @@ async def run():
         graphql_records_queue = []
         graphql_mode_active = False
         observed_x_media_count = None
+        gql_tracker = GraphQLTimelineTracker()
+
+        def handle_request(request):
+            if is_user_tweets_graphql_url(request.url):
+                gql_tracker.on_request_start()
+
+        def handle_request_failed(request):
+            if is_user_tweets_graphql_url(request.url):
+                gql_tracker.on_request_failed()
 
         async def handle_user_tweets_route(route):
             nonlocal injected_resume_cursor
@@ -1195,6 +1418,8 @@ async def run():
         async def handle_response(response):
             nonlocal rate_limit_hit, first_user_tweets_resp_seen, cursor_injection_failed, graphql_mode_active, observed_x_media_count
             if response.status == 429:
+                if is_user_tweets_graphql_url(response.url):
+                    gql_tracker.on_http_error(429)
                 # ツイート・プロフィール取得に必須のコア API の 429 のみを対象にする
                 # ViewerBadgeCounts 等の通知バッジAPIやサードパーティの 429 は無視する
                 if is_core_x_rate_limit_url(response.url):
@@ -1218,6 +1443,8 @@ async def run():
                 is_first = not first_user_tweets_resp_seen
                 first_user_tweets_resp_seen = True
                 if response.status >= 400:
+                    gql_tracker.on_http_error(response.status)
+                    print(f"⚠️ X GraphQL timeline HTTP {response.status} on: {response.url.split('?')[0]}")
                     if injected_resume_cursor and is_first:
                         cursor_injection_failed = True
                     return
@@ -1227,9 +1454,15 @@ async def run():
                         req_cursor = extract_cursor_from_graphql_url(response.url)
                         if req_cursor is None and injected_resume_cursor and is_first:
                             req_cursor = active_resume_cursor
-                        gql_records, page_tids, _ = extract_tweets_from_graphql_payload(
+                        gql_records, page_tids, bottom_cursor = extract_tweets_from_graphql_payload(
                             payload,
                             fallback_user=args.user,
+                        )
+                        has_gql_errors = bool(isinstance(payload, dict) and payload.get("errors"))
+                        gql_tracker.on_response_200(
+                            page_tids,
+                            bottom_cursor,
+                            has_graphql_errors=has_gql_errors,
                         )
                         for ptid in page_tids:
                             tweet_page_cursor[ptid] = req_cursor
@@ -1237,8 +1470,10 @@ async def run():
                             graphql_mode_active = True
                             graphql_records_queue.extend(gql_records)
                     except Exception:
-                        pass
+                        gql_tracker.on_request_failed()
 
+        page.on("request", handle_request)
+        page.on("requestfailed", handle_request_failed)
         page.on("response", handle_response)
         
         await page.goto(url, wait_until="domcontentloaded")
@@ -1537,38 +1772,43 @@ async def run():
                 print(f"\n🛡️ Safety Guard: Reached max runtime limit ({int(elapsed_time)}s / {args.max_runtime}s). Stopping.")
                 break
 
-            # スクロールしても新しいarticleが出てこなければ終端
+            # スクロールしても新しいarticleが出てこなければ終端判定 / ストール回復へ
             if len(seen_ids) > prev_seen:
                 stall_count = 0
             else:
                 stall_count += 1
-                if stall_count >= MAX_STALLS:
-                    print(f"\n⚠️ No more posts found after {MAX_STALLS} scrolls. Stopping.")
+
+            # GraphQL 応答から真の終端が確定している場合は無駄な待機を行わず正常終了
+            if graphql_mode_active and not graphql_records_queue:
+                end_reason = gql_tracker.confirmed_end_reason(stall_count=stall_count)
+                if end_reason:
+                    print(
+                        f"\n✅ Reached end of timeline (reason={end_reason}, {gql_tracker.summary()}, "
+                        f"x_media_count={observed_x_media_count}, seen_ids={len(seen_ids)}, "
+                        f"saved={len(new_tweets)}, skipped={skipped_count}). Stopping."
+                    )
                     break
 
+            if stall_count >= MAX_STALLS:
+                print(
+                    f"\n⚠️ No more posts found after {MAX_STALLS} scrolls "
+                    f"({gql_tracker.summary()}, x_media_count={observed_x_media_count}, "
+                    f"seen_ids={len(seen_ids)}, saved={len(new_tweets)}, skipped={skipped_count}). Stopping."
+                )
+                break
+
             scroll_count += 1
-            # GraphQL直接抽出時は最下部へ一気にスクロールして次ページ取得、DOMフォールバック時は1000px刻み
-            try:
-                if graphql_mode_active:
-                    await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-                else:
-                    await page.evaluate("window.scrollBy(0, 1000)")
-            except Exception:
-                await page.mouse.wheel(0, 2000 if graphql_mode_active else 1000)
-
-            # ストール発生時のみモーダル解除を試行
-            if stall_count > 0:
-                await dismiss_modals(page)
-
-            # ローディングスピナーが表示されている場合はロード完了を少し待機
-            try:
-                spinner = await page.query_selector('div[role="progressbar"]')
-                if spinner:
-                    await asyncio.sleep(0.8)
-            except Exception:
-                pass
-
-            await asyncio.sleep(0.9 if graphql_mode_active else 1.2)
+            prev_responses = gql_tracker.responses_count
+            await perform_timeline_scroll(page, stall_count, graphql_mode_active)
+            await wait_after_scroll(
+                page,
+                stall_count,
+                graphql_mode_active,
+                gql_tracker,
+                prev_responses,
+                has_queued_records_fn=lambda: bool(graphql_records_queue),
+                is_rate_limited_fn=lambda: rate_limit_hit,
+            )
 
         if skipped_count:
             print(f"⏭️ Skipped {skipped_count} already-known posts.")

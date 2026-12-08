@@ -351,6 +351,150 @@ class TestExtractMediaGuards(unittest.TestCase):
         self.assertEqual(res, "ready")
         page.query_selector.assert_not_awaited()
 
+    def test_extract_tweets_handles_timeline_replace_entry_cursor(self):
+        """TimelineReplaceEntry で更新された Bottom カーソルも抽出できること"""
+        payload = {
+            "data": {
+                "user": {
+                    "result": {
+                        "timeline_v2": {
+                            "timeline": {
+                                "instructions": [
+                                    {
+                                        "type": "TimelineReplaceEntry",
+                                        "entry": {
+                                            "entryId": "cursor-bottom-1",
+                                            "content": {
+                                                "cursorType": "Bottom",
+                                                "value": "CURSOR_REPLACED_123",
+                                            },
+                                        },
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        records, tids, bottom_cursor = extract_media.extract_tweets_from_graphql_payload(
+            payload, fallback_user="alice"
+        )
+        self.assertEqual(records, [])
+        self.assertEqual(tids, [])
+        self.assertEqual(bottom_cursor, "CURSOR_REPLACED_123")
+
+    def test_graphql_timeline_tracker_end_detection_and_error_safety(self):
+        """GraphQLTimelineTracker が真の終端・エラー・カーソル有無・進行中リクエストを正確に判定すること"""
+        tracker = extract_media.GraphQLTimelineTracker()
+        self.assertIsNone(tracker.confirmed_end_reason())
+
+        # 通常ページ1: 新規IDと新カーソルあり -> 未終端
+        tracker.on_request_start()
+        tracker.on_response_200(["101", "102"], "CUR_1")
+        self.assertEqual(tracker.inflight_requests, 0)
+        self.assertIsNone(tracker.confirmed_end_reason(stall_count=0))
+        self.assertIn("has_bottom_cursor=yes", tracker.summary())
+
+        # GraphQL errors を含む応答は終端と誤判定しない
+        tracker.on_request_start()
+        tracker.on_response_200([], None, has_graphql_errors=True)
+        self.assertEqual(tracker.http_error_count, 1)
+        self.assertIsNone(tracker.confirmed_end_reason(stall_count=2))
+
+        # 2回連続で新規ID 0件 -> empty_pages で終端確定
+        tracker.on_response_200([], "CUR_2")
+        self.assertIsNone(tracker.confirmed_end_reason(stall_count=0))
+        tracker.on_response_200([], "CUR_3")
+        self.assertEqual(tracker.confirmed_end_reason(stall_count=0), "empty_pages")
+
+        # bottom_cursor=None の最終ページ: stall_count=0 では継続、stall_count=1 で no_bottom_cursor 確定
+        t2 = extract_media.GraphQLTimelineTracker()
+        t2.on_response_200(["201"], None)
+        self.assertIsNone(t2.confirmed_end_reason(stall_count=0))
+        self.assertEqual(t2.confirmed_end_reason(stall_count=1), "no_bottom_cursor")
+
+        # 失敗カウントが負にならないこと
+        t2.on_request_failed()
+        self.assertEqual(t2.inflight_requests, 0)
+
+    def test_click_timeline_retry_button_clicks_visible_retry_only(self):
+        """タイムライン内の可視『やり直す / Retry』ボタンのみをクリックすること"""
+        import asyncio
+        from unittest.mock import AsyncMock
+
+        hidden_btn = MagicMock()
+        hidden_btn.is_visible = AsyncMock(return_value=False)
+        hidden_btn.click = AsyncMock()
+
+        visible_btn = MagicMock()
+        visible_btn.is_visible = AsyncMock(return_value=True)
+        visible_btn.click = AsyncMock()
+
+        async def _qs(selector):
+            if "やり直す" in selector:
+                return hidden_btn
+            if "Retry" in selector:
+                return visible_btn
+            return None
+
+        page = MagicMock()
+        page.query_selector = AsyncMock(side_effect=_qs)
+        clicked = asyncio.run(extract_media.click_timeline_retry_button(page, click_timeout_ms=1000))
+        self.assertTrue(clicked)
+        hidden_btn.click.assert_not_awaited()
+        visible_btn.click.assert_awaited_once_with(timeout=1000)
+
+    def test_perform_timeline_scroll_jiggles_and_clicks_retry_on_stall(self):
+        """ストール時はモーダル解除・Retry確認・上戻し→最下部スクロールの揺さぶりを行うこと"""
+        import asyncio
+        from unittest.mock import AsyncMock
+
+        page = MagicMock()
+        page.evaluate = AsyncMock()
+        page.mouse.wheel = AsyncMock()
+        page.keyboard.press = AsyncMock()
+
+        with patch("extract_media.dismiss_modals", new=AsyncMock()) as mock_dismiss, \
+             patch("extract_media.click_timeline_retry_button", new=AsyncMock(return_value=True)) as mock_retry, \
+             patch("extract_media.asyncio.sleep", new=AsyncMock()):
+            clicked = asyncio.run(
+                extract_media.perform_timeline_scroll(page, stall_count=1, graphql_mode_active=True)
+            )
+
+        self.assertTrue(clicked)
+        mock_dismiss.assert_awaited_once_with(page)
+        mock_retry.assert_awaited_once_with(page)
+        eval_calls = [c.args[0] for c in page.evaluate.await_args_list]
+        self.assertEqual(eval_calls[0], "window.scrollBy(0, -600)")
+        self.assertEqual(eval_calls[1], "window.scrollTo(0, document.body.scrollHeight)")
+
+    def test_wait_after_scroll_wakes_immediately_on_new_response_during_stall(self):
+        """ストール回復待機中に GraphQL 応答が到着した場合はバックオフ満了を待たず即復帰すること"""
+        import asyncio
+        from unittest.mock import AsyncMock
+
+        tracker = extract_media.GraphQLTimelineTracker()
+        tracker.responses_count = 5
+        page = MagicMock()
+        page.query_selector = AsyncMock(return_value=None)
+
+        # prev_responses=4 < tracker.responses_count=5 なので即復帰する
+        with patch("extract_media.asyncio.sleep", new=AsyncMock()) as mock_sleep:
+            asyncio.run(
+                extract_media.wait_after_scroll(
+                    page,
+                    stall_count=3,
+                    graphql_mode_active=True,
+                    gql_tracker=tracker,
+                    prev_responses=4,
+                    has_queued_records_fn=lambda: False,
+                    is_rate_limited_fn=lambda: False,
+                    poll_interval=0.05,
+                )
+            )
+        mock_sleep.assert_not_awaited()
+
 
 if __name__ == "__main__":
     unittest.main()
