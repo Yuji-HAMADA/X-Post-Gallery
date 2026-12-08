@@ -8,6 +8,7 @@
 """
 import json
 import os
+import random
 import re
 import shutil
 import sys
@@ -561,7 +562,14 @@ def mark_user_unavailable(master_gist_id, username, platform="x"):
         return False
 
     output_file = get_master_asset_path_for_platform(platform)
-    write_master_gist_safely(master_gist_id, gist_filename, master_data, output_file)
+    write_master_gist_safely(
+        master_gist_id,
+        gist_filename,
+        master_data,
+        output_file,
+        touched_users=[canonical_user],
+        platform=platform,
+    )
     print(f"🚫 Marked @{canonical_user} as is_unavailable=True in Master Gist.")
     return True
 
@@ -1399,27 +1407,111 @@ def merge_master_gist_updates(latest_master_data, updated_master_data, touched_u
     return fallback
 
 
-def write_master_gist_safely(gist_id, gist_filename, final_output, local_asset_path):
+_TRANSIENT_GIST_EDIT_ERRORS = (
+    "http 409",
+    "gist cannot be updated",
+    "http 500",
+    "http 502",
+    "http 503",
+    "http 504",
+    "bad gateway",
+    "service unavailable",
+    "gateway timeout",
+    "connection reset",
+    "eof",
+    "timed out",
+    "timeout",
+)
+
+
+def _is_retryable_gist_edit_error(err_detail):
+    """gh gist edit の失敗が一時的な競合 (HTTP 409) や 5xx / 通信エラーかを判定する。"""
+    low = (err_detail or "").lower()
+    return any(tok in low for tok in _TRANSIENT_GIST_EDIT_ERRORS)
+
+
+def write_master_gist_safely(
+    gist_id,
+    gist_filename,
+    final_output,
+    local_asset_path,
+    touched_users=None,
+    platform="x",
+    max_attempts=4,
+    base_delay=2.0,
+):
     """
     共有ローカルパス (assets/data/data.json) との競合を防ぐため、
     プロセス固有の一時ファイルから gh gist edit を実行し、ローカルミラーはアトミック置換する。
+    並列書き込みによる HTTP 409 Conflict や一時 5xx エラー時は、指数バックオフ後に
+    最新 Master Gist を再取得・対象ユーザー差分のみ再マージして安全にリトライする。
     """
-    payload_str = json.dumps(final_output, ensure_ascii=False, indent=2)
-    fd, tmp_upload = tempfile.mkstemp(suffix=".json", prefix="master_upload_")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(payload_str)
-        res = subprocess.run(
-            ["gh", "gist", "edit", gist_id, "-f", gist_filename, tmp_upload],
-            capture_output=True,
-            text=True,
+    attempts = max(1, int(max_attempts))
+    current_output = final_output
+    current_filename = gist_filename
+
+    for attempt in range(1, attempts + 1):
+        payload_str = json.dumps(current_output, ensure_ascii=False, indent=2)
+        fd, tmp_upload = tempfile.mkstemp(suffix=".json", prefix="master_upload_")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(payload_str)
+            res = subprocess.run(
+                ["gh", "gist", "edit", gist_id, "-f", current_filename, tmp_upload],
+                capture_output=True,
+                text=True,
+            )
+        finally:
+            if os.path.exists(tmp_upload):
+                os.unlink(tmp_upload)
+
+        if not (isinstance(res.returncode, int) and res.returncode != 0):
+            break
+
+        err_detail = (res.stderr or res.stdout or "").strip()
+        if attempt < attempts and _is_retryable_gist_edit_error(err_detail):
+            sleep_sec = (
+                base_delay * (2 ** (attempt - 1)) + random.uniform(0.3, 1.5)
+                if base_delay > 0
+                else 0.0
+            )
+            print(
+                f"⚠️ gh gist edit transient error for {gist_id} "
+                f"(attempt {attempt}/{attempts}): {err_detail}. "
+                f"Retrying in {sleep_sec:.1f}s...",
+                file=sys.stderr,
+            )
+            if sleep_sec > 0:
+                time.sleep(sleep_sec)
+
+            # 競合相手の変更を巻き戻さないため、リトライ前に最新 Master Gist を再取得して対象ユーザー差分だけ再マージ
+            if touched_users:
+                _GIST_RAW_CACHE.pop(gist_id, None)
+                latest_fn, latest_master = fetch_gist_data(gist_id)
+                if is_master_gist_format(latest_master):
+                    remerged = merge_master_gist_updates(
+                        latest_master,
+                        current_output,
+                        touched_users=touched_users,
+                    )
+                    validation_base = {
+                        u: get_gist_id_from_entry(e)
+                        for u, e in latest_master.get("user_gists", {}).items()
+                    }
+                    ok, v_err = validate_master_gist_update(
+                        validation_base, remerged, platform=platform
+                    )
+                    if not ok:
+                        raise RuntimeError(f"ABORTED Master Gist retry: {v_err}")
+                    current_output = remerged
+                    if latest_fn:
+                        current_filename = latest_fn
+            continue
+
+        raise RuntimeError(
+            f"gh gist edit failed for {gist_id} (rc={res.returncode}): {err_detail}"
         )
-        if isinstance(res.returncode, int) and res.returncode != 0:
-            err_detail = (res.stderr or res.stdout or "").strip()
-            raise RuntimeError(f"gh gist edit failed for {gist_id} (rc={res.returncode}): {err_detail}")
-    finally:
-        if os.path.exists(tmp_upload):
-            os.unlink(tmp_upload)
+
     _GIST_RAW_CACHE.pop(gist_id, None)
 
     try:
@@ -1621,6 +1713,8 @@ def flush_pending_master_updates(pending_path, master_gist_id=None, platform=Non
         latest_filename or "data.json",
         merged,
         get_master_asset_path_for_platform(target_platform),
+        touched_users=eligible_users,
+        platform=target_platform,
     )
     try:
         os.unlink(pending_path)
@@ -1905,7 +1999,14 @@ def main():
                     )
                 )
             )
-            write_master_gist_safely(args.gist_id, gist_filename, final_output, output_file)
+            write_master_gist_safely(
+                args.gist_id,
+                gist_filename,
+                final_output,
+                output_file,
+                touched_users=touched_users or None,
+                platform=platform,
+            )
             print(f"✅ Master Gist updated! ({reason})")
     else:
         print(f"ℹ️ User Gist ID and latest thumbnail unchanged. Skipped Master Gist update.")

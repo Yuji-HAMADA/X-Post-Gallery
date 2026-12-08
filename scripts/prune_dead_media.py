@@ -304,6 +304,7 @@ def prune_dead_posts_in_gists(
         ug = fresh_master.get("user_gists", {})
         master_tweets = list(fresh_master.get("tweets") or [])
         master_changed = False
+        touched_master_users = set()
 
         for username, remaining in remaining_tweets_by_user.items():
             canon, entry = find_user_gist_entry(ug, username)
@@ -326,6 +327,7 @@ def prune_dead_posts_in_gists(
                         ]
                         master_tweets.insert(0, new_thumb)
                         master_changed = True
+                        touched_master_users.add(canon)
 
             # 既に cats を持つアカウントは残存投稿から cats / cat_thumbs を再計算
             if isinstance(entry, dict) and entry.get("cats"):
@@ -342,6 +344,7 @@ def prune_dead_posts_in_gists(
                         updated.pop("cat_thumbs", None)
                     ug[canon] = updated
                     master_changed = True
+                    touched_master_users.add(canon)
 
         if master_changed:
             fresh_master["user_gists"] = ug
@@ -355,6 +358,8 @@ def prune_dead_posts_in_gists(
                 fresh_fn,
                 fresh_master,
                 get_master_asset_path_for_platform(platform),
+                touched_users=touched_master_users,
+                platform=platform,
             )
             print("✅ Master Gist thumbnails & category metadata synced.")
         else:

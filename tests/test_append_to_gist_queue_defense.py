@@ -1,5 +1,7 @@
+import json
 import os
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch, MagicMock
 
@@ -600,7 +602,7 @@ class TestAppendToGistQueueDefense(unittest.TestCase):
 
             # 4. 正常フラッシュ時は1回の書き込みで alice更新(cats温存)・newcand追加・bob維持・ghost復活防止され、ファイル削除
             written = {}
-            def _capture_write(gid, fn, data, path):
+            def _capture_write(gid, fn, data, path, **kwargs):
                 written["gid"] = gid
                 written["data"] = data
 
@@ -695,6 +697,126 @@ class TestAppendToGistQueueDefense(unittest.TestCase):
         self.assertEqual(entry["media_count"], 3)   # 2枚 + 動画1本
         self.assertEqual(entry["post_count"], 2)    # 2投稿
         self.assertEqual(entry["x_media_count"], 850)
+
+    def test_write_master_gist_safely_retries_409_with_refetch_and_remerge(self):
+        """HTTP 409 競合時に最新 Master Gist を再取得・対象ユーザー差分だけ再マージしてリトライ成功し、競合相手の更新を温存する"""
+        initial_payload = {
+            "user_screen_name": "Master",
+            "user_gists": {
+                "alice": {"gist_id": "g_a", "priority_updated_at": 0, "media_count": 20},
+                "bob": {"gist_id": "g_b", "priority_updated_at": 0},
+            },
+            "tweets": [
+                {"id_str": "101", "username": "alice", "media_urls": ["https://img/a_new.jpg"]},
+                {"id_str": "200", "username": "bob", "media_urls": ["https://img/b_old.jpg"]},
+            ],
+        }
+        # 1回目 409 の間に別プロセス（分類バッチ等）が bob に cats を追加し、charlie も追加した最新 Master Gist
+        concurrent_latest = {
+            "user_screen_name": "Master",
+            "user_gists": {
+                "alice": {"gist_id": "g_a", "priority_updated_at": 0, "media_count": 10},
+                "bob": {"gist_id": "g_b", "priority_updated_at": 0, "cats": ["real"]},
+                "charlie": {"gist_id": "g_c", "priority_updated_at": 0},
+            },
+            "tweets": [
+                {"id_str": "100", "username": "alice", "media_urls": ["https://img/a_old.jpg"]},
+                {"id_str": "200", "username": "bob", "media_urls": ["https://img/b_old.jpg"]},
+                {"id_str": "300", "username": "charlie", "media_urls": ["https://img/c.jpg"]},
+            ],
+        }
+
+        uploaded_payloads = []
+        call_count = {"n": 0}
+
+        def fake_run(cmd, capture_output=True, text=True):
+            call_count["n"] += 1
+            with open(cmd[-1], "r", encoding="utf-8") as f:
+                uploaded_payloads.append(json.load(f))
+            res = MagicMock()
+            if call_count["n"] == 1:
+                res.returncode = 1
+                res.stderr = "HTTP 409: Gist cannot be updated. (https://api.github.com/gists/master_1)"
+                res.stdout = ""
+            else:
+                res.returncode = 0
+                res.stderr = ""
+                res.stdout = ""
+            return res
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            mirror_path = os.path.join(tmpdir, "data.json")
+            with patch("append_to_gist.subprocess.run", side_effect=fake_run), \
+                 patch("append_to_gist.fetch_gist_data", return_value=("data.json", concurrent_latest)) as mock_fetch:
+                append_to_gist.write_master_gist_safely(
+                    "master_1",
+                    "data.json",
+                    initial_payload,
+                    mirror_path,
+                    touched_users=["alice"],
+                    platform="x",
+                    max_attempts=3,
+                    base_delay=0.0,
+                )
+
+            self.assertEqual(call_count["n"], 2)
+            mock_fetch.assert_called_once_with("master_1")
+            self.assertEqual(len(uploaded_payloads), 2)
+            # 2回目のアップロードでは alice の更新を反映しつつ、競合相手の bob.cats と charlie が温存されている
+            final_ug = uploaded_payloads[1]["user_gists"]
+            self.assertEqual(final_ug["alice"]["media_count"], 20)
+            self.assertEqual(final_ug["bob"]["cats"], ["real"])
+            self.assertIn("charlie", final_ug)
+            # ローカルミラーも再マージ後ペイロードで保存されている
+            with open(mirror_path, "r", encoding="utf-8") as f:
+                mirrored = json.load(f)
+            self.assertEqual(mirrored["user_gists"]["bob"]["cats"], ["real"])
+            self.assertIn("charlie", mirrored["user_gists"])
+
+    def test_write_master_gist_safely_does_not_retry_non_transient_error(self):
+        """HTTP 401/404 等の非一時エラーはリトライせず即座に RuntimeError を送出する"""
+        payload = {"user_screen_name": "Master", "user_gists": {}, "tweets": []}
+        res = MagicMock(returncode=1, stderr="HTTP 401: Bad credentials", stdout="")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            mirror_path = os.path.join(tmpdir, "data.json")
+            with patch("append_to_gist.subprocess.run", return_value=res) as mock_run:
+                with self.assertRaises(RuntimeError) as ctx:
+                    append_to_gist.write_master_gist_safely(
+                        "master_1",
+                        "data.json",
+                        payload,
+                        mirror_path,
+                        touched_users=["alice"],
+                        max_attempts=4,
+                        base_delay=0.0,
+                    )
+            self.assertEqual(mock_run.call_count, 1)
+            self.assertIn("401", str(ctx.exception))
+
+    def test_write_master_gist_safely_raises_after_exhausting_409_retries(self):
+        """HTTP 409 が max_attempts 回連続した場合は RuntimeError を送出する"""
+        payload = {
+            "user_screen_name": "Master",
+            "user_gists": {"alice": {"gist_id": "g_a", "priority_updated_at": 0}},
+            "tweets": [],
+        }
+        res = MagicMock(returncode=1, stderr="HTTP 409: Gist cannot be updated.", stdout="")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            mirror_path = os.path.join(tmpdir, "data.json")
+            with patch("append_to_gist.subprocess.run", return_value=res) as mock_run, \
+                 patch("append_to_gist.fetch_gist_data", return_value=("data.json", payload)):
+                with self.assertRaises(RuntimeError) as ctx:
+                    append_to_gist.write_master_gist_safely(
+                        "master_1",
+                        "data.json",
+                        payload,
+                        mirror_path,
+                        touched_users=["alice"],
+                        max_attempts=3,
+                        base_delay=0.0,
+                    )
+            self.assertEqual(mock_run.call_count, 3)
+            self.assertIn("409", str(ctx.exception))
 
 if __name__ == "__main__":
     unittest.main()

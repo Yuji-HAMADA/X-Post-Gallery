@@ -265,6 +265,8 @@ def persist_refreshed_tiktok_urls(master_gist_id, child_gist_id, canonical_user,
                 master_filename,
                 fresh_master_data,
                 get_master_asset_path_for_platform("tiktok"),
+                touched_users=[canonical_user],
+                platform="tiktok",
             )
             print(f"✅ Master Gist thumbnail updated for @{canonical_user}.")
         else:

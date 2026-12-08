@@ -536,6 +536,7 @@ def apply_categories_to_gists(
     initial_user_gists = dict(fresh_master.get("user_gists", {}))
     ug = fresh_master.get("user_gists", {})
     master_changed = False
+    touched_master_users = set()
     for username, (cats, cat_thumbs) in user_meta_map.items():
         canon, entry = find_user_gist_entry(ug, username)
         if not canon or entry is None:
@@ -550,12 +551,14 @@ def apply_categories_to_gists(
                     updated.pop("cat_thumbs", None)
                 ug[canon] = updated
                 master_changed = True
+                touched_master_users.add(canon)
         else:
             new_entry = {"gist_id": str(entry), "priority_updated_at": 0, "cats": cats}
             if cat_thumbs:
                 new_entry["cat_thumbs"] = cat_thumbs
             ug[canon] = new_entry
             master_changed = True
+            touched_master_users.add(canon)
 
     if master_changed:
         ok, err = validate_master_gist_update(initial_user_gists, fresh_master, platform=platform)
@@ -567,6 +570,8 @@ def apply_categories_to_gists(
             fresh_filename,
             fresh_master,
             get_master_asset_path_for_platform(platform),
+            touched_users=touched_master_users,
+            platform=platform,
         )
         print("✅ Master Gist updated with category metadata (cats & cat_thumbs).")
     else:
@@ -822,6 +827,7 @@ def main():
         initial_user_gists = dict(fresh_master.get("user_gists", {}))
         ug = fresh_master.get("user_gists", {})
         master_changed = False
+        touched_sync_users = set()
         for username, (cats, cat_thumbs) in user_meta_map.items():
             canon, entry = find_user_gist_entry(ug, username)
             if not canon or entry is None:
@@ -836,12 +842,14 @@ def main():
                         updated.pop("cat_thumbs", None)
                     ug[canon] = updated
                     master_changed = True
+                    touched_sync_users.add(canon)
             else:
                 new_entry = {"gist_id": str(entry), "priority_updated_at": 0, "cats": cats}
                 if cat_thumbs:
                     new_entry["cat_thumbs"] = cat_thumbs
                 ug[canon] = new_entry
                 master_changed = True
+                touched_sync_users.add(canon)
         print(f"📋 Computed category metadata for {len(user_meta_map)} account(s).")
         if not args.apply:
             print("🔍 Dry-run mode: pass --apply with --sync-master-only to write Master Gist.")
@@ -856,6 +864,8 @@ def main():
                 fresh_filename,
                 fresh_master,
                 get_master_asset_path_for_platform(platform),
+                touched_users=touched_sync_users,
+                platform=platform,
             )
             print("✅ Master Gist synced with category metadata (cats & cat_thumbs).")
         else:

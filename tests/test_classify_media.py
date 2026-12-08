@@ -282,7 +282,7 @@ class TestClassifyMedia(unittest.TestCase):
         cm.patch_gist_file = fake_patch
         cm.fetch_gist_data = lambda gid: ("data.json", master_payload)
         cm.validate_master_gist_update = lambda init, final, platform="x": (True, "")
-        cm.write_master_gist_safely = lambda gid, fn, data, path: written_master.update(data)
+        cm.write_master_gist_safely = lambda gid, fn, data, path, **kwargs: written_master.update(data)
 
         try:
             gist_cache = {
