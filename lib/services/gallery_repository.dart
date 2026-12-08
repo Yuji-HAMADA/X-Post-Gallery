@@ -144,6 +144,9 @@ class GalleryRepository {
     }
   }
 
+  /// Master Gist の JSON 文字列を GalleryData にパースする
+  GalleryData parseGalleryDataJson(String jsonStr) => _parseGalleryData(jsonStr);
+
   GalleryData _parseGalleryData(String jsonStr) {
     final data = json.decode(jsonStr);
     final tweets = (data['tweets'] as List? ?? [])

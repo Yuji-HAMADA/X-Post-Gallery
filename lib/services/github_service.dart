@@ -245,7 +245,7 @@ class GitHubService {
       if (!UrlSecurity.isTrustedGistRawUrl(rawUri)) return null;
       final rawResponse = await _client.get(rawUri!);
       if (rawResponse.statusCode == 200) {
-        return rawResponse.body;
+        return utf8.decode(rawResponse.bodyBytes);
       }
       return null;
     }

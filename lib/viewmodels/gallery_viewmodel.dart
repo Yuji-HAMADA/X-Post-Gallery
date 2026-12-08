@@ -1287,6 +1287,7 @@ class GalleryViewModel extends ChangeNotifier {
     }
 
     try {
+      final filename = _repository.lastGistFilename ?? 'data.json';
       var itemsToSave = _items;
       var userNameToSave = _userName;
       var userGistsToSave = _userGists;
@@ -1296,7 +1297,21 @@ class GalleryViewModel extends ChangeNotifier {
 
       if (touchedUsers.isNotEmpty || removedUsers.isNotEmpty) {
         try {
-          final remote = await _repository.fetchGalleryData(masterGistId);
+          // CDN キャッシュ（Fastly の 1〜5 分遅延）による古い状態の書き戻しを防ぐため、
+          // GitHub REST API（commit SHA 固定 raw_url）から最新の Master Gist を優先取得する
+          var apiJson = await _githubService.fetchGistContent(
+            masterGistId,
+            filename,
+          );
+          if (apiJson == null && filename == 'data.json') {
+            apiJson = await _githubService.fetchGistContent(
+              masterGistId,
+              'gallary_data.json',
+            );
+          }
+          final remote = (apiJson != null && apiJson.isNotEmpty)
+              ? _repository.parseGalleryDataJson(apiJson)
+              : await _repository.fetchGalleryData(masterGistId);
           if (remote.userGists.isNotEmpty || remote.items.isNotEmpty) {
             final mergedItems = List<TweetItem>.from(remote.items);
             final mergedUserGists = Map<String, String>.from(remote.userGists);
@@ -1418,7 +1433,6 @@ class GalleryViewModel extends ChangeNotifier {
         }
       }
 
-      final filename = _repository.lastGistFilename ?? 'data.json';
       final jsonStr = _repository.buildMasterGistJson(
         itemsToSave,
         userName: userNameToSave,

@@ -244,4 +244,128 @@ void main() {
     expect(savedEntry['has_video'], isTrue);
     expect(savedEntry['last_media_updated_at'], 1795000000000);
   });
+
+  test('連続して2アカウントの other 投稿を全削除しても、古いCDNキャッシュで1件目の other カテゴリが復活しない', () async {
+    final aReal = TweetItem(
+      id: '3000000000000000001',
+      fullText: '@user_a: real post',
+      createdAt: '2026-12-08 10:00:00 JST',
+      mediaUrls: const ['https://example.com/a_real.jpg'],
+      username: 'user_a',
+      category: 'real',
+    );
+    final aOther = TweetItem(
+      id: '3000000000000000002',
+      fullText: '@user_a: other post',
+      createdAt: '2026-12-08 10:01:00 JST',
+      mediaUrls: const ['https://example.com/a_other.jpg'],
+      username: 'user_a',
+      category: 'other',
+    );
+    final bReal = TweetItem(
+      id: '3000000000000000003',
+      fullText: '@user_b: real post',
+      createdAt: '2026-12-08 10:00:00 JST',
+      mediaUrls: const ['https://example.com/b_real.jpg'],
+      username: 'user_b',
+      category: 'real',
+    );
+    final bOther = TweetItem(
+      id: '3000000000000000004',
+      fullText: '@user_b: other post',
+      createdAt: '2026-12-08 10:01:00 JST',
+      mediaUrls: const ['https://example.com/b_other.jpg'],
+      username: 'user_b',
+      category: 'other',
+    );
+
+    final initialEntries = {
+      'user_a': UserGistEntry(
+        gistId: 'child_a',
+        categories: const ['real', 'other'],
+        categoryThumbs: const {
+          'real': 'https://example.com/a_real.jpg',
+          'other': 'https://example.com/a_other.jpg',
+        },
+        mediaCount: 2,
+        postCount: 2,
+      ),
+      'user_b': UserGistEntry(
+        gistId: 'child_b',
+        categories: const ['real', 'other'],
+        categoryThumbs: const {
+          'real': 'https://example.com/b_real.jpg',
+          'other': 'https://example.com/b_other.jpg',
+        },
+        mediaCount: 2,
+        postCount: 2,
+      ),
+    };
+
+    final initialMasterData = GalleryData(
+      userName: 'Master',
+      items: [aOther, bOther],
+      userGists: const {'user_a': 'child_a', 'user_b': 'child_b'},
+      userGistEntries: initialEntries,
+    );
+
+    final masterRepoHelper = GalleryRepository();
+    final initialMasterJson = masterRepoHelper.buildMasterGistJson(
+      initialMasterData.items,
+      userName: initialMasterData.userName,
+      userGists: initialMasterData.userGists,
+      userPriorities: const {},
+      userGistEntries: initialMasterData.userGistEntries,
+    );
+
+    final fakeGithub = _FakeGitHubService({
+      'master_gist_1': initialMasterJson,
+      'child_a': jsonEncode({
+        'users': {
+          'user_a': {
+            'tweets': [aReal.toJson(), aOther.toJson()],
+          },
+        },
+      }),
+      'child_b': jsonEncode({
+        'users': {
+          'user_b': {
+            'tweets': [bReal.toJson(), bOther.toJson()],
+          },
+        },
+      }),
+    });
+    // fetchGalleryData は常に初期状態（古いCDNキャッシュ相当）を返し続ける
+    final fakeRepo = _FakeGalleryRepository(initialMasterData);
+
+    final vm = GalleryViewModel(repository: fakeRepo, githubService: fakeGithub);
+    await vm.loadGallery('master_gist_1');
+
+    // 1件目: user_a の other 投稿を全削除
+    vm.toggleSelection(aOther.id);
+    await vm.deleteSelectedFromUserGist('child_a', 'user_a', [aReal, aOther]);
+
+    // 2件目: 直後に user_b の other 投稿を全削除（CDNキャッシュはまだ古いまま）
+    vm.toggleSelection(bOther.id);
+    await vm.deleteSelectedFromUserGist('child_b', 'user_b', [bReal, bOther]);
+
+    final masterSaves = fakeGithub.updatedFiles
+        .where((f) => f['gistId'] == 'master_gist_1')
+        .toList();
+    expect(masterSaves.length, 2);
+
+    final latestMaster = jsonDecode(masterSaves.last['content']!)
+        as Map<String, dynamic>;
+    final userGists = latestMaster['user_gists'] as Map<String, dynamic>;
+    final savedA = userGists['user_a'] as Map<String, dynamic>;
+    final savedB = userGists['user_b'] as Map<String, dynamic>;
+
+    expect(savedA['cats'], equals(['real']));
+    expect((savedA['cat_thumbs'] as Map).containsKey('other'), isFalse);
+    expect(savedB['cats'], equals(['real']));
+    expect((savedB['cat_thumbs'] as Map).containsKey('other'), isFalse);
+
+    expect(vm.userGistEntries['user_a']?.categories, equals(['real']));
+    expect(vm.userGistEntries['user_b']?.categories, equals(['real']));
+  });
 }
