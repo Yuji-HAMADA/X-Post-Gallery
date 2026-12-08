@@ -63,6 +63,7 @@ data/tiktok_adaptive_skip_state.json
 data/.last_fetch_result.json
 data/.last_fetch_result_instagram.json
 data/.last_fetch_result_tiktok.json
+data/.pending_master_updates*.json
 data/resume/
 data/.locks/
 data/classify_cache*.json
