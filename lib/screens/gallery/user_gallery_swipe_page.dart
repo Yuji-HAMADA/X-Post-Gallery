@@ -76,7 +76,10 @@ class _UserGallerySwipePageState extends State<UserGallerySwipePage> {
     final vm = context.read<GalleryViewModel>();
     try {
       final items = await vm.fetchUserItems(username);
-      if (mounted) setState(() => _loadedItems[username] = items);
+      if (mounted) {
+        setState(() => _loadedItems[username] = items);
+        _syncLocalMediaCounts(vm, username, items);
+      }
     } catch (e, stack) {
       debugPrint('[UserGallerySwipePage] Error loading items for $username: $e\n$stack');
       if (mounted) setState(() => _loadedItems[username] = []);
@@ -143,11 +146,13 @@ class _UserGallerySwipePageState extends State<UserGallerySwipePage> {
         await vm.removeUserFromMaster(username);
         if (mounted) Navigator.pop(context);
       } else {
+        final nextItems = currentItems
+            .where((item) => !deletedIds.contains(item.id))
+            .toList();
         setState(() {
-          _loadedItems[username] = currentItems
-              .where((item) => !deletedIds.contains(item.id))
-              .toList();
+          _loadedItems[username] = nextItems;
         });
+        _syncLocalMediaCounts(vm, username, nextItems);
       }
       if (mounted) showSuccessSnackBar(context, l10n.deletedCount(count));
     } else {
@@ -209,13 +214,28 @@ class _UserGallerySwipePageState extends State<UserGallerySwipePage> {
     return launchExternalUrl(context, source.profileUrl(username));
   }
 
+  void _syncLocalMediaCounts(
+    GalleryViewModel vm,
+    String username,
+    List<TweetItem> allItems,
+  ) {
+    final totalMedia = allItems.fold<int>(0, (sum, item) => sum + item.mediaCount);
+    vm.updateUserMediaCountsLocally(
+      username,
+      mediaCount: totalMedia,
+      postCount: allItems.length,
+    );
+  }
+
   void _handleSingleItemDeleted(String username, String deletedId) {
     final currentItems = _loadedItems[username];
     if (currentItems == null || !mounted) return;
+    final nextItems =
+        currentItems.where((item) => item.id != deletedId).toList();
     setState(() {
-      _loadedItems[username] =
-          currentItems.where((item) => item.id != deletedId).toList();
+      _loadedItems[username] = nextItems;
     });
+    _syncLocalMediaCounts(context.read<GalleryViewModel>(), username, nextItems);
   }
 
   /// [JA] カテゴリフィルタ指定時は該当カテゴリの投稿のみ抽出する（削除処理では元の全件を保持）
@@ -293,25 +313,76 @@ class _UserGallerySwipePageState extends State<UserGallerySwipePage> {
                 : null,
             title: isSelectionMode
                 ? Text(l10n.selectedCount(vm.selectedCount))
-                : GestureDetector(
-                    onTap: () => _launchX(username),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Flexible(
-                          child: Text(
-                            '@$username',
-                            overflow: TextOverflow.ellipsis,
-                          ),
+                : Builder(
+                    builder: (context) {
+                      final entry = vm.getUserGistEntry(username);
+                      final loadedAll = _loadedItems[username];
+                      final isFiltered =
+                          widget.categoryFilter != null &&
+                          widget.categoryFilter!.isNotEmpty;
+                      int? displayMediaCount;
+                      int? displayPostCount;
+                      int? displayXMediaCount;
+                      if (loadedAll != null) {
+                        final visible = _visibleItemsFor(loadedAll);
+                        displayMediaCount = visible.fold<int>(
+                          0,
+                          (sum, item) => sum + item.mediaCount,
+                        );
+                        displayPostCount = visible.length;
+                        displayXMediaCount =
+                            isFiltered ? null : entry?.xMediaCount;
+                      } else if (!isFiltered && entry?.mediaCount != null) {
+                        displayMediaCount = entry!.mediaCount;
+                        displayPostCount = entry.postCount ?? 0;
+                        displayXMediaCount = entry.xMediaCount;
+                      }
+                      final summaryText = displayMediaCount != null &&
+                              displayPostCount != null
+                          ? l10n.accountMediaSummary(
+                              displayMediaCount,
+                              displayPostCount,
+                              xMediaCount: displayXMediaCount,
+                            )
+                          : null;
+                      return GestureDetector(
+                        onTap: () => _launchX(username),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    '@$username',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                const SizedBox(width: 4),
+                                const Icon(
+                                  Icons.open_in_new,
+                                  size: 14,
+                                  color: Colors.grey,
+                                ),
+                              ],
+                            ),
+                            if (summaryText != null)
+                              Text(
+                                summaryText,
+                                key: const ValueKey('account_media_summary'),
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: Colors.grey[400],
+                                  fontWeight: FontWeight.normal,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                          ],
                         ),
-                        const SizedBox(width: 4),
-                        const Icon(
-                          Icons.open_in_new,
-                          size: 14,
-                          color: Colors.grey,
-                        ),
-                      ],
-                    ),
+                      );
+                    },
                   ),
             actions: [
               if (isSelectionMode && gistId != null) ...[

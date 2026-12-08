@@ -301,6 +301,9 @@ class GalleryRepository {
         lastMediaUpdatedAt: lastMediaUpdatedAt,
         categories: categories,
         categoryThumbs: categoryThumbs,
+        mediaCount: existingEntry?.mediaCount,
+        postCount: existingEntry?.postCount,
+        xMediaCount: existingEntry?.xMediaCount,
       ).toJson();
     }
 

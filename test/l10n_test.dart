@@ -88,6 +88,11 @@ void main() {
       expect(l10n.noPostsFound, 'ポストが見つかりませんでした');
       expect(l10n.noFavoriteUsersRegistered, 'お気に入りユーザーが登録されていません');
       expect(l10n.deletedCount(3), '3 件を削除しました');
+      expect(l10n.accountMediaSummary(248, 120), '248件 (120投稿)');
+      expect(
+        l10n.accountMediaSummary(248, 120, xMediaCount: 850),
+        '248件 (120 / 850投稿)',
+      );
       expect(l10n.addedToQueue('user1'), 'キューに追加しました: @user1');
       expect(l10n.failedToAddToQueue, 'キューへの追加に失敗しました');
       expect(l10n.deletedUserSuccess('user1'), '@user1 を削除しました');
@@ -289,6 +294,11 @@ void main() {
       expect(l10n.noPostsFound, 'No posts found');
       expect(l10n.noFavoriteUsersRegistered, 'No favorite users registered');
       expect(l10n.deletedCount(3), '3 item(s) deleted');
+      expect(l10n.accountMediaSummary(248, 120), '248 media (120 posts)');
+      expect(
+        l10n.accountMediaSummary(248, 120, xMediaCount: 850),
+        '248 media (120 / 850 posts)',
+      );
       expect(l10n.addedToQueue('user1'), 'Added to fetch queue: @user1');
       expect(l10n.failedToAddToQueue, 'Failed to add to queue');
       expect(l10n.deletedUserSuccess('user1'), 'Deleted user @user1');

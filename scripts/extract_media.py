@@ -91,8 +91,8 @@ async def enable_fast_resource_blocking(context):
 
     await context.route("**/*", _route_handler)
 
-def write_crawl_result(user, tweets_saved, status="ok", pinned_ids=None):
-    """クローラーの取得結果（保存ツイート数・観測した固定ツイートID等）をメタデータファイルに書き出す"""
+def write_crawl_result(user, tweets_saved, status="ok", pinned_ids=None, x_media_count=None):
+    """クローラーの取得結果（保存ツイート数・観測した固定ツイートID・X側総メディア投稿数等）をメタデータファイルに書き出す"""
     try:
         os.makedirs(DATA_DIR, exist_ok=True)
         payload = {
@@ -103,6 +103,8 @@ def write_crawl_result(user, tweets_saved, status="ok", pinned_ids=None):
         }
         if pinned_ids is not None:
             payload["pinned_ids"] = [str(pid) for pid in pinned_ids if pid]
+        if isinstance(x_media_count, int) and x_media_count >= 0:
+            payload["x_media_count"] = x_media_count
         with open(RESULT_FILE, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False, indent=2)
     except Exception as e:
@@ -220,6 +222,48 @@ def apply_resume_state(resume_state, skip_ids):
     return restored_tweets, resumed_ids, resume_cursor
 
 USER_TIMELINE_GRAPHQL_ENDPOINTS = ("/UserTweets", "/UserOriginalsTimeline")
+
+
+def is_user_by_screen_name_graphql_url(url):
+    """X のプロフィールメタデータ GraphQL (UserByScreenName) かどうかを判定する"""
+    if not url or "/i/api/graphql/" not in url:
+        return False
+    base = url.split("?", 1)[0]
+    return base.endswith("/UserByScreenName")
+
+
+def extract_x_media_count_from_user_payload(payload, expected_user=None):
+    """
+    UserByScreenName GraphQL 応答から X 側の総メディア付きポスト数を抽出する。
+    新スキーマ (tweet_counts.media_tweets) と旧スキーマ (legacy.media_count) の両方に対応。
+    """
+    if not isinstance(payload, dict):
+        return None
+    user_res = (payload.get("data") or {}).get("user", {}).get("result")
+    if not isinstance(user_res, dict):
+        return None
+    if expected_user:
+        screen_name = (
+            (user_res.get("core") or {}).get("screen_name")
+            or (user_res.get("legacy") or {}).get("screen_name")
+        )
+        if screen_name and str(screen_name).strip().lower() != str(expected_user).strip().lstrip("@").lower():
+            return None
+    tweet_counts = user_res.get("tweet_counts")
+    raw_val = None
+    if isinstance(tweet_counts, dict) and tweet_counts.get("media_tweets") is not None:
+        raw_val = tweet_counts.get("media_tweets")
+    else:
+        legacy = user_res.get("legacy")
+        if isinstance(legacy, dict) and legacy.get("media_count") is not None:
+            raw_val = legacy.get("media_count")
+    if raw_val is None:
+        return None
+    try:
+        val = int(raw_val)
+        return val if val >= 0 else None
+    except (TypeError, ValueError):
+        return None
 
 def is_user_tweets_graphql_url(url):
     """X のプロフィール投稿 GraphQL エンドポイント (UserTweets / UserOriginalsTimeline) かどうかを判定する"""
@@ -1131,6 +1175,7 @@ async def run():
         tweet_page_cursor = {}
         graphql_records_queue = []
         graphql_mode_active = False
+        observed_x_media_count = None
 
         async def handle_user_tweets_route(route):
             nonlocal injected_resume_cursor
@@ -1148,13 +1193,25 @@ async def run():
             await page.route("**/i/api/graphql/**/User*", handle_user_tweets_route)
 
         async def handle_response(response):
-            nonlocal rate_limit_hit, first_user_tweets_resp_seen, cursor_injection_failed, graphql_mode_active
+            nonlocal rate_limit_hit, first_user_tweets_resp_seen, cursor_injection_failed, graphql_mode_active, observed_x_media_count
             if response.status == 429:
                 # ツイート・プロフィール取得に必須のコア API の 429 のみを対象にする
                 # ViewerBadgeCounts 等の通知バッジAPIやサードパーティの 429 は無視する
                 if is_core_x_rate_limit_url(response.url):
                     print(f"⚠️ X API Rate limit (429) hit on: {response.url.split('?')[0]}")
                     rate_limit_hit = True
+                return
+
+            if is_user_by_screen_name_graphql_url(response.url) and response.status == 200:
+                try:
+                    mc = extract_x_media_count_from_user_payload(
+                        await response.json(),
+                        expected_user=args.user,
+                    )
+                    if mc is not None:
+                        observed_x_media_count = mc
+                except Exception:
+                    pass
                 return
 
             if is_user_tweets_graphql_url(response.url):
@@ -1282,7 +1339,12 @@ async def run():
         if timeline_empty:
             write_tweets_output(new_tweets)
             clear_resume_state(args.user)
-            write_crawl_result(args.user, len(new_tweets), status="empty" if not new_tweets else "ok")
+            write_crawl_result(
+                args.user,
+                len(new_tweets),
+                status="empty" if not new_tweets else "ok",
+                x_media_count=observed_x_media_count,
+            )
             print(f"\n✅ Done: {len(new_tweets)} tweets saved (empty timeline).")
             await browser.close()
             sys.exit(0)
@@ -1567,7 +1629,13 @@ async def run():
             if (args.user and not injected_resume_cursor and total_articles_detected > 0)
             else None
         )
-        write_crawl_result(args.user, len(new_tweets), status="ok", pinned_ids=reported_pinned)
+        write_crawl_result(
+            args.user,
+            len(new_tweets),
+            status="ok",
+            pinned_ids=reported_pinned,
+            x_media_count=observed_x_media_count,
+        )
         print(f"\n✅ Done: {len(new_tweets)} tweets saved.")
 
         await browser.close()

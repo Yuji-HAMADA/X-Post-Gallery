@@ -62,7 +62,8 @@ class UserCardsGrid extends StatelessWidget {
         final userItems = entry.value;
         final thumbItem = selectThumbnailTweetItem(userItems);
         final isPinned = (userPriorities[username] ?? 0) > 0;
-        final hasVideo = (vm.userGistEntries[username]?.hasVideo ?? false) ||
+        final userEntry = vm.getUserGistEntry(username);
+        final hasVideo = (userEntry?.hasVideo ?? false) ||
             userItems.any((i) => i.isVideo);
         return UserCard(
           username: username,
@@ -70,6 +71,7 @@ class UserCardsGrid extends StatelessWidget {
           isFavorite: forceFavorite || favoriteUsers.contains(username),
           isPinned: isPinned,
           isFollowing: vm.isFollowing(username),
+          mediaCount: userEntry?.mediaCount,
           columnCount: columnCount,
           hasVideo: hasVideo,
           onTap: () => onUserTap(username, scopeUsernames),
@@ -88,6 +90,7 @@ class UserCard extends StatelessWidget {
   final bool isFavorite;
   final bool isPinned;
   final bool isFollowing;
+  final int? mediaCount;
   final int? columnCount;
   final bool? hasVideo;
   final VoidCallback onTap;
@@ -101,6 +104,7 @@ class UserCard extends StatelessWidget {
     required this.isFavorite,
     this.isPinned = false,
     this.isFollowing = false,
+    this.mediaCount,
     this.columnCount,
     this.hasVideo,
     required this.onTap,
@@ -198,6 +202,29 @@ class UserCard extends StatelessWidget {
                   Icons.how_to_reg,
                   color: Colors.lightBlueAccent,
                   size: 16,
+                ),
+              ),
+            ),
+          // 右下: ギャラリー内総メディア数バッジ（静止画＋動画の合計枚数）
+          if (mediaCount != null && mediaCount! > 0)
+            Positioned(
+              bottom: 22,
+              right: 2,
+              child: Container(
+                key: ValueKey('media_count_badge_$username'),
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                decoration: BoxDecoration(
+                  color: Colors.black54,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  '$mediaCount',
+                  style: const TextStyle(
+                    fontSize: 10,
+                    color: Colors.white,
+                    fontWeight: FontWeight.w500,
+                    height: 1.1,
+                  ),
                 ),
               ),
             ),

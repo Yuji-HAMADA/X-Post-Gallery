@@ -31,6 +31,11 @@ class TweetItem {
   bool get hasVideo => videoUrls.isNotEmpty;
   String? get videoUrl => videoUrls.isNotEmpty ? videoUrls.first : null;
 
+  /// [JA] このポストに含まれるメディア総数（静止画＋動画）
+  /// [EN] Total number of media items (images + videos) in this post
+  int get mediaCount =>
+      mediaUrls.length >= videoUrls.length ? mediaUrls.length : videoUrls.length;
+
   /// [JA] 新旧2形式のJSONを吸収してデシリアライズ
   /// [EN] Deserializes JSON supporting both legacy and structured schemas
   factory TweetItem.fromJson(Map<String, dynamic> json) {

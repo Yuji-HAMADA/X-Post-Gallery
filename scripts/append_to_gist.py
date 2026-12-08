@@ -404,6 +404,45 @@ def sync_pinned_flags(tweets, observed_pinned_ids):
             updated.append(t)
     return updated, changed
 
+def count_user_media_items(tweets):
+    """ユーザーの全ポストに含まれる総メディア数（静止画＋動画）を算出する"""
+    total = 0
+    for t in tweets or []:
+        if not isinstance(t, dict):
+            continue
+        m_len = len(t.get("media_urls") or [])
+        v_len = len(t.get("video_urls") or [])
+        if v_len == 0 and t.get("video_url"):
+            v_len = 1
+        total += max(m_len, v_len)
+    return total
+
+
+def read_observed_x_media_count(platform, target_user):
+    """抽出スクリプトが書き出した .last_fetch_result*.json から X 側総メディア投稿数 (media_tweets) を読み込む"""
+    if not target_user or normalize_platform(platform) != "x":
+        return None
+    result_file = get_result_file_for_platform(platform)
+    if not os.path.exists(result_file):
+        return None
+    try:
+        with open(result_file, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return None
+        if str(data.get("user") or "").lower() != target_user.lower():
+            return None
+        if data.get("status") not in ("ok", "empty"):
+            return None
+        raw = data.get("x_media_count")
+        if raw is None:
+            return None
+        val = int(raw)
+        return val if val >= 0 else None
+    except Exception:
+        return None
+
+
 def read_observed_pinned_ids(platform, target_user):
     """抽出スクリプトが書き出した .last_fetch_result*.json から現在の固定投稿ID一覧を読み込む"""
     if not target_user:
@@ -992,6 +1031,7 @@ def process_multi_user_append(
     refresh_urls=False,
     initial_gist_cache=None,
     observed_pinned_ids_by_user=None,
+    observed_x_media_counts_by_user=None,
 ):
     user_groups = group_tweets_by_user(new_tweets)
     if observed_pinned_ids_by_user:
@@ -1135,6 +1175,19 @@ def process_multi_user_append(
 
         old_has_video = existing_entry.get("has_video", False) if isinstance(existing_entry, dict) else False
         user_has_video = check_user_has_video(merged) or old_has_video
+        user_post_count = len(merged)
+        user_media_count = count_user_media_items(merged)
+        obs_x_media = (
+            observed_x_media_counts_by_user.get(user.lower())
+            if observed_x_media_counts_by_user
+            else None
+        )
+        old_x_media = (
+            existing_entry.get("x_media_count")
+            if isinstance(existing_entry, dict)
+            else None
+        )
+        user_x_media_count = obs_x_media if obs_x_media is not None else old_x_media
 
         entry_data = {
             "gist_id": final_id,
@@ -1150,6 +1203,17 @@ def process_multi_user_append(
             entry_data["is_candidate"] = True
         if user_has_video:
             entry_data["has_video"] = True
+        if user_media_count > 0:
+            entry_data["media_count"] = user_media_count
+        if user_post_count > 0:
+            entry_data["post_count"] = user_post_count
+        if user_x_media_count is not None:
+            try:
+                xv = int(user_x_media_count)
+                if xv >= 0:
+                    entry_data["x_media_count"] = xv
+            except (TypeError, ValueError):
+                pass
         if isinstance(existing_entry, dict):
             if existing_entry.get("cats"):
                 entry_data["cats"] = list(existing_entry["cats"])
@@ -1192,6 +1256,12 @@ def process_multi_user_append(
                 e_dict["has_video"] = True
             if entry.get("last_media_updated_at"):
                 e_dict["last_media_updated_at"] = int(entry["last_media_updated_at"])
+            if entry.get("media_count"):
+                e_dict["media_count"] = int(entry["media_count"])
+            if entry.get("post_count"):
+                e_dict["post_count"] = int(entry["post_count"])
+            if entry.get("x_media_count") is not None:
+                e_dict["x_media_count"] = int(entry["x_media_count"])
             if entry.get("cats"):
                 e_dict["cats"] = list(entry["cats"])
             if isinstance(entry.get("cat_thumbs"), dict) and entry["cat_thumbs"]:
@@ -1260,7 +1330,7 @@ def merge_master_gist_updates(latest_master_data, updated_master_data, touched_u
             target_key = lat_key or upd_key
             if isinstance(upd_entry, dict):
                 new_entry = dict(upd_entry)
-                # 対象ユーザー自身が並列分類されていた場合も最新側の cats / cat_thumbs を温存
+                # 対象ユーザー自身が並列分類されていた場合も最新側の cats / cat_thumbs / 欠損カウントを温存
                 if isinstance(lat_entry, dict):
                     if not new_entry.get("cats") and lat_entry.get("cats"):
                         new_entry["cats"] = list(lat_entry["cats"])
@@ -1270,6 +1340,9 @@ def merge_master_gist_updates(latest_master_data, updated_master_data, touched_u
                         and lat_entry["cat_thumbs"]
                     ):
                         new_entry["cat_thumbs"] = dict(lat_entry["cat_thumbs"])
+                    for count_key in ("media_count", "post_count", "x_media_count"):
+                        if new_entry.get(count_key) is None and lat_entry.get(count_key) is not None:
+                            new_entry[count_key] = lat_entry[count_key]
                 merged_user_gists[target_key] = new_entry
             else:
                 merged_user_gists[target_key] = upd_entry
@@ -1661,6 +1734,7 @@ def main():
     )
 
     observed_pinned_ids = None
+    observed_x_media_count = None
     if not skip_extract:
         try:
             run_extraction(args, skip_ids_file)
@@ -1669,6 +1743,7 @@ def main():
                 os.unlink(skip_ids_file)
         if args.user:
             observed_pinned_ids = read_observed_pinned_ids(platform, args.user)
+            observed_x_media_count = read_observed_x_media_count(platform, args.user)
 
     new_tweets = parse_tweets_js(platform=platform) if platform in ("instagram", "tiktok") else parse_tweets_js()
     was_unavailable = (
@@ -1734,6 +1809,12 @@ def main():
     }
     initial_master_tweets = list(fresh_master_data.get("tweets", []))
 
+    observed_x_media_map = (
+        {args.user.lower(): observed_x_media_count}
+        if (args.user and observed_x_media_count is not None)
+        else None
+    )
+
     final_output = process_multi_user_append(
         fresh_master_data,
         new_tweets,
@@ -1743,6 +1824,7 @@ def main():
         refresh_urls=refresh_urls,
         initial_gist_cache=prefetched_child_gists,
         observed_pinned_ids_by_user=observed_pinned_map,
+        observed_x_media_counts_by_user=observed_x_media_map,
     )
     output_file = get_master_asset_path_for_platform(platform)
 

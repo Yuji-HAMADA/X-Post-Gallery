@@ -175,6 +175,20 @@ class AppLocalizations {
       isJapanese ? '$count 件選択中' : '$count selected';
   String deletedCount(int count) =>
       isJapanese ? '$count 件を削除しました' : '$count item(s) deleted';
+  String accountMediaSummary(
+    int mediaCount,
+    int postCount, {
+    int? xMediaCount,
+  }) {
+    if (xMediaCount != null) {
+      return isJapanese
+          ? '$mediaCount件 ($postCount / $xMediaCount投稿)'
+          : '$mediaCount media ($postCount / $xMediaCount posts)';
+    }
+    return isJapanese
+        ? '$mediaCount件 ($postCount投稿)'
+        : '$mediaCount media ($postCount posts)';
+  }
 
   // --- Toast Notifications & SnackBars [JA: 通知・スナックバー / EN: Toast Notifications & SnackBars] ---
 

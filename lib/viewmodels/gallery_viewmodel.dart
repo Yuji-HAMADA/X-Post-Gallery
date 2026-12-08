@@ -275,6 +275,33 @@ class GalleryViewModel extends ChangeNotifier {
 
   Map<String, UserGistEntry> _userGistEntries = {};
   Map<String, UserGistEntry> get userGistEntries => _userGistEntries;
+
+  /// [JA] 指定ユーザーの UserGistEntry を大文字・小文字を区別せず取得する
+  /// [EN] Looks up a user's UserGistEntry case-insensitively
+  UserGistEntry? getUserGistEntry(String username) =>
+      _findEntryIgnoreCase(_userGistEntries, username)?.value;
+
+  /// [JA] 子Gist読込・削除時にメモリ上の総メディア数・投稿数を最新化する（Gist書込なし）
+  /// [EN] Updates cached media/post counts in memory when child Gist is loaded or edited
+  void updateUserMediaCountsLocally(
+    String username, {
+    required int mediaCount,
+    required int postCount,
+  }) {
+    final existing = _findEntryIgnoreCase(_userGistEntries, username);
+    if (existing == null) return;
+    if (existing.value.mediaCount == mediaCount &&
+        existing.value.postCount == postCount) {
+      return;
+    }
+    _userGistEntries = Map<String, UserGistEntry>.from(_userGistEntries)
+      ..[existing.key] = existing.value.copyWith(
+        mediaCount: mediaCount,
+        postCount: postCount,
+      );
+    notifyListeners();
+  }
+
   bool isCandidate(String username) =>
       _findEntryIgnoreCase(_userGistEntries, username)?.value.isCandidate ??
       false;

@@ -622,5 +622,79 @@ class TestAppendToGistQueueDefense(unittest.TestCase):
             tweet_ids = {t["username"]: t["id_str"] for t in written["data"]["tweets"]}
             self.assertEqual(tweet_ids, {"alice": "11", "bob": "20", "newcand": "30"})
 
+    def test_extract_x_media_count_and_persist_counts_in_master_gist(self):
+        """UserByScreenName の tweet_counts.media_tweets 抽出と Master Gist への media_count/post_count/x_media_count 保存を検証"""
+        import extract_media
+
+        # 2026 新スキーマ (tweet_counts.media_tweets)
+        payload_new = {
+            "data": {
+                "user": {
+                    "result": {
+                        "core": {"screen_name": "Alice"},
+                        "tweet_counts": {"media_tweets": 850, "tweets": 2000},
+                    }
+                }
+            }
+        }
+        self.assertEqual(
+            extract_media.extract_x_media_count_from_user_payload(payload_new, expected_user="alice"),
+            850,
+        )
+        # 別ユーザーの応答は誤取得しない
+        self.assertIsNone(
+            extract_media.extract_x_media_count_from_user_payload(payload_new, expected_user="bob")
+        )
+
+        # 旧スキーマフォールバック (legacy.media_count)
+        payload_legacy = {
+            "data": {"user": {"result": {"legacy": {"screen_name": "Alice", "media_count": 321}}}}
+        }
+        self.assertEqual(
+            extract_media.extract_x_media_count_from_user_payload(payload_legacy, expected_user="alice"),
+            321,
+        )
+
+        # process_multi_user_append が media_count / post_count / x_media_count を Master Gist に記録すること
+        master_data = {
+            "user_screen_name": "master",
+            "user_gists": {"alice": {"gist_id": "g_alice", "priority_updated_at": 0}},
+            "tweets": [],
+        }
+        prefetched = {
+            "g_alice": {
+                "filename": "data.json",
+                "data": {
+                    "users": {
+                        "alice": {
+                            "tweets": [
+                                {"id_str": "1", "username": "alice", "media_urls": ["https://img/1a.jpg", "https://img/1b.jpg"]},
+                            ]
+                        }
+                    }
+                },
+                "is_modified": False,
+            }
+        }
+        incoming = [
+            {
+                "id_str": "2",
+                "username": "alice",
+                "media_urls": ["https://img/2_thumb.jpg"],
+                "video_urls": ["https://vid/2.mp4"],
+            }
+        ]
+        with patch("append_to_gist.subprocess.run"):
+            res = append_to_gist.process_multi_user_append(
+                master_data,
+                incoming,
+                initial_gist_cache=prefetched,
+                observed_x_media_counts_by_user={"alice": 850},
+            )
+        entry = res["user_gists"]["alice"]
+        self.assertEqual(entry["media_count"], 3)   # 2枚 + 動画1本
+        self.assertEqual(entry["post_count"], 2)    # 2投稿
+        self.assertEqual(entry["x_media_count"], 850)
+
 if __name__ == "__main__":
     unittest.main()

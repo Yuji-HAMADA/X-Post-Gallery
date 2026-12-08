@@ -11,6 +11,9 @@ class UserGistEntry {
   final int lastMediaUpdatedAt;
   final List<String> categories;
   final Map<String, String> categoryThumbs;
+  final int? mediaCount;
+  final int? postCount;
+  final int? xMediaCount;
 
   const UserGistEntry({
     required this.gistId,
@@ -21,7 +24,24 @@ class UserGistEntry {
     this.lastMediaUpdatedAt = 0,
     this.categories = const [],
     this.categoryThumbs = const {},
+    this.mediaCount,
+    this.postCount,
+    this.xMediaCount,
   });
+
+  static int? _parseOptionalCount(dynamic raw) {
+    if (raw == null) return null;
+    if (raw is int) return raw >= 0 ? raw : null;
+    if (raw is num) {
+      final v = raw.toInt();
+      return v >= 0 ? v : null;
+    }
+    if (raw is String) {
+      final v = int.tryParse(raw.trim());
+      return (v != null && v >= 0) ? v : null;
+    }
+    return null;
+  }
 
   static int _parseIntTimestamp(dynamic raw) {
     if (raw is int) return raw;
@@ -70,6 +90,9 @@ class UserGistEntry {
         lastMediaUpdatedAt: _parseIntTimestamp(value['last_media_updated_at']),
         categories: _parseCategories(value['cats']),
         categoryThumbs: _parseCategoryThumbs(value['cat_thumbs']),
+        mediaCount: _parseOptionalCount(value['media_count']),
+        postCount: _parseOptionalCount(value['post_count']),
+        xMediaCount: _parseOptionalCount(value['x_media_count']),
       );
     } else if (value is String) {
       return UserGistEntry(
@@ -100,6 +123,9 @@ class UserGistEntry {
     int? lastMediaUpdatedAt,
     List<String>? categories,
     Map<String, String>? categoryThumbs,
+    int? mediaCount,
+    int? postCount,
+    int? xMediaCount,
   }) {
     return UserGistEntry(
       gistId: gistId ?? this.gistId,
@@ -110,6 +136,9 @@ class UserGistEntry {
       lastMediaUpdatedAt: lastMediaUpdatedAt ?? this.lastMediaUpdatedAt,
       categories: categories ?? this.categories,
       categoryThumbs: categoryThumbs ?? this.categoryThumbs,
+      mediaCount: mediaCount ?? this.mediaCount,
+      postCount: postCount ?? this.postCount,
+      xMediaCount: xMediaCount ?? this.xMediaCount,
     );
   }
 
@@ -122,6 +151,9 @@ class UserGistEntry {
     if (lastMediaUpdatedAt > 0) 'last_media_updated_at': lastMediaUpdatedAt,
     if (categories.isNotEmpty) 'cats': categories,
     if (categoryThumbs.isNotEmpty) 'cat_thumbs': categoryThumbs,
+    if (mediaCount != null && mediaCount! > 0) 'media_count': mediaCount,
+    if (postCount != null && postCount! > 0) 'post_count': postCount,
+    if (xMediaCount != null && xMediaCount! >= 0) 'x_media_count': xMediaCount,
   };
 
   @override
@@ -136,7 +168,10 @@ class UserGistEntry {
           hasVideo == other.hasVideo &&
           lastMediaUpdatedAt == other.lastMediaUpdatedAt &&
           listEquals(categories, other.categories) &&
-          mapEquals(categoryThumbs, other.categoryThumbs);
+          mapEquals(categoryThumbs, other.categoryThumbs) &&
+          mediaCount == other.mediaCount &&
+          postCount == other.postCount &&
+          xMediaCount == other.xMediaCount;
 
   @override
   int get hashCode => Object.hash(
@@ -150,9 +185,12 @@ class UserGistEntry {
         Object.hashAll(
           categoryThumbs.entries.map((e) => Object.hash(e.key, e.value)),
         ),
+        mediaCount,
+        postCount,
+        xMediaCount,
       );
 
   @override
   String toString() =>
-      'UserGistEntry(gistId: $gistId, priorityUpdatedAt: $priorityUpdatedAt, isCandidate: $isCandidate, isUnavailable: $isUnavailable, hasVideo: $hasVideo, lastMediaUpdatedAt: $lastMediaUpdatedAt, categories: $categories, categoryThumbs: $categoryThumbs)';
+      'UserGistEntry(gistId: $gistId, priorityUpdatedAt: $priorityUpdatedAt, isCandidate: $isCandidate, isUnavailable: $isUnavailable, hasVideo: $hasVideo, lastMediaUpdatedAt: $lastMediaUpdatedAt, categories: $categories, categoryThumbs: $categoryThumbs, mediaCount: $mediaCount, postCount: $postCount, xMediaCount: $xMediaCount)';
 }
