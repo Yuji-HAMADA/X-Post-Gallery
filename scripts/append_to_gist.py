@@ -573,6 +573,44 @@ def mark_user_unavailable(master_gist_id, username, platform="x"):
     print(f"🚫 Marked @{canonical_user} as is_unavailable=True in Master Gist.")
     return True
 
+def get_latest_tweet_timestamp_ms(tweets):
+    """ツイート一覧のうち最新の投稿時刻 (epoch ms) を返す（取得不能時は 0）"""
+    latest = 0
+    for t in (tweets or []):
+        ts = int(get_tweet_sort_key(t) or 0)
+        if ts > latest:
+            latest = ts
+    return latest
+
+
+def detect_master_child_drift(master_data, username, child_tweets):
+    """
+    Master Gist の代表ポストと子 Gist の実データ (child_tweets) にズレ
+    （過去 409 等で子 Gist には新しい投稿があるのに Master Gist だけ古いまま）があるかを判定する。
+    """
+    if not isinstance(master_data, dict) or not username or not child_tweets:
+        return False
+
+    canon, _ = find_user_gist_entry(master_data.get("user_gists", {}), username)
+    if not canon:
+        return False
+
+    desired_master = build_master_thumbnail_entry(canon, child_tweets)
+    if not desired_master:
+        return False
+
+    current_master = next(
+        (t for t in (master_data.get("tweets") or []) if extract_username(t).lower() == canon.lower()),
+        None,
+    )
+    if current_master is None:
+        return True
+
+    latest_child_ts = get_latest_tweet_timestamp_ms(child_tweets)
+    current_master_ts = int(get_tweet_sort_key(current_master) or 0)
+    return latest_child_ts > current_master_ts
+
+
 def has_master_tweets_changed(initial_tweets, new_tweets, target_user):
     """
     MASTER_GIST 内の対象ユーザーの最新サムネイル（id_str または created_at）に変更があるかを判定する。
@@ -1115,6 +1153,7 @@ def process_multi_user_append(
             else False
         )
         pin_only_update = False
+        master_newer_tweet_drifted = False
 
         if from_scratch:
             # 既存データを削除して取得データで丸ごと置き換え
@@ -1142,8 +1181,13 @@ def process_multi_user_append(
                 or current_master.get("media_urls") != desired_master.get("media_urls")
                 or bool(current_master.get("is_pinned", False)) != bool(desired_master.get("is_pinned", False))
             )
-            # 新規投稿0件・ピン状態変化なし・URLリフレッシュなし・取得不可解除なしなら無変更としてスキップ
-            if merged == existing and not was_unavailable and (
+            latest_child_ts = get_latest_tweet_timestamp_ms(merged)
+            current_master_ts = int(get_tweet_sort_key(current_master) or 0) if current_master else 0
+            master_newer_tweet_drifted = bool(desired_master) and (
+                current_master is None or latest_child_ts > current_master_ts
+            )
+            # 新規投稿0件・ピン状態変化なし・URLリフレッシュなし・取得不可解除なし・Masterズレなしなら無変更としてスキップ
+            if merged == existing and not was_unavailable and not master_newer_tweet_drifted and (
                 (len(tweets) == 0 and not pin_changed) or not master_thumb_differs
             ):
                 continue
@@ -1202,9 +1246,17 @@ def process_multi_user_append(
             "priority_updated_at": user_priority,
         }
         if pin_only_update:
-            # 0件保存（ピン変更・取得不可解除のみ）では last_media_updated_at を新規時刻へ進めない
+            # 0件保存（ピン変更・取得不可解除）では現在時刻を捏造しない。
+            # ただし子 Gist に Master より新しい投稿が存在するズレ修復時のみ、
+            # 既存の last_media_updated_at を子 Gist 最新投稿時刻まで引き上げる。
             if old_last_media_updated_at:
-                entry_data["last_media_updated_at"] = old_last_media_updated_at
+                if master_newer_tweet_drifted:
+                    latest_merged_ts = get_latest_tweet_timestamp_ms(merged)
+                    entry_data["last_media_updated_at"] = max(
+                        int(old_last_media_updated_at), latest_merged_ts
+                    )
+                else:
+                    entry_data["last_media_updated_at"] = old_last_media_updated_at
         else:
             entry_data["last_media_updated_at"] = now_ms
         if user_is_candidate:
@@ -1848,16 +1900,27 @@ def main():
     if args.user and observed_pinned_ids is not None and prefetched_existing_tweets is not None:
         _, pin_would_change = sync_pinned_flags(prefetched_existing_tweets, observed_pinned_ids)
 
-    # 0件保存時は、事前取得済みの既存データと照合してピン変更・取得不可解除のいずれも不要なら即座に終了（無駄な Master/Queue Gist 再フェッチを削減）
+    master_drift_detected = bool(
+        args.user
+        and prefetched_existing_tweets
+        and detect_master_child_drift(full_data, args.user, prefetched_existing_tweets)
+    )
+    if master_drift_detected and not new_tweets and not args.from_scratch:
+        print(
+            f"🔧 Detected Master Gist drift for @{args.user} "
+            f"(stale thumbnail or last_media_updated_at). Syncing from child Gist..."
+        )
+
+    # 0件保存時は、事前取得済みの既存データと照合してピン変更・取得不可解除・Masterズレ修復のいずれも不要なら即座に終了
     if not new_tweets and not args.from_scratch:
-        if not args.user or (not pin_would_change and not was_unavailable):
+        if not args.user or (not pin_would_change and not was_unavailable and not master_drift_detected):
             print("✅ No new tweets.")
             write_fetch_result(args.user, 0, status="no_new_tweets")
             sys.exit(0)
 
     observed_pinned_map = (
         {args.user.lower(): observed_pinned_ids}
-        if (args.user and (observed_pinned_ids is not None or was_unavailable))
+        if (args.user and (observed_pinned_ids is not None or was_unavailable or master_drift_detected))
         else None
     )
 

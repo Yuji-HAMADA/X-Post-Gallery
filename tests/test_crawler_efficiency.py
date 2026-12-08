@@ -252,6 +252,69 @@ class TestCrawlerEfficiency(unittest.TestCase):
                 unavail_lines = [line.strip() for line in f if line.strip()]
             self.assertEqual(unavail_lines, ["anotherdead", "deaduser"])
 
+    def test_detect_and_repair_master_child_drift_on_zero_new_tweets(self):
+        """0件保存でも子GistとMaster Gistのズレ（古いサムネイル・last_media_updated_at）を自動修復すること"""
+        old_tweet = {
+            "id_str": "100",
+            "username": "sample_user",
+            "created_at": "2026-12-05 22:53:36 JST",
+            "media_urls": ["https://img/old.jpg"],
+        }
+        new_tweet = {
+            "id_str": "200",
+            "username": "sample_user",
+            "created_at": "2026-12-07 22:39:59 JST",
+            "media_urls": ["https://img/new.jpg"],
+        }
+        old_ts_ms = int(atg.get_tweet_sort_key({"created_at": "2026-12-06 05:59:58 JST"}))
+        new_ts_ms = int(atg.get_tweet_sort_key(new_tweet))
+
+        master_data = {
+            "user_screen_name": "Master",
+            "user_gists": {
+                "sample_user": {
+                    "gist_id": "child_1",
+                    "priority_updated_at": 0,
+                    "last_media_updated_at": old_ts_ms,
+                }
+            },
+            "tweets": [old_tweet],
+        }
+        child_tweets = [new_tweet, old_tweet]
+
+        # ズレ検知が True になること
+        self.assertTrue(
+            atg.detect_master_child_drift(master_data, "sample_user", child_tweets)
+        )
+
+        prefetched = {
+            "child_1": {
+                "filename": "data.json",
+                "data": {"users": {"sample_user": {"tweets": child_tweets}}},
+                "is_modified": False,
+            }
+        }
+        with patch("append_to_gist.subprocess.run") as mock_run:
+            result = atg.process_multi_user_append(
+                master_data,
+                [],
+                initial_gist_cache=prefetched,
+                observed_pinned_ids_by_user={"sample_user": None},
+            )
+
+        # 子 Gist は変更されないこと（無駄な PATCH なし）
+        mock_run.assert_not_called()
+        # Master Gist の代表サムネイルと last_media_updated_at が子 Gist の最新投稿時刻へ同期されること
+        self.assertEqual(result["tweets"][0]["id_str"], "200")
+        self.assertEqual(
+            result["user_gists"]["sample_user"]["last_media_updated_at"],
+            new_ts_ms,
+        )
+        # 修復後はズレ検知が False になること
+        self.assertFalse(
+            atg.detect_master_child_drift(result, "sample_user", child_tweets)
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
