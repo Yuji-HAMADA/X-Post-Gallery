@@ -234,9 +234,9 @@ class GalleryViewModel extends ChangeNotifier {
   Map<String, int> _userPriorities = {};
   Map<String, int> get userPriorities => _userPriorities;
 
-  /// [JA] お気に入りタップで Candidate 属性をローカル解除したが Master Gist へ未反映の変更があるか
-  /// [EN] Whether any local Candidate->Favorite promotions are pending a batched Master Gist save
-  bool _hasPendingCandidateMasterUpdate = false;
+  /// [JA] お気に入りタップで Candidate 属性をローカル解除したが Master Gist へ未反映のユーザー名集合（小文字）
+  /// [EN] Lowercased usernames with local Candidate->Favorite promotions pending a batched Master Gist save
+  Set<String> _pendingCandidatePromotions = {};
 
   /// [JA] 現在ピン留め中のアカウント一覧（favorites.json 同期用）
   /// [EN] List of currently pinned accounts (synced via favorites.json)
@@ -336,7 +336,7 @@ class GalleryViewModel extends ChangeNotifier {
     _userGistEntries = Map<String, UserGistEntry>.from(_userGistEntries)
       ..[existing.key] = existing.value.copyWith(isUnavailable: false);
     notifyListeners();
-    return await _saveMasterGist();
+    return await _saveMasterGist(touchedUsers: {existing.key});
   }
 
   String _errorMessage = '';
@@ -525,7 +525,7 @@ class GalleryViewModel extends ChangeNotifier {
       _userName = data.userName;
       _userGists = data.userGists;
       _userGistEntries = data.userGistEntries;
-      _hasPendingCandidateMasterUpdate = false;
+      _pendingCandidatePromotions = {};
 
       // ピン留めは SharedPreferences + favorites.json を正とする。
       // ローカル未保存の初回のみマスターGistの priority_updated_at > 0 を自動移行する。
@@ -900,20 +900,20 @@ class GalleryViewModel extends ChangeNotifier {
     }
 
     final lowerFavs = _favoriteUsers.map((u) => u.toLowerCase()).toSet();
-    bool modified = false;
+    final clearedUsers = <String>{};
     final updatedEntries = Map<String, UserGistEntry>.from(_userGistEntries);
 
     for (final entry in _userGistEntries.entries) {
       if (entry.value.isCandidate && lowerFavs.contains(entry.key.toLowerCase())) {
         updatedEntries[entry.key] = entry.value.copyWith(isCandidate: false);
-        modified = true;
+        clearedUsers.add(entry.key);
       }
     }
 
-    if (modified) {
+    if (clearedUsers.isNotEmpty) {
       _userGistEntries = updatedEntries;
       try {
-        return await _saveMasterGist();
+        return await _saveMasterGist(touchedUsers: clearedUsers);
       } catch (e) {
         debugPrint('cleanupCandidateFlagsForFavorites save error: $e');
         return false;
@@ -925,11 +925,14 @@ class GalleryViewModel extends ChangeNotifier {
   /// [JA] お気に入りタップで保留されていた Candidate 解除を Master Gist へ一括反映する
   /// [EN] Flushes deferred Candidate->Favorite promotions to Master Gist in a single batch
   Future<void> _flushPendingCandidateMasterUpdate() async {
-    if (!_hasPendingCandidateMasterUpdate) return;
+    if (_pendingCandidatePromotions.isEmpty) return;
+    final pending = Set<String>.from(_pendingCandidatePromotions);
     try {
-      final saved = await _saveMasterGist();
+      final saved = await _saveMasterGist(touchedUsers: pending);
       if (saved) {
-        _hasPendingCandidateMasterUpdate = false;
+        _pendingCandidatePromotions = Set<String>.from(
+          _pendingCandidatePromotions,
+        )..removeAll(pending);
       }
     } catch (e) {
       debugPrint('_flushPendingCandidateMasterUpdate save master gist error: $e');
@@ -977,7 +980,7 @@ class GalleryViewModel extends ChangeNotifier {
 
       _userGistEntries = updatedEntries;
       _userGists = updatedUserGists;
-      _hasPendingCandidateMasterUpdate = true;
+      _pendingCandidatePromotions = {..._pendingCandidatePromotions, lower};
     }
 
     notifyListeners();
@@ -1141,7 +1144,11 @@ class GalleryViewModel extends ChangeNotifier {
               ..insert(0, nextThumb);
           }
           notifyListeners();
-          await _saveMasterGist();
+          await _saveMasterGist(
+            touchedUsers: {username},
+            updateThumbForTouched: masterThumbChanged,
+            updateCatsForTouched: masterCatsChanged,
+          );
         }
       }
     }
@@ -1260,8 +1267,15 @@ class GalleryViewModel extends ChangeNotifier {
     }
   }
 
-  /// マスターGistの最新状態をGitHubに保存してキャッシュをクリアする
-  Future<bool> _saveMasterGist() async {
+  /// [JA] マスターGistの最新状態を書き込み直前に再取得し、アプリ側で変更した差分だけをマージして保存する。
+  ///      並列稼働中のクローラー・分類器が書き込んだ last_media_updated_at / cats / 新規候補アカウント / 最新サムネイルの巻き戻りを防ぐ。
+  /// [EN] Re-fetches latest remote Master Gist before writing and merges only app-side diffs to prevent rolling back crawler/classifier updates.
+  Future<bool> _saveMasterGist({
+    Set<String> touchedUsers = const {},
+    Set<String> removedUsers = const {},
+    bool updateThumbForTouched = false,
+    bool updateCatsForTouched = false,
+  }) async {
     String masterGistId = defaultMasterGistId;
     if (masterGistId.isEmpty) {
       masterGistId = await _repository.getSavedGistId() ?? '';
@@ -1273,13 +1287,144 @@ class GalleryViewModel extends ChangeNotifier {
     }
 
     try {
+      var itemsToSave = _items;
+      var userNameToSave = _userName;
+      var userGistsToSave = _userGists;
+      var userPrioritiesToSave = _userPriorities;
+      var userGistEntriesToSave = _userGistEntries;
+      var mergedWithRemote = false;
+
+      if (touchedUsers.isNotEmpty || removedUsers.isNotEmpty) {
+        try {
+          final remote = await _repository.fetchGalleryData(masterGistId);
+          if (remote.userGists.isNotEmpty || remote.items.isNotEmpty) {
+            final mergedItems = List<TweetItem>.from(remote.items);
+            final mergedUserGists = Map<String, String>.from(remote.userGists);
+            final mergedEntries = Map<String, UserGistEntry>.from(
+              remote.userGistEntries,
+            );
+            final mergedPriorities = Map<String, int>.from(
+              remote.userPriorities,
+            );
+
+            // 1. 削除対象ユーザーを最新マスターから除去
+            final removedLowers = removedUsers
+                .map((u) => u.trim().toLowerCase())
+                .where((u) => u.isNotEmpty)
+                .toSet();
+            if (removedLowers.isNotEmpty) {
+              mergedUserGists.removeWhere(
+                (k, _) => removedLowers.contains(k.toLowerCase()),
+              );
+              mergedEntries.removeWhere(
+                (k, _) => removedLowers.contains(k.toLowerCase()),
+              );
+              mergedPriorities.removeWhere(
+                (k, _) => removedLowers.contains(k.toLowerCase()),
+              );
+              mergedItems.removeWhere((item) {
+                final u = item.extractedUsername?.toLowerCase();
+                return u != null && removedLowers.contains(u);
+              });
+            }
+
+            // 2. 変更対象ユーザーの差分だけを最新マスターへ安全マージ
+            final touchedLowers = touchedUsers
+                .map((u) => u.trim().toLowerCase())
+                .where((u) => u.isNotEmpty && !removedLowers.contains(u))
+                .toSet();
+            for (final uLower in touchedLowers) {
+              final localPair = _findEntryIgnoreCase(_userGistEntries, uLower);
+              if (localPair != null) {
+                final remotePair = _findEntryIgnoreCase(mergedEntries, uLower);
+                final targetKey = remotePair?.key ?? localPair.key;
+                final localEntry = localPair.value;
+                final remoteEntry = remotePair?.value;
+
+                final mergedEntry = remoteEntry == null
+                    ? localEntry
+                    : UserGistEntry(
+                        gistId: remoteEntry.gistId.isNotEmpty
+                            ? remoteEntry.gistId
+                            : localEntry.gistId,
+                        priorityUpdatedAt: remoteEntry.priorityUpdatedAt,
+                        isCandidate: localEntry.isCandidate,
+                        isUnavailable: localEntry.isUnavailable,
+                        hasVideo: remoteEntry.hasVideo || localEntry.hasVideo,
+                        lastMediaUpdatedAt:
+                            remoteEntry.lastMediaUpdatedAt >=
+                                    localEntry.lastMediaUpdatedAt
+                                ? remoteEntry.lastMediaUpdatedAt
+                                : localEntry.lastMediaUpdatedAt,
+                        categories: updateCatsForTouched
+                            ? localEntry.categories
+                            : (remoteEntry.categories.isNotEmpty
+                                ? remoteEntry.categories
+                                : localEntry.categories),
+                        categoryThumbs: updateCatsForTouched
+                            ? localEntry.categoryThumbs
+                            : (remoteEntry.categoryThumbs.isNotEmpty
+                                ? remoteEntry.categoryThumbs
+                                : localEntry.categoryThumbs),
+                        mediaCount: updateThumbForTouched
+                            ? localEntry.mediaCount
+                            : (remoteEntry.lastMediaUpdatedAt >
+                                    localEntry.lastMediaUpdatedAt
+                                ? (remoteEntry.mediaCount ??
+                                    localEntry.mediaCount)
+                                : (localEntry.mediaCount ??
+                                    remoteEntry.mediaCount)),
+                        postCount: updateThumbForTouched
+                            ? localEntry.postCount
+                            : (remoteEntry.lastMediaUpdatedAt >
+                                    localEntry.lastMediaUpdatedAt
+                                ? (remoteEntry.postCount ??
+                                    localEntry.postCount)
+                                : (localEntry.postCount ??
+                                    remoteEntry.postCount)),
+                        xMediaCount:
+                            remoteEntry.xMediaCount ?? localEntry.xMediaCount,
+                      );
+
+                mergedEntries[targetKey] = mergedEntry;
+                mergedUserGists[targetKey] = mergedEntry.gistId;
+                mergedPriorities[targetKey] = mergedEntry.priorityUpdatedAt;
+              }
+
+              if (updateThumbForTouched) {
+                final localThumb = _items
+                    .where((t) => t.extractedUsername?.toLowerCase() == uLower)
+                    .firstOrNull;
+                mergedItems.removeWhere(
+                  (t) => t.extractedUsername?.toLowerCase() == uLower,
+                );
+                if (localThumb != null) {
+                  mergedItems.insert(0, localThumb);
+                }
+              }
+            }
+
+            itemsToSave = mergedItems;
+            userNameToSave = remote.userName.isNotEmpty
+                ? remote.userName
+                : _userName;
+            userGistsToSave = mergedUserGists;
+            userPrioritiesToSave = mergedPriorities;
+            userGistEntriesToSave = mergedEntries;
+            mergedWithRemote = true;
+          }
+        } catch (e) {
+          debugPrint('_saveMasterGist remote re-fetch skipped (using local): $e');
+        }
+      }
+
       final filename = _repository.lastGistFilename ?? 'data.json';
       final jsonStr = _repository.buildMasterGistJson(
-        _items,
-        userName: _userName,
-        userGists: _userGists,
-        userPriorities: _userPriorities,
-        userGistEntries: _userGistEntries,
+        itemsToSave,
+        userName: userNameToSave,
+        userGists: userGistsToSave,
+        userPriorities: userPrioritiesToSave,
+        userGistEntries: userGistEntriesToSave,
       );
       final success = await _githubService.updateGistFile(
         gistId: masterGistId,
@@ -1287,6 +1432,13 @@ class GalleryViewModel extends ChangeNotifier {
         content: jsonStr,
       );
       if (success) {
+        if (mergedWithRemote) {
+          _items = itemsToSave;
+          _userName = userNameToSave;
+          _userGists = userGistsToSave;
+          _userGistEntries = userGistEntriesToSave;
+          notifyListeners();
+        }
         await _repository.clearCache();
       } else {
         _errorMessage = _githubService.lastErrorMessage.isNotEmpty
@@ -1351,7 +1503,7 @@ class GalleryViewModel extends ChangeNotifier {
     );
     await _repository.saveUserPriorities(_userPriorities);
     notifyListeners();
-    return await _saveMasterGist();
+    return await _saveMasterGist(touchedUsers: {username});
   }
 
   /// [JA] 全ポスト削除後にマスターGistからユーザーを除去する
@@ -1373,7 +1525,7 @@ class GalleryViewModel extends ChangeNotifier {
     }).toList();
     await _repository.saveUserPriorities(_userPriorities);
     notifyListeners();
-    return await _saveMasterGist();
+    return await _saveMasterGist(removedUsers: {username});
   }
 
   /// [JA] スクロール位置の保存・復元

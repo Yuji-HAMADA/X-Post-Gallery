@@ -1,6 +1,9 @@
+import 'dart:convert';
+
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:x_post_gallery/models/tweet_item.dart';
 import 'package:x_post_gallery/models/user_gist_entry.dart';
 import 'package:x_post_gallery/services/gallery_repository.dart';
 import 'package:x_post_gallery/services/github_service.dart';
@@ -169,11 +172,101 @@ void main() {
       expect(github.lastUpdatedContent, isNotNull);
       expect(github.lastUpdatedContent!.contains('"is_candidate":true'), isFalse);
     });
+
+    test('_saveMasterGist re-fetches remote Master Gist and preserves concurrent crawler last_media_updated_at, cats, thumbnails, and new users', () async {
+      final repo = _MockRepoForCandidateTest();
+      final github = _MockGitHubServiceForCandidateTest();
+      final vm = GalleryViewModel(repository: repo, githubService: github);
+
+      // 1. アプリ起動時に古い Master Gist (12/06) を読み込み
+      await vm.loadGallery('master_123');
+      expect(vm.isCandidate('cand_user'), isTrue);
+
+      // 2. アプリ起動後、バックグラウンドでクローラーと分類器がリモート Master Gist を更新:
+      //    - reg_user の last_media_updated_at が 12/08 へ進み、新サムネイル & cats & x_media_count が付与
+      //    - 新規ユーザー new_crawled_user が追加
+      repo.remoteOverride = GalleryData(
+        userName: 'test_owner',
+        items: const [
+          TweetItem(
+            id: '2130053950674174428',
+            username: 'reg_user',
+            fullText: '',
+            createdAt: '2026-12-08 06:36:50 JST',
+            mediaUrls: ['https://example.com/fresh_1208.jpg'],
+          ),
+          TweetItem(
+            id: '999',
+            username: 'new_crawled_user',
+            fullText: '',
+            createdAt: '2026-12-08 07:00:00 JST',
+            mediaUrls: ['https://example.com/new.jpg'],
+          ),
+        ],
+        userGists: {
+          'cand_user': 'gist_cand',
+          'reg_user': 'gist_reg',
+          'new_crawled_user': 'gist_new',
+        },
+        userPriorities: const {
+          'cand_user': 0,
+          'reg_user': 0,
+          'new_crawled_user': 0,
+        },
+        userGistEntries: const {
+          'cand_user': UserGistEntry(
+            gistId: 'gist_cand',
+            priorityUpdatedAt: 0,
+            isCandidate: true,
+            lastMediaUpdatedAt: 1796544555932,
+          ),
+          'reg_user': UserGistEntry(
+            gistId: 'gist_reg',
+            priorityUpdatedAt: 0,
+            isCandidate: false,
+            lastMediaUpdatedAt: 1796684013000, // 12/08 07:53 JST
+            categories: ['real'],
+            categoryThumbs: {'real': 'https://example.com/fresh_1208.jpg'},
+            mediaCount: 828,
+            postCount: 500,
+            xMediaCount: 1200,
+          ),
+          'new_crawled_user': UserGistEntry(
+            gistId: 'gist_new',
+            priorityUpdatedAt: 0,
+            isCandidate: true,
+          ),
+        },
+      );
+
+      // 3. アプリ側で cand_user をお気に入り → Upload 実行
+      await vm.toggleFavorite('cand_user');
+      github.updatedFiles.clear();
+      await vm.saveFavoritesToGist();
+
+      final savedJson = json.decode(github.updatedFiles['data.json']!) as Map<String, dynamic>;
+      final savedUg = savedJson['user_gists'] as Map<String, dynamic>;
+
+      // cand_user の is_candidate 解除は反映されていること
+      expect(savedUg['cand_user']['is_candidate'], isNull);
+      // クローラーが更新した reg_user の last_media_updated_at・cats・件数・新サムネイルが巻き戻らないこと
+      expect(savedUg['reg_user']['last_media_updated_at'], 1796684013000);
+      expect(savedUg['reg_user']['cats'], ['real']);
+      expect(savedUg['reg_user']['media_count'], 828);
+      expect(savedUg['reg_user']['x_media_count'], 1200);
+      // 並列追加された new_crawled_user が消えないこと
+      expect(savedUg.containsKey('new_crawled_user'), isTrue);
+      final savedTweetIds = (savedJson['tweets'] as List)
+          .map((t) => (t as Map<String, dynamic>)['id_str'])
+          .toSet();
+      expect(savedTweetIds, containsAll(['2130053950674174428', '999']));
+    });
   });
 }
 
 class _MockRepoForCandidateTest extends GalleryRepository {
   final Set<String> _favs;
+  GalleryData? remoteOverride;
   _MockRepoForCandidateTest({Set<String>? initialFavorites})
       : _favs = initialFavorites ?? {};
 
@@ -185,6 +278,7 @@ class _MockRepoForCandidateTest extends GalleryRepository {
 
   @override
   Future<GalleryData> fetchGalleryData(String gistId, {String? remoteUpdatedAt}) async {
+    if (remoteOverride != null) return remoteOverride!;
     return GalleryData(
       userName: 'test_owner',
       items: [],
