@@ -580,6 +580,13 @@ process_slot() {
       exit 41
     fi
 
+    # GitHub API 認証エラー (HTTP 401 / exit 45) 検知
+    if [ $EXIT_CODE -eq 45 ]; then
+      echo "🚨 [$(date '+%Y-%m-%d %H:%M:%S')] GitHub API authentication failed (HTTP 401 / exit 45). Check GH_TOKEN/GITHUB_TOKEN in .env or shell environment. Stopping execution immediately." >&2
+      rm -f "$BATCH_SKIPS_FILE" "$MASTER_TIMESTAMPS_FILE" "$UNAVAILABLE_USERS_FILE"
+      exit 45
+    fi
+
     # エラー時のハンドリング
     if [ $EXIT_CODE -ne 0 ]; then
       if [ $EXIT_CODE -eq 44 ]; then

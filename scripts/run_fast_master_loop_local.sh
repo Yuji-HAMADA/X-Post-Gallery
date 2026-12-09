@@ -232,6 +232,9 @@ handle_step_exit() {
   if [[ "$rc" -eq 41 ]]; then
     echo "🚨 [$(date '+%Y-%m-%d %H:%M:%S')] Auth session expired for $PLATFORM_LABEL in $step_name (exit 41). Stopping fast master loop immediately." >&2
     exit 41
+  elif [[ "$rc" -eq 45 ]]; then
+    echo "🚨 [$(date '+%Y-%m-%d %H:%M:%S')] GitHub API authentication failed (HTTP 401 / exit 45) in $step_name. Check GH_TOKEN/GITHUB_TOKEN in .env or shell environment. Stopping fast master loop immediately." >&2
+    exit 45
   elif [[ "$rc" -eq 42 ]]; then
     echo "🚨 [$(date '+%Y-%m-%d %H:%M:%S')] Rate limit detected in $step_name (exit 42). Waiting ${RATE_LIMIT_WAIT}s..."
     sleep "$RATE_LIMIT_WAIT"

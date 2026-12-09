@@ -122,6 +122,61 @@ class TestMasterLoopScript(unittest.TestCase):
                 lines = [line.strip() for line in f if line.strip()]
             self.assertEqual(lines, ["run_expand_timeline_local.sh:41"])
 
+    def test_github_auth_error_exit_45_stops_master_loop_immediately(self):
+        """Step 1 または Step 2 が GitHub API 認証エラー (exit 45) を返したら即座にループを停止すること"""
+        # Step 1 で exit 45 -> Step 2/3 へ進まず終了
+        with tempfile.TemporaryDirectory() as tmpdir:
+            script_path, log_path = self._setup_stub_project(tmpdir)
+            expand_stub = os.path.join(tmpdir, "scripts", "run_expand_timeline_local.sh")
+            with open(expand_stub, "w", encoding="utf-8") as f:
+                f.write(f'#!/bin/bash\necho "run_expand_timeline_local.sh:45" >> "{log_path}"\nexit 45\n')
+            os.chmod(expand_stub, os.stat(expand_stub).st_mode | stat.S_IXUSR)
+
+            res = subprocess.run(
+                ["bash", script_path, "--max-cycles", "3"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(res.returncode, 45)
+            self.assertIn("GitHub API authentication failed", res.stderr)
+            with open(log_path, "r", encoding="utf-8") as f:
+                lines = [line.strip() for line in f if line.strip()]
+            self.assertEqual(lines, ["run_expand_timeline_local.sh:45"])
+
+        # Step 2 で exit 45 -> Step 3 へ進まず終了
+        with tempfile.TemporaryDirectory() as tmpdir:
+            script_path, log_path = self._setup_stub_project(tmpdir)
+            sched_stub = os.path.join(tmpdir, "scripts", "run_scheduled_fetch_local.sh")
+            with open(sched_stub, "w", encoding="utf-8") as f:
+                f.write(f'#!/bin/bash\necho "run_scheduled_fetch_local.sh:45" >> "{log_path}"\nexit 45\n')
+            os.chmod(sched_stub, os.stat(sched_stub).st_mode | stat.S_IXUSR)
+
+            res = subprocess.run(
+                ["bash", script_path, "--max-cycles", "3"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(res.returncode, 45)
+            self.assertIn("GitHub API authentication failed", res.stderr)
+            with open(log_path, "r", encoding="utf-8") as f:
+                lines = [line.strip() for line in f if line.strip()]
+            self.assertEqual(len(lines), 2)
+            self.assertTrue(lines[0].startswith("run_expand_timeline_local.sh:"))
+            self.assertEqual(lines[1], "run_scheduled_fetch_local.sh:45")
+
+    def test_fetch_master_data_fast_fails_on_http_401(self):
+        """fetch_master_data が HTTP 401 時に {} へ握りつぶさず専用コード 45 で即終了すること"""
+        err_401 = subprocess.CalledProcessError(
+            1, ["gh", "api", "gists/master1"], stderr="gh: Bad credentials (HTTP 401)"
+        )
+        with patch.object(etc.subprocess, "run", side_effect=err_401) as mock_run:
+            with self.assertRaises(SystemExit) as cm:
+                etc.fetch_master_data("master1")
+        self.assertEqual(cm.exception.code, 45)
+        self.assertEqual(mock_run.call_count, 1)
+
     def test_detect_timeline_auth_error_catches_instagram_root_login_form(self):
         """Instagram ルートURL上のログイン画面を認証切れとして検知し、正常フィードは誤検知しないこと"""
         login_page = MagicMock()

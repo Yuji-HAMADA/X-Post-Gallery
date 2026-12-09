@@ -111,6 +111,10 @@ while true; do
     echo "🚨 [$(date '+%Y-%m-%d %H:%M:%S')] Auth session expired for $PLATFORM_LABEL (exit 41). Stopping master loop immediately." >&2
     exit 41
   fi
+  if [[ "$STEP1_RC" -eq 45 ]]; then
+    echo "🚨 [$(date '+%Y-%m-%d %H:%M:%S')] GitHub API authentication failed (HTTP 401 / exit 45). Check GH_TOKEN/GITHUB_TOKEN in .env or shell environment. Stopping master loop immediately." >&2
+    exit 45
+  fi
   if [[ "$STOP_REQUESTED" -eq 1 ]]; then
     echo "🛑 Master loop stopped cleanly."
     exit 0
@@ -125,6 +129,10 @@ while true; do
   if [[ "$STEP2_RC" -eq 41 ]]; then
     echo "🚨 [$(date '+%Y-%m-%d %H:%M:%S')] Auth session expired for $PLATFORM_LABEL (exit 41). Stopping master loop immediately." >&2
     exit 41
+  fi
+  if [[ "$STEP2_RC" -eq 45 ]]; then
+    echo "🚨 [$(date '+%Y-%m-%d %H:%M:%S')] GitHub API authentication failed (HTTP 401 / exit 45). Check GH_TOKEN/GITHUB_TOKEN in .env or shell environment. Stopping master loop immediately." >&2
+    exit 45
   fi
   if [[ "$STOP_REQUESTED" -eq 1 ]]; then
     echo "🛑 Master loop stopped cleanly."

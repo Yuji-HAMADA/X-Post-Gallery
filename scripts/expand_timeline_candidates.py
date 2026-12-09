@@ -24,7 +24,12 @@ import time
 from playwright.async_api import async_playwright
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-from append_to_gist import count_pending_master_updates, flush_pending_master_updates
+from append_to_gist import (
+    GITHUB_AUTH_EXIT_CODE,
+    count_pending_master_updates,
+    flush_pending_master_updates,
+    is_github_auth_error,
+)
 from extract_media import AUTH_PATH, DATA_DIR, dismiss_modals, enable_fast_resource_blocking, wait_for_timeline
 from extract_instagram_media import AUTH_PATH as IG_AUTH_PATH, extract_posts_from_payload as extract_ig_posts_from_payload
 from extract_tiktok_media import (
@@ -152,7 +157,16 @@ def fetch_master_data(gist_id):
                 data = json.loads(dl.stdout.strip())
                 if data:
                     break
-    except Exception:
+    except Exception as e:
+        err_stderr = (getattr(e, "stderr", None) or "").strip()
+        if is_github_auth_error(err_stderr):
+            print(
+                f"🚨 GitHub API authentication failed (HTTP 401 / Bad credentials) while fetching Master Gist {gist_id}: "
+                f"{err_stderr}\n"
+                f"   Check GH_TOKEN / GITHUB_TOKEN in .env or shell environment (`gh auth status`).",
+                file=sys.stderr,
+            )
+            sys.exit(GITHUB_AUTH_EXIT_CODE)
         # 2. フォールバック: gh gist view
         for fn in candidate_files:
             try:
@@ -163,7 +177,16 @@ def fetch_master_data(gist_id):
                 data = json.loads(res.stdout.strip())
                 if data:
                     break
-            except Exception:
+            except Exception as view_err:
+                view_stderr = (getattr(view_err, "stderr", None) or "").strip()
+                if is_github_auth_error(view_stderr):
+                    print(
+                        f"🚨 GitHub API authentication failed (HTTP 401 / Bad credentials) while viewing Master Gist {gist_id}: "
+                        f"{view_stderr}\n"
+                        f"   Check GH_TOKEN / GITHUB_TOKEN in .env or shell environment (`gh auth status`).",
+                        file=sys.stderr,
+                    )
+                    sys.exit(GITHUB_AUTH_EXIT_CODE)
                 continue
 
     return data if isinstance(data, dict) else {}
@@ -703,6 +726,7 @@ async def run_expansion_loop(args, gist_id):
     cycle = 0
     total_processed = 0
     auth_error_reason = None
+    github_auth_error = False
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()
     installed_signals = []
@@ -946,6 +970,17 @@ async def run_expansion_loop(args, gist_id):
                             pending_master_file,
                         )
 
+                        if ret_code == GITHUB_AUTH_EXIT_CODE:
+                            account_elapsed = time.monotonic() - account_start
+                            print(f"⏱️ [Cycle {cycle} | Account {idx}/{len(batch_accounts)}] @{target_account} finished in {account_elapsed:.1f}s (exit={ret_code})")
+                            print(
+                                f"\n🚨 GitHub API authentication failed (HTTP 401 / exit {GITHUB_AUTH_EXIT_CODE}) "
+                                f"while processing @{target_account}. Stopping expansion immediately.",
+                                file=sys.stderr,
+                            )
+                            github_auth_error = True
+                            break
+
                         if ret_code == 41:
                             account_elapsed = time.monotonic() - account_start
                             print(f"⏱️ [Cycle {cycle} | Account {idx}/{len(batch_accounts)}] @{target_account} finished in {account_elapsed:.1f}s (exit={ret_code})")
@@ -1028,7 +1063,7 @@ async def run_expansion_loop(args, gist_id):
                 else:
                     print(f"ℹ️ No new accounts found in this {args.scroll_batch_size}-scroll batch.")
 
-                if auth_error_reason or stop_event.is_set():
+                if auth_error_reason or github_auth_error or stop_event.is_set():
                     break
 
                 # サイクル完了時点で未反映の Master Gist 差分があればフラッシュ
@@ -1052,7 +1087,9 @@ async def run_expansion_loop(args, gist_id):
                 except Exception:
                     pass
             # 中断 (Ctrl-C / SIGTERM)・例外・終了のいずれでも未反映差分を Master Gist へ確実に反映
-            _safe_flush_pending("interrupt" if stop_event.is_set() else "shutdown")
+            # ただし GitHub 認証エラー時は再失敗を避け、次回リカバリ用に pending ファイルを保持する
+            if not github_auth_error:
+                _safe_flush_pending("interrupt" if stop_event.is_set() else "shutdown")
             if response_handler is not None:
                 try:
                     page.remove_listener("response", response_handler)
@@ -1068,6 +1105,8 @@ async def run_expansion_loop(args, gist_id):
                 except Exception:
                     pass
 
+    if github_auth_error:
+        sys.exit(GITHUB_AUTH_EXIT_CODE)
     if auth_error_reason:
         sys.exit(41)
 

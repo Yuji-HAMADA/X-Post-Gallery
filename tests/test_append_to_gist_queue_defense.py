@@ -486,6 +486,16 @@ class TestAppendToGistQueueDefense(unittest.TestCase):
         self.assertEqual(cm.exception.code, 1)
         self.assertEqual(mock_run.call_count, 1)
 
+        # 401 (Bad credentials) はリトライせず 1 回で専用コード 45 で即終了
+        mock_run.reset_mock()
+        mock_run.side_effect = _sp.CalledProcessError(
+            1, ["gh", "api", "gists/authfail"], stderr="gh: Bad credentials (HTTP 401)"
+        )
+        with self.assertRaises(SystemExit) as cm_401:
+            append_to_gist.fetch_gist_data("authfail", max_retries=3, retry_delays=(0, 0))
+        self.assertEqual(cm_401.exception.code, append_to_gist.GITHUB_AUTH_EXIT_CODE)
+        self.assertEqual(mock_run.call_count, 1)
+
     @patch("append_to_gist.subprocess.run")
     def test_fetch_gist_data_reuses_raw_cache_when_updated_at_unchanged(self, mock_run):
         """大容量(truncated)Gistは同一updated_atならraw_urlのcurl再ダウンロードを省略し、updated_at変化時のみ再取得すること"""

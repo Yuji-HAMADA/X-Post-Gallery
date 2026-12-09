@@ -683,6 +683,25 @@ def _tweet_belongs_to_user(tweet, user):
 # Gist 取得（同一プロセス内の updated_at 一致時は raw_url 再ダウンロードを省略）
 # ---------------------------------------------------------------------------
 
+# GitHub API 認証エラー (HTTP 401 / Bad credentials) 検知時の専用終了コード
+# (41=SNSセッション切れ, 42=レート制限, 43=DOM/一時異常, 44=アカウント不在と区別)
+GITHUB_AUTH_EXIT_CODE = 45
+
+_GITHUB_AUTH_ERROR_MARKERS = (
+    "http 401",
+    "401 unauthorized",
+    "bad credentials",
+    "token in gh_token is invalid",
+    "gh auth login",
+)
+
+
+def is_github_auth_error(err_text):
+    """gh CLI / GitHub API のエラー文字列が認証エラー (HTTP 401 / Bad credentials) かを判定する。"""
+    low = (err_text or "").lower()
+    return any(marker in low for marker in _GITHUB_AUTH_ERROR_MARKERS)
+
+
 _GIST_RAW_CACHE = {}  # { gist_id: {"updated_at": str, "filename": str, "raw": str} }
 
 
@@ -702,6 +721,15 @@ def fetch_gist_data(gist_id, max_retries=3, retry_delays=(2, 5)):
         except Exception as e:
             last_err = e
             last_stderr = (getattr(e, "stderr", None) or "").strip()
+            # 401 (Bad credentials) は認証不備の恒久エラーのためリトライせず専用コード 45 で即終了
+            if is_github_auth_error(last_stderr):
+                print(
+                    f"🚨 GitHub API authentication failed (HTTP 401 / Bad credentials) while fetching Gist {gist_id}: "
+                    f"{last_stderr}\n"
+                    f"   Check GH_TOKEN / GITHUB_TOKEN in .env or shell environment (`gh auth status`).",
+                    file=sys.stderr,
+                )
+                sys.exit(GITHUB_AUTH_EXIT_CODE)
             # 404 は恒久エラーのため即終了
             if "HTTP 404" in last_stderr or "404 Not Found" in last_stderr:
                 break
@@ -2081,4 +2109,14 @@ def main():
     )
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except RuntimeError as e:
+        if is_github_auth_error(str(e)):
+            print(
+                f"🚨 GitHub API authentication failed (HTTP 401 / Bad credentials): {e}\n"
+                "   Check GH_TOKEN / GITHUB_TOKEN in .env or shell environment (`gh auth status`).",
+                file=sys.stderr,
+            )
+            sys.exit(GITHUB_AUTH_EXIT_CODE)
+        raise
