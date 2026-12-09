@@ -14,7 +14,10 @@ PostViewer (`x_post_gallery`): Flutter gallery app syncing scraped X media via G
    - Avoid hardcoding magic numbers, configs, or URLs unless it clearly improves readability/maintainability.
    - **Strictly forbidden** to hardcode account/screen names, Gist IDs, tokens, or secrets in code exposed to GitHub. Load via `.env`, env vars (`resolveEnv` / `--dart-define`), or runtime config.
 3. **Python Environment**
-   - Always run Python scripts and tests via `./.venv/bin/python` (never global `python3`).
+   - Always run Python scripts and tests via `./.venv/bin/python` (Windows: `.\.venv\Scripts\python.exe`, never global `python3`).
+4. **Git Operations on Windows Sandbox**
+   - Run write/network Git commands (`git add`, `git commit`, `git push`, `git pull`, `git fetch`) directly with `BypassSandbox: true` on Windows (sandbox blocks `.git/index.lock` writes and remote network access).
+   - Run each Git command separately (do not chain with `;` or `&&`) so command-prefix auto-approval works cleanly.
 
 ## Commands
 ### Flutter (`lib/`)
