@@ -11,6 +11,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$PROJECT_DIR"
 
+source "$SCRIPT_DIR/platform_env.sh"
+
 MAX_ACCOUNTS="${MAX_ACCOUNTS:-80}"
 MAX_CHILD_GISTS="${MAX_CHILD_GISTS:-60}"
 APPLY_DELAY="${APPLY_DELAY:-2.0}"
@@ -140,9 +142,10 @@ while true; do
   fi
 
   PATCH_TS_BEFORE=$(date +%s)
+  resolve_venv_python "$PROJECT_DIR"
   LOG=$(mktemp)
   set +e
-  ./venv/bin/python -u scripts/classify_media.py \
+  "$PYTHON_BIN" -u scripts/classify_media.py \
     --platform x \
     --scope users \
     --skip-classified \

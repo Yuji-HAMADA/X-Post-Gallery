@@ -71,7 +71,11 @@ echo "--- テスト前のキュー状態 ---"
 jq '.users[] | {user, done, skip_count, skip_remaining}' "$QUEUE_FILE"
 
 # 1. skip_user に対するスキップ判定のテスト
-PYTHON_BIN="$PROJECT_DIR/venv/bin/python"
+if [ -x "$PROJECT_DIR/.venv/bin/python" ]; then
+  PYTHON_BIN="$PROJECT_DIR/.venv/bin/python"
+else
+  PYTHON_BIN="$PROJECT_DIR/venv/bin/python"
+fi
 TEST_STATE="$TMP_DIR/adaptive_skip_state.json"
 SKIP_CHECK=$("$PYTHON_BIN" "$PROJECT_DIR/scripts/adaptive_skip.py" --state-file "$TEST_STATE" should-skip -u "skip_user" --queue-remaining 1 --queue-count 2)
 IS_SKIP=$?

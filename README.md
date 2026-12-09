@@ -90,7 +90,7 @@ flutter analyze
 flutter test
 
 # Crawler tests (always use project venv)
-./venv/bin/python -m unittest discover tests
+./.venv/bin/python -m unittest discover tests
 bash tests/test_crawler_adaptive_skip.sh
 bash tests/test_crawler_delete_defense.sh
 
@@ -189,7 +189,7 @@ flutter analyze
 flutter test
 
 # クローラーテスト（プロジェクトの venv を使用）
-./venv/bin/python -m unittest discover tests
+./.venv/bin/python -m unittest discover tests
 bash tests/test_crawler_adaptive_skip.sh
 bash tests/test_crawler_delete_defense.sh
 

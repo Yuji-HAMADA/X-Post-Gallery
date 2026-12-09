@@ -14,7 +14,7 @@ PostViewer (`x_post_gallery`): Flutter gallery app syncing scraped X media via G
    - Avoid hardcoding magic numbers, configs, or URLs unless it clearly improves readability/maintainability.
    - **Strictly forbidden** to hardcode account/screen names, Gist IDs, tokens, or secrets in code exposed to GitHub. Load via `.env`, env vars (`resolveEnv` / `--dart-define`), or runtime config.
 3. **Python Environment**
-   - Always run Python scripts and tests via `./venv/bin/python` (never global `python3`).
+   - Always run Python scripts and tests via `./.venv/bin/python` (never global `python3`).
 
 ## Commands
 ### Flutter (`lib/`)
@@ -27,13 +27,13 @@ flutter test
 
 ### Crawler & Tests (`scripts/`, `tests/`)
 ```bash
-./venv/bin/python scripts/extract_media.py -u <username> -n 100   # requires data/auth.json
+./.venv/bin/python scripts/extract_media.py -u <username> -n 100   # requires data/auth.json
 ./append_gist.sh -g <master_gist_id> -u <username> -n 100 -s
 ./scripts/run_master_local.sh
 ./scripts/run_scheduled_fetch_local.sh
 ./scripts/run_expand_timeline_local.sh
 
-./venv/bin/python -m unittest discover tests
+./.venv/bin/python -m unittest discover tests
 bash tests/test_crawler_adaptive_skip.sh
 bash tests/test_crawler_delete_defense.sh
 ```

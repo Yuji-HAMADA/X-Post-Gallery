@@ -28,7 +28,7 @@ class TestFastMasterLoop(unittest.TestCase):
     def _setup_stub_project(self, tmpdir):
         scripts_dir = os.path.join(tmpdir, "scripts")
         os.makedirs(scripts_dir, exist_ok=True)
-        venv_bin_dir = os.path.join(tmpdir, "venv", "bin")
+        venv_bin_dir = os.path.join(tmpdir, ".venv", "bin")
         os.makedirs(venv_bin_dir, exist_ok=True)
         os.symlink(sys.executable, os.path.join(venv_bin_dir, "python"))
         repo_scripts = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "scripts"))

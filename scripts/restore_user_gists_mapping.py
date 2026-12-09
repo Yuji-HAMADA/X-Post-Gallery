@@ -4,8 +4,8 @@
 マスターGistを更新するスクリプト。
 
 使い方:
-  ./venv/bin/python scripts/restore_user_gists_mapping.py --dry-run   # サマリーのみ
-  ./venv/bin/python scripts/restore_user_gists_mapping.py              # 実行
+  ./.venv/bin/python scripts/restore_user_gists_mapping.py --dry-run   # サマリーのみ
+  ./.venv/bin/python scripts/restore_user_gists_mapping.py              # 実行
 """
 
 import argparse

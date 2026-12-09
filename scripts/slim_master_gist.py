@@ -41,7 +41,7 @@ def fetch_gist(gist_id):
 
 def main():
     if len(sys.argv) < 2:
-        print("Usage: ./venv/bin/python scripts/slim_master_gist.py <master_gist_id>")
+        print("Usage: ./.venv/bin/python scripts/slim_master_gist.py <master_gist_id>")
         sys.exit(1)
 
     gist_id = sys.argv[1]

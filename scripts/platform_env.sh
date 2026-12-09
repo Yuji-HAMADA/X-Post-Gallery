@@ -4,17 +4,23 @@
 # X / Instagram / TikTok 共通化用：.env 読み込み・venv Python 解決・PLATFORM 環境変数解決ヘルパー
 # ==============================================================================
 
-# プロジェクト直下の仮想環境 (./venv/bin/python) を有効化して PYTHON_BIN を設定
+# プロジェクト直下の仮想環境 (./.venv/bin/python 優先、旧 ./venv/bin/python フォールバック) を有効化して PYTHON_BIN を設定
 resolve_venv_python() {
   local project_dir="$1"
-  if [ -x "$project_dir/venv/bin/python" ]; then
-    if [ -f "$project_dir/venv/bin/activate" ]; then
+  local venv_dir=""
+  if [ -x "$project_dir/.venv/bin/python" ]; then
+    venv_dir="$project_dir/.venv"
+  elif [ -x "$project_dir/venv/bin/python" ]; then
+    venv_dir="$project_dir/venv"
+  fi
+  if [ -n "$venv_dir" ]; then
+    if [ -f "$venv_dir/bin/activate" ]; then
       # shellcheck disable=SC1091
-      source "$project_dir/venv/bin/activate"
+      source "$venv_dir/bin/activate"
     fi
-    export PYTHON_BIN="$project_dir/venv/bin/python"
+    export PYTHON_BIN="$venv_dir/bin/python"
   else
-    echo "❌ Error: Virtual environment $project_dir/venv not found." >&2
+    echo "❌ Error: Virtual environment $project_dir/.venv (or $project_dir/venv) not found." >&2
     exit 1
   fi
 }

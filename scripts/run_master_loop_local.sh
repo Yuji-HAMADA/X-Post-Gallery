@@ -25,10 +25,16 @@ Master Loop Options:
 All other options (e.g., -n, --num-existing, --scroll-batch-size, --rate-limit-wait,
 --slot, --no-headless) are forwarded to run_expand_timeline_local.sh / run_scheduled_fetch_local.sh.
 EOF
-  if [ -x "$PROJECT_DIR/venv/bin/python" ] && [ -f "$PROJECT_DIR/scripts/expand_timeline_candidates.py" ]; then
+  local help_py=""
+  if [ -x "$PROJECT_DIR/.venv/bin/python" ]; then
+    help_py="$PROJECT_DIR/.venv/bin/python"
+  elif [ -x "$PROJECT_DIR/venv/bin/python" ]; then
+    help_py="$PROJECT_DIR/venv/bin/python"
+  fi
+  if [ -n "$help_py" ] && [ -f "$PROJECT_DIR/scripts/expand_timeline_candidates.py" ]; then
     echo ""
     echo "--- expand_timeline_candidates.py options ---"
-    "$PROJECT_DIR/venv/bin/python" "$PROJECT_DIR/scripts/expand_timeline_candidates.py" --help
+    "$help_py" "$PROJECT_DIR/scripts/expand_timeline_candidates.py" --help
   fi
 }
 
@@ -126,9 +132,15 @@ while true; do
   fi
 
   # 2.5. X フォロー中アカウント一覧の定期自動同期（デフォルト 6 時間ごと、following.json のみ更新）
-  if [[ "${PLATFORM:-x}" == "x" && -x "$PROJECT_DIR/venv/bin/python" && -f "$SCRIPT_DIR/sync_x_following.py" ]]; then
+  FOLLOW_PY=""
+  if [ -x "$PROJECT_DIR/.venv/bin/python" ]; then
+    FOLLOW_PY="$PROJECT_DIR/.venv/bin/python"
+  elif [ -x "$PROJECT_DIR/venv/bin/python" ]; then
+    FOLLOW_PY="$PROJECT_DIR/venv/bin/python"
+  fi
+  if [[ "${PLATFORM:-x}" == "x" && -n "$FOLLOW_PY" && -f "$SCRIPT_DIR/sync_x_following.py" ]]; then
     set +e
-    "$PROJECT_DIR/venv/bin/python" "$SCRIPT_DIR/sync_x_following.py" --min-interval-hours 6
+    "$FOLLOW_PY" "$SCRIPT_DIR/sync_x_following.py" --min-interval-hours 6
     FOLLOW_RC=$?
     set -e
     if [[ "$FOLLOW_RC" -ne 0 ]]; then

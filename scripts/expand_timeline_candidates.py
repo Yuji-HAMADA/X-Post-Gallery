@@ -407,8 +407,8 @@ async def _collect_instagram_ssr_usernames(page, ig_feed_usernames):
 
 
 AUTH_RECOVERY_HINTS = {
-    "instagram": "./venv/bin/python scripts/poc_extract_instagram.py --save-auth",
-    "tiktok": "./venv/bin/python scripts/poc_extract_tiktok.py --save-auth",
+    "instagram": "./.venv/bin/python scripts/poc_extract_instagram.py --save-auth",
+    "tiktok": "./.venv/bin/python scripts/poc_extract_tiktok.py --save-auth",
     "x": "Re-generate data/auth.json with a logged-in X session",
 }
 
