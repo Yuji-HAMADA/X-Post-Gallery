@@ -4,21 +4,32 @@
 # X / Instagram / TikTok 共通化用：.env 読み込み・venv Python 解決・PLATFORM 環境変数解決ヘルパー
 # ==============================================================================
 
-# プロジェクト直下の仮想環境 (./.venv/bin/python 優先、旧 ./venv/bin/python フォールバック) を有効化して PYTHON_BIN を設定
+# プロジェクト直下の仮想環境 (./.venv 優先、旧 ./venv フォールバック; Linux/macOS の bin/python と Windows の Scripts/python.exe に対応) を有効化して PYTHON_BIN を設定
 resolve_venv_python() {
   local project_dir="$1"
-  local venv_dir=""
+  local py_bin=""
+  local activate_script=""
   if [ -x "$project_dir/.venv/bin/python" ]; then
-    venv_dir="$project_dir/.venv"
+    py_bin="$project_dir/.venv/bin/python"
+    activate_script="$project_dir/.venv/bin/activate"
+  elif [ -x "$project_dir/.venv/Scripts/python.exe" ]; then
+    py_bin="$project_dir/.venv/Scripts/python.exe"
+    activate_script="$project_dir/.venv/Scripts/activate"
   elif [ -x "$project_dir/venv/bin/python" ]; then
-    venv_dir="$project_dir/venv"
+    py_bin="$project_dir/venv/bin/python"
+    activate_script="$project_dir/venv/bin/activate"
+  elif [ -x "$project_dir/venv/Scripts/python.exe" ]; then
+    py_bin="$project_dir/venv/Scripts/python.exe"
+    activate_script="$project_dir/venv/Scripts/activate"
   fi
-  if [ -n "$venv_dir" ]; then
-    if [ -f "$venv_dir/bin/activate" ]; then
-      # shellcheck disable=SC1091
-      source "$venv_dir/bin/activate"
+  if [ -n "$py_bin" ]; then
+    if [ -f "$activate_script" ]; then
+      # shellcheck disable=SC1090
+      source "$activate_script"
     fi
-    export PYTHON_BIN="$venv_dir/bin/python"
+    export PYTHONUTF8="${PYTHONUTF8:-1}"
+    export PYTHONIOENCODING="${PYTHONIOENCODING:-utf-8}"
+    export PYTHON_BIN="$py_bin"
   else
     echo "❌ Error: Virtual environment $project_dir/.venv (or $project_dir/venv) not found." >&2
     exit 1
@@ -39,7 +50,7 @@ load_project_env() {
   local project_dir="$1"
   if [ -f "$project_dir/.env" ]; then
     while IFS= read -r line || [ -n "$line" ]; do
-      line=$(echo "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+      line=$(echo "$line" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
       [[ "$line" =~ ^# ]] && continue
       [[ "$line" != *"="* ]] && continue
       local key="${line%%=*}"

@@ -19,6 +19,9 @@ APPLY_DELAY="${APPLY_DELAY:-2.0}"
 SKIP_REFETCH="${SKIP_REFETCH:-0}"
 MIN_API_REMAINING="${MIN_API_REMAINING:-500}"
 WINDOW_SECONDS="${WINDOW_SECONDS:-3720}" # 62分（GitHub 60分ローリング枠の安全マージン込み）
+SAMPLE_PER_ACCOUNT="${SAMPLE_PER_ACCOUNT:-0}"
+BATCH_SIZE="${BATCH_SIZE:-}"
+WORKERS="${WORKERS:-}"
 
 show_usage() {
   cat <<'EOF'
@@ -29,6 +32,9 @@ Options:
   --max-accounts <N>             Max accounts per batch (default: 80)
   --max-child-gists <N>          Max child Gist PATCHes per rolling hour (default: 60)
   --apply-delay <SEC>            Delay seconds between child Gist PATCHes (default: 2.0)
+  --sample-per-account <N>       Max media posts classified per account (default: 0 = all)
+  --batch-size <N>               ONNX inference batch size (default: classify_media.py default)
+  --workers <N>                  Image download/preprocess worker threads (default: classify_media.py default)
   --skip-refetch                 Skip re-fetching child Gists before patching (ONLY when crawler is stopped)
   --no-skip-refetch              Always re-fetch child Gists before patching (default; safe with running crawler)
   --window-seconds <SEC>         Rolling budget window in seconds (default: 3720)
@@ -66,6 +72,30 @@ while [[ $# -gt 0 ]]; do
       APPLY_DELAY="${1#*=}"
       shift
       ;;
+    --sample-per-account)
+      SAMPLE_PER_ACCOUNT="$2"
+      shift 2
+      ;;
+    --sample-per-account=*)
+      SAMPLE_PER_ACCOUNT="${1#*=}"
+      shift
+      ;;
+    --batch-size)
+      BATCH_SIZE="$2"
+      shift 2
+      ;;
+    --batch-size=*)
+      BATCH_SIZE="${1#*=}"
+      shift
+      ;;
+    --workers)
+      WORKERS="$2"
+      shift 2
+      ;;
+    --workers=*)
+      WORKERS="${1#*=}"
+      shift
+      ;;
     --skip-refetch)
       SKIP_REFETCH=1
       shift
@@ -97,7 +127,10 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-echo "🚀 Starting X Users classification loop: max_accounts=$MAX_ACCOUNTS, max_child_gists=$MAX_CHILD_GISTS, apply_delay=${APPLY_DELAY}s, skip_refetch=$SKIP_REFETCH"
+load_project_env "$PROJECT_DIR"
+export GH_TOKEN="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+
+echo "🚀 Starting X Users classification loop: max_accounts=$MAX_ACCOUNTS, max_child_gists=$MAX_CHILD_GISTS, apply_delay=${APPLY_DELAY}s, skip_refetch=$SKIP_REFETCH, sample_per_account=$SAMPLE_PER_ACCOUNT, batch_size=${BATCH_SIZE:-default}, workers=${WORKERS:-default}"
 
 PREV_REM=-1
 BATCH=0
@@ -127,7 +160,7 @@ while true; do
     REMAINING_BUDGET="$MAX_CHILD_GISTS"
   fi
 
-  read -r REM RESET < <(gh api rate_limit --jq '.resources.core | "\(.remaining) \(.reset)"')
+  read -r REM RESET < <(gh api rate_limit --jq '.resources.core | "\(.remaining) \(.reset)"' | tr -d '\r')
   echo "📊 [Batch #$BATCH | $(date '+%Y-%m-%d %H:%M:%S')] GitHub API remaining: $REM | Hourly Gist budget: ${REMAINING_BUDGET}/${MAX_CHILD_GISTS}"
   if [ "$REM" -lt "$MIN_API_REMAINING" ]; then
     WAIT=$(( RESET - $(date +%s) + 15 ))
@@ -136,9 +169,18 @@ while true; do
     sleep "$WAIT"
   fi
 
-  REFETCH_ARGS=()
+  EXTRA_ARGS=()
   if [ "$SKIP_REFETCH" = "1" ]; then
-    REFETCH_ARGS+=(--skip-refetch)
+    EXTRA_ARGS+=(--skip-refetch)
+  fi
+  if [ "${SAMPLE_PER_ACCOUNT:-0}" -gt 0 ]; then
+    EXTRA_ARGS+=(--sample-per-account "$SAMPLE_PER_ACCOUNT")
+  fi
+  if [ -n "$BATCH_SIZE" ]; then
+    EXTRA_ARGS+=(--batch-size "$BATCH_SIZE")
+  fi
+  if [ -n "$WORKERS" ]; then
+    EXTRA_ARGS+=(--workers "$WORKERS")
   fi
 
   PATCH_TS_BEFORE=$(date +%s)
@@ -149,7 +191,7 @@ while true; do
     --platform x \
     --scope users \
     --skip-classified \
-    "${REFETCH_ARGS[@]}" \
+    "${EXTRA_ARGS[@]}" \
     --max-accounts "$MAX_ACCOUNTS" \
     --max-child-gists "$REMAINING_BUDGET" \
     --apply-workers 1 \
@@ -165,9 +207,9 @@ while true; do
     exit "$RC"
   fi
 
-  CUR_REM=$(grep -oP 'remaining in scope: \K[0-9]+' "$LOG" | head -n1 || true)
-  TARGET_CNT=$(grep -oP 'Target accounts: \K[0-9]+' "$LOG" | head -n1 || true)
-  UPDATED_GISTS=$(grep -oP 'Child Gist summary: updated=\K[0-9]+' "$LOG" | head -n1 || true)
+  CUR_REM=$(tr -d '\r' < "$LOG" | sed -nE 's/.*remaining in scope: ([0-9]+).*/\1/p' | head -n1 || true)
+  TARGET_CNT=$(tr -d '\r' < "$LOG" | sed -nE 's/.*Target accounts: ([0-9]+).*/\1/p' | head -n1 || true)
+  UPDATED_GISTS=$(tr -d '\r' < "$LOG" | sed -nE 's/.*Child Gist summary: updated=([0-9]+).*/\1/p' | head -n1 || true)
   UPDATED_GISTS="${UPDATED_GISTS:-0}"
   HIT_RL=0
   if grep -q "rate_limit_stopped=True" "$LOG"; then
