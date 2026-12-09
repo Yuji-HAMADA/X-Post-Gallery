@@ -1,0 +1,19 @@
+# [JA] PostViewer (x_post_gallery) Python スクリプト依存パッケージ
+#      インストール後、スクレイピング用に Playwright Chromium の導入が必要です:
+#        python -m playwright install chromium
+# [EN] Python dependencies for PostViewer (x_post_gallery) scripts.
+#      After installing, install Playwright Chromium for scraping:
+#        python -m playwright install chromium
+
+# --- [JA] クローラー・Gist 同期（必須） / [EN] Crawler & Gist Sync (Required) ---
+requests
+playwright
+
+# --- [JA] 画像分類スクリプト (scripts/classify_media.py) 用 / [EN] Media Classifier (scripts/classify_media.py) ---
+# [JA] NVIDIA GPU (CUDA) 環境では onnxruntime の代わりに onnxruntime-gpu を使用してください
+# [EN] On NVIDIA GPU (CUDA) environments, use onnxruntime-gpu instead of onnxruntime
+pillow
+numpy
+onnxruntime
+huggingface-hub
+tokenizers
