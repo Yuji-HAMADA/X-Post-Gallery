@@ -10,5 +10,6 @@
   },
   "remote.autoForwardPortsFallback": 0,
   "java.configuration.updateBuildConfiguration": "interactive",
-  "cmake.ignoreCMakeListsMissing": true
+  "cmake.ignoreCMakeListsMissing": true,
+  "python.terminal.useEnvFile": true
 }
