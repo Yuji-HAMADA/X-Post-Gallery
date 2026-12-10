@@ -78,7 +78,10 @@ class _UserGallerySwipePageState extends State<UserGallerySwipePage> {
       final items = await vm.fetchUserItems(username);
       if (mounted) {
         setState(() => _loadedItems[username] = items);
-        _syncLocalMediaCounts(vm, username, items);
+        // 0件返却時（移行直後や一時失敗等）はキャッシュ済み投稿数を0で上書きしない
+        if (items.isNotEmpty) {
+          _syncLocalMediaCounts(vm, username, items);
+        }
       }
     } catch (e, stack) {
       debugPrint('[UserGallerySwipePage] Error loading items for $username: $e\n$stack');
@@ -130,7 +133,8 @@ class _UserGallerySwipePageState extends State<UserGallerySwipePage> {
 
     showProgressDialog(context);
 
-    final gistId = widget.userGistIds[_currentIndex]!;
+    final gistId =
+        vm.getGistIdForUser(username) ?? widget.userGistIds[_currentIndex]!;
     final currentItems = _loadedItems[username] ?? [];
     final deletedIds = Set<String>.from(vm.selectedIds);
     final remainingCount = await vm.deleteSelectedFromUserGist(
@@ -296,7 +300,7 @@ class _UserGallerySwipePageState extends State<UserGallerySwipePage> {
     return Consumer<GalleryViewModel>(
       builder: (context, vm, _) {
         final username = _currentUsername;
-        final gistId = _currentGistId;
+        final gistId = vm.getGistIdForUser(username) ?? _currentGistId;
         final isSelectionMode = vm.isSelectionMode;
         final canFetchUser = vm.currentSource.supportsUserFetch;
         final canRefreshUrls = vm.currentSource.supportsUrlRefresh;
@@ -622,7 +626,7 @@ class _UserGallerySwipePageState extends State<UserGallerySwipePage> {
                 hasPreviousAccount: index > 0,
                 hasNextAccount: index < widget.usernames.length - 1,
                 username: uname,
-                userGistId: widget.userGistIds[index],
+                userGistId: vm.getGistIdForUser(uname) ?? widget.userGistIds[index],
                 isFilteredSubset: widget.categoryFilter != null,
                 onItemDeleted: (deletedId, _) =>
                     _handleSingleItemDeleted(uname, deletedId),

@@ -589,7 +589,81 @@ class GalleryViewModel extends ChangeNotifier {
     }
   }
 
-  /// ユーザーの全ツイートを取得（Gist分割対応、大文字小文字不問、新しい順ソート）
+  Future<GalleryData?>? _inFlightMasterRefresh;
+
+  /// [JA] 最新の Master Gist データを取得する（同時呼び出しは1回に統合）
+  /// [EN] Fetches latest Master Gist data, coalescing concurrent refresh calls
+  Future<GalleryData?> _fetchLatestMasterData() async {
+    final existing = _inFlightMasterRefresh;
+    if (existing != null) return existing;
+
+    final future = () async {
+      try {
+        var masterGistId = await _repository.getSavedGistId() ?? '';
+        if (masterGistId.isEmpty) {
+          masterGistId = defaultMasterGistId;
+        }
+        if (masterGistId.isEmpty) return null;
+
+        final filename = _repository.lastGistFilename ?? 'data.json';
+        String? apiJson;
+        if (_githubService.token.isNotEmpty) {
+          apiJson = await _githubService.fetchGistContent(
+            masterGistId,
+            filename,
+          );
+          if (apiJson == null && filename == 'data.json') {
+            apiJson = await _githubService.fetchGistContent(
+              masterGistId,
+              'gallary_data.json',
+            );
+          }
+        }
+        if (apiJson != null && apiJson.isNotEmpty) {
+          return _repository.parseGalleryDataJson(apiJson);
+        }
+        return await _repository.fetchGalleryData(masterGistId);
+      } catch (e) {
+        debugPrint('_fetchLatestMasterData failed: $e');
+        return null;
+      } finally {
+        _inFlightMasterRefresh = null;
+      }
+    }();
+
+    _inFlightMasterRefresh = future;
+    return future;
+  }
+
+  /// [JA] 子Gistの自動移行等でキャッシュ済み gistId が古くなった場合、Master Gist から最新 gistId を再解決してメモリ上を更新する
+  /// [EN] Re-resolves a user's gistId from Master Gist when the cached child Gist may be stale after migration
+  Future<String?> _refreshUserGistIdFromMaster(String username) async {
+    final refreshed = await _fetchLatestMasterData();
+    if (refreshed == null) return null;
+
+    final remoteEntryPair = _findEntryIgnoreCase(
+      refreshed.userGistEntries,
+      username,
+    );
+    if (remoteEntryPair == null || remoteEntryPair.value.gistId.isEmpty) {
+      return null;
+    }
+
+    final existingKey =
+        _findEntryIgnoreCase(_userGists, username)?.key ?? remoteEntryPair.key;
+    final newGistId = remoteEntryPair.value.gistId;
+    final oldGistId = _userGists[existingKey];
+    if (oldGistId != newGistId) {
+      _userGists = Map<String, String>.from(_userGists)
+        ..[existingKey] = newGistId;
+      _userGistEntries = Map<String, UserGistEntry>.from(_userGistEntries)
+        ..[existingKey] = remoteEntryPair.value;
+      notifyListeners();
+    }
+    return newGistId;
+  }
+
+  /// ユーザーの全ツイートを取得（Gist分割対応・移行時の自動再解決あり、大文字小文字不問、新しい順ソート）
   Future<List<TweetItem>> fetchUserItems(String username) async {
     final gistId = getGistIdForUser(username);
     final canonicalName = getCanonicalUsername(username) ?? username;
@@ -602,6 +676,41 @@ class GalleryViewModel extends ChangeNotifier {
         items = _repository.parseUserGistJson(freshJson, canonicalName);
       } else {
         items = await _repository.fetchUserGist(gistId, canonicalName);
+      }
+
+      // 共有Gist→単独Gistへの自動移行直後など、古い gistId を参照して0件になった場合は
+      // Master Gist から最新の gistId を再取得し、変更があれば新Gistで自動リトライする
+      if (items.isEmpty) {
+        final refreshedGistId = await _refreshUserGistIdFromMaster(
+          canonicalName,
+        );
+        if (refreshedGistId != null &&
+            refreshedGistId.isNotEmpty &&
+            refreshedGistId != gistId) {
+          final retryFreshJson = await _fetchFreshChildGistContent(
+            refreshedGistId,
+          );
+          if (retryFreshJson != null && retryFreshJson.isNotEmpty) {
+            items = _repository.parseUserGistJson(
+              retryFreshJson,
+              canonicalName,
+            );
+          } else {
+            items = await _repository.fetchUserGist(
+              refreshedGistId,
+              canonicalName,
+            );
+          }
+        } else if (freshJson == null) {
+          // 同一 Gist ID でも raw CDN 遅延で空になった場合に備え、API 経由で1回だけ再取得を試みる
+          final apiFallbackJson = await _fetchFreshChildGistContent(gistId);
+          if (apiFallbackJson != null && apiFallbackJson.isNotEmpty) {
+            items = _repository.parseUserGistJson(
+              apiFallbackJson,
+              canonicalName,
+            );
+          }
+        }
       }
     } else {
       // マスターデータからフィルタ（1件のみユーザー等）

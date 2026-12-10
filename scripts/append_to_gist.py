@@ -1080,6 +1080,9 @@ def update_or_migrate_user_gist_in_memory(promote_gist_id, promote_data, user, m
                 source_payload["deleted_ids"] = existing_deleted_ids
             gist_cache[promote_gist_id]["data"] = source_payload
             gist_cache[promote_gist_id]["is_modified"] = True
+            # Master Gist が新 Gist ID を指す前に旧共有 Gist からユーザーを削除すると、
+            # 移行中や Master 更新失敗時にゼロ件表示となるため Master 更新後まで遅延させる
+            gist_cache[promote_gist_id]["defer_until_master_updated"] = True
         return new_id, {"users": {user: {"tweets": merged_tweets}}}
 
     # 追記保存（メモリ上、既存の deleted_ids を必ず保持する）
@@ -1096,6 +1099,22 @@ def update_or_migrate_user_gist_in_memory(promote_gist_id, promote_data, user, m
 # メイン
 # ---------------------------------------------------------------------------
 
+def flush_child_gist_updates(child_gist_updates):
+    """変更された子Gist群を gh gist edit で一括反映する。"""
+    for g_id, cache_info in (child_gist_updates or {}).items():
+        if not cache_info.get("is_modified"):
+            continue
+        print(f"☁️ Batch Updating Gist ({g_id})...")
+        fd, tmp = tempfile.mkstemp(suffix=".json")
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                json.dump(cache_info["data"], f, ensure_ascii=False, separators=(",", ":"))
+            subprocess.run(["gh", "gist", "edit", g_id, "-f", cache_info["filename"], tmp])
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+
+
 def process_multi_user_append(
     master_data,
     new_tweets,
@@ -1106,6 +1125,7 @@ def process_multi_user_append(
     initial_gist_cache=None,
     observed_pinned_ids_by_user=None,
     observed_x_media_counts_by_user=None,
+    deferred_child_updates=None,
 ):
     user_groups = group_tweets_by_user(new_tweets)
     if observed_pinned_ids_by_user:
@@ -1316,17 +1336,17 @@ def process_multi_user_append(
     print(f"📊 Total migrated to user Gists: {migrated_count} tweets")
 
     # ループ終了後、変更があったGistのみを一括で更新する
+    # （移行元の旧共有Gist削除は呼び出し元が deferred_child_updates を渡した場合、
+    # Master Gist 更新完了後まで遅延させて参照不整合を防ぐ）
+    immediate_updates = {}
     for g_id, cache_info in gist_cache.items():
-        if cache_info.get("is_modified"):
-            print(f"☁️ Batch Updating Gist ({g_id})...")
-            fd, tmp = tempfile.mkstemp(suffix=".json")
-            try:
-                with os.fdopen(fd, 'w', encoding='utf-8') as f:
-                    json.dump(cache_info["data"], f, ensure_ascii=False, separators=(",", ":"))
-                subprocess.run(["gh", "gist", "edit", g_id, "-f", cache_info["filename"], tmp])
-            finally:
-                if os.path.exists(tmp):
-                    os.unlink(tmp)
+        if not cache_info.get("is_modified"):
+            continue
+        if deferred_child_updates is not None and cache_info.get("defer_until_master_updated"):
+            deferred_child_updates[g_id] = cache_info
+        else:
+            immediate_updates[g_id] = cache_info
+    flush_child_gist_updates(immediate_updates)
 
     # スキーマ統一: 全ユーザーエントリに priority_updated_at を持たせる（未設定は 0）
     unified_user_gists = {}
@@ -1705,6 +1725,56 @@ def record_pending_master_updates(
     return len(entries)
 
 
+def remove_users_from_pending_master_file(pending_path, users_to_remove):
+    """即時反映済みユーザーを保留ファイルから除外し、後続フラッシュによる古い gist_id 上書きを防ぐ。"""
+    if not pending_path or not users_to_remove:
+        return
+    pending = load_pending_master_updates(pending_path)
+    if not pending:
+        return
+    remove_lowers = {
+        str(u).strip().lstrip("@").lower()
+        for u in users_to_remove
+        if u and str(u).strip()
+    }
+    if not remove_lowers:
+        return
+
+    entries = dict(pending.get("entries") or {})
+    tweets_by_user = dict(pending.get("tweets") or {})
+    was_existing_map = dict(pending.get("was_existing") or {})
+    changed = False
+
+    for k in [k for k in entries.keys() if k.lower() in remove_lowers]:
+        del entries[k]
+        changed = True
+    for k in [k for k in tweets_by_user.keys() if k.lower() in remove_lowers]:
+        del tweets_by_user[k]
+        changed = True
+    for k in [k for k in was_existing_map.keys() if k.lower() in remove_lowers]:
+        del was_existing_map[k]
+        changed = True
+
+    if not changed:
+        return
+
+    if not entries:
+        try:
+            os.unlink(pending_path)
+        except OSError:
+            pass
+        return
+
+    payload = dict(pending)
+    payload["entries"] = entries
+    payload["tweets"] = tweets_by_user
+    payload["was_existing"] = was_existing_map
+    tmp_path = f"{pending_path}.tmp.{os.getpid()}"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False)
+    os.replace(tmp_path, pending_path)
+
+
 def flush_pending_master_updates(pending_path, master_gist_id=None, platform=None):
     """
     保留ファイルに蓄積された Master Gist 更新差分を最新 Master Gist へマージし、
@@ -2000,6 +2070,7 @@ def main():
         else None
     )
 
+    deferred_child_updates = {}
     final_output = process_multi_user_append(
         fresh_master_data,
         new_tweets,
@@ -2010,6 +2081,7 @@ def main():
         initial_gist_cache=prefetched_child_gists,
         observed_pinned_ids_by_user=observed_pinned_map,
         observed_x_media_counts_by_user=observed_x_media_map,
+        deferred_child_updates=deferred_child_updates,
     )
     output_file = get_master_asset_path_for_platform(platform)
 
@@ -2022,7 +2094,7 @@ def main():
     else:
         tweets_changed = (final_output.get("tweets", []) != initial_master_tweets)
 
-    if gists_changed or tweets_changed or media_updated_changed or unavailable_changed:
+    if gists_changed or tweets_changed or media_updated_changed or unavailable_changed or deferred_child_updates:
         touched_users = set()
         if args.user:
             touched_users.add(args.user.strip().lstrip("@").lower())
@@ -2032,7 +2104,12 @@ def main():
                 touched_users.add(u)
 
         pending_master_file = getattr(args, "pending_master_file", None)
-        if isinstance(pending_master_file, str) and pending_master_file and touched_users:
+        if (
+            isinstance(pending_master_file, str)
+            and pending_master_file
+            and touched_users
+            and not deferred_child_updates
+        ):
             total_pending = record_pending_master_updates(
                 pending_master_file,
                 args.gist_id,
@@ -2099,6 +2176,11 @@ def main():
                 platform=platform,
             )
             print(f"✅ Master Gist updated! ({reason})")
+            if isinstance(pending_master_file, str) and pending_master_file and touched_users:
+                remove_users_from_pending_master_file(pending_master_file, touched_users)
+            if deferred_child_updates:
+                # Master Gist が新 Gist ID を指してから移行元の旧共有 Gist からユーザーを除去する
+                flush_child_gist_updates(deferred_child_updates)
     else:
         print(f"ℹ️ User Gist ID and latest thumbnail unchanged. Skipped Master Gist update.")
 

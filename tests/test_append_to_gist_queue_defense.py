@@ -828,5 +828,150 @@ class TestAppendToGistQueueDefense(unittest.TestCase):
             self.assertEqual(mock_run.call_count, 3)
             self.assertIn("409", str(ctx.exception))
 
+    def test_migration_defers_old_shared_gist_cleanup_until_after_master_update(self):
+        """共有Gistから単独Gistへ移行時、deferred_child_updates が渡されれば旧共有Gist削除を保留する"""
+        make_tweets = lambda prefix, n: [
+            {
+                "id_str": f"{prefix}_{i}",
+                "username": prefix,
+                "created_at": "2026-12-10 10:00:00 JST",
+                "media_urls": [f"https://img/{prefix}_{i}.jpg"],
+            }
+            for i in range(n)
+        ]
+        master_data = {
+            "user_screen_name": "Master",
+            "user_gists": {
+                "alice": {"gist_id": "g_shared", "priority_updated_at": 100},
+                "bob": {"gist_id": "g_shared", "priority_updated_at": 50},
+            },
+            "tweets": [],
+        }
+        shared_data = {
+            "users": {
+                "alice": {"tweets": make_tweets("alice", 1500)},
+                "bob": {"tweets": make_tweets("bob", 400)},
+            }
+        }
+        incoming = make_tweets("alice_new", 300)
+        for t in incoming:
+            t["username"] = "alice"
+
+        deferred = {}
+        with patch("append_to_gist.fetch_gist_data", return_value=("data.json", shared_data)), \
+             patch("append_to_gist.create_gist_for_user", return_value="g_new_alice") as mock_create, \
+             patch("append_to_gist.subprocess.run") as mock_run:
+            result = append_to_gist.process_multi_user_append(
+                master_data,
+                incoming,
+                deferred_child_updates=deferred,
+            )
+
+        mock_create.assert_called_once()
+        # process_multi_user_append 内では旧共有Gistに対する gh gist edit を実行しない
+        mock_run.assert_not_called()
+        self.assertEqual(result["user_gists"]["alice"]["gist_id"], "g_new_alice")
+        self.assertIn("g_shared", deferred)
+        self.assertNotIn("alice", deferred["g_shared"]["data"]["users"])
+        self.assertIn("bob", deferred["g_shared"]["data"]["users"])
+
+    def test_main_migration_commits_master_before_cleaning_old_shared_gist_even_with_pending_file(self):
+        """移行発生時は --pending-master-file 指定時でも Master Gist を即時更新し、完了後に旧共有Gistを掃除する"""
+        make_tweets = lambda prefix, n: [
+            {
+                "id_str": f"{prefix}_{i}",
+                "username": prefix,
+                "created_at": "2026-12-10 10:00:00 JST",
+                "media_urls": [f"https://img/{prefix}_{i}.jpg"],
+            }
+            for i in range(n)
+        ]
+        master_data = {
+            "user_screen_name": "Master",
+            "user_gists": {
+                "alice": {"gist_id": "g_shared", "priority_updated_at": 100},
+                "bob": {"gist_id": "g_shared", "priority_updated_at": 50},
+            },
+            "tweets": [],
+        }
+        shared_data = {
+            "users": {
+                "alice": {"tweets": make_tweets("alice", 1500)},
+                "bob": {"tweets": make_tweets("bob", 400)},
+            }
+        }
+        incoming = make_tweets("alice_new", 300)
+        for t in incoming:
+            t["username"] = "alice"
+
+        call_order = []
+
+        def fake_fetch_gist(gid):
+            if gid == "master_1":
+                return "data.json", json.loads(json.dumps(master_data))
+            if gid == "g_shared":
+                return "data.json", json.loads(json.dumps(shared_data))
+            raise AssertionError(f"Unexpected gist id: {gid}")
+
+        def fake_create(user, tweets):
+            call_order.append(("create_new_gist", user, len(tweets)))
+            return "g_new_alice"
+
+        def fake_write_master(gist_id, gist_filename, final_output, local_asset_path, **kwargs):
+            call_order.append(("write_master", final_output["user_gists"]["alice"]["gist_id"]))
+
+        def fake_flush_child(updates):
+            if updates:
+                call_order.append(("flush_old_shared", sorted(updates.keys())))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            pending_file = os.path.join(tmpdir, "pending.json")
+            # 事前に alice (古い gist_id) と carol が保留ファイルにある状態を模擬
+            with open(pending_file, "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "gist_id": "master_1",
+                        "platform": "x",
+                        "entries": {
+                            "alice": {"gist_id": "g_shared", "priority_updated_at": 100},
+                            "carol": {"gist_id": "g_carol", "priority_updated_at": 200},
+                        },
+                        "tweets": {"alice": [{"id_str": "old"}], "carol": [{"id_str": "c1"}]},
+                        "was_existing": {"alice": True, "carol": True},
+                    },
+                    f,
+                )
+
+            argv = [
+                "append_to_gist.py",
+                "-g", "master_1",
+                "-u", "alice",
+                "--skip-extract",
+                "--skip-queue-check",
+                "--pending-master-file", pending_file,
+            ]
+            with patch.object(sys, "argv", argv), \
+                 patch("append_to_gist.fetch_gist_data", side_effect=fake_fetch_gist), \
+                 patch("append_to_gist.parse_tweets_js", return_value=incoming), \
+                 patch("append_to_gist.create_gist_for_user", side_effect=fake_create), \
+                 patch("append_to_gist.write_master_gist_safely", side_effect=fake_write_master), \
+                 patch("append_to_gist.flush_child_gist_updates", side_effect=fake_flush_child), \
+                 patch("append_to_gist.write_fetch_result"):
+                append_to_gist.main()
+
+            self.assertEqual(
+                call_order,
+                [
+                    ("create_new_gist", "alice", 1800),
+                    ("write_master", "g_new_alice"),
+                    ("flush_old_shared", ["g_shared"]),
+                ],
+            )
+            # 保留ファイルから alice だけが除外され、carol は残っていること
+            with open(pending_file, "r", encoding="utf-8") as f:
+                remaining = json.load(f)
+            self.assertNotIn("alice", remaining["entries"])
+            self.assertIn("carol", remaining["entries"])
+
 if __name__ == "__main__":
     unittest.main()
