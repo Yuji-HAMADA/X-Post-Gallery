@@ -538,9 +538,10 @@ async def run():
     auth_blocked_api = False
     has_next_page = True
     api_posts_queue = []
+    saw_skipped_known_in_scroll = False
 
     def process_incoming_post(post):
-        nonlocal skipped_count, hit_existing
+        nonlocal skipped_count, hit_existing, saw_skipped_known_in_scroll
         if len(new_tweets) >= args.num or hit_existing:
             return False
         tid = str(post.get("id") or "")
@@ -556,6 +557,8 @@ async def run():
 
         if tid in skip_ids:
             skipped_count += 1
+            if not is_pinned:
+                saw_skipped_known_in_scroll = True
             if args.stop_on_existing and not is_pinned:
                 print(f"🛑 Existing Instagram post ID detected ({tid}). Stopping.")
                 hit_existing = True
@@ -695,6 +698,7 @@ async def run():
             prev_new = len(new_tweets)
             prev_seen = len(seen_ids)
             saw_resumed = False
+            saw_skipped_known_in_scroll = False
 
             while api_posts_queue and len(new_tweets) < args.num and not hit_existing:
                 post = api_posts_queue.pop(0)
@@ -709,7 +713,11 @@ async def run():
                 print("\nℹ️ Reached end of Instagram profile (has_next_page=False). Stopping.")
                 break
 
-            if len(new_tweets) > prev_new or saw_resumed:
+            if (
+                len(new_tweets) > prev_new
+                or saw_resumed
+                or (not args.stop_on_existing and saw_skipped_known_in_scroll)
+            ):
                 no_new_scrolls = 0
             else:
                 no_new_scrolls += 1

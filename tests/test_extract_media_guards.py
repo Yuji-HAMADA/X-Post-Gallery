@@ -495,6 +495,63 @@ class TestExtractMediaGuards(unittest.TestCase):
             )
         mock_sleep.assert_not_awaited()
 
+    def test_next_no_new_scrolls_resets_while_skipping_known_posts_in_skip_mode(self):
+        """スキップモードで既知投稿を通過中は no_new_scrolls がリセットされ40スクロールで途中終了しないこと"""
+        # スキップモード: 既知投稿を通過したスクロールはカウンタをリセット
+        self.assertEqual(
+            extract_media.next_no_new_scrolls(
+                39,
+                added_new_count=0,
+                saw_resumed=False,
+                saw_skipped_known=True,
+                stop_on_existing=False,
+            ),
+            0,
+        )
+        # スキップモード: 新規も既知投稿もない空振りスクロールは加算される
+        self.assertEqual(
+            extract_media.next_no_new_scrolls(
+                39,
+                added_new_count=0,
+                saw_resumed=False,
+                saw_skipped_known=False,
+                stop_on_existing=False,
+            ),
+            40,
+        )
+        # stop_on_existing モードでは saw_skipped_known 単独でリセットしない
+        self.assertEqual(
+            extract_media.next_no_new_scrolls(
+                5,
+                added_new_count=0,
+                saw_resumed=False,
+                saw_skipped_known=True,
+                stop_on_existing=True,
+            ),
+            6,
+        )
+        # 新規取得・再開済み範囲通過時はモードに関わらずリセット
+        self.assertEqual(
+            extract_media.next_no_new_scrolls(
+                10,
+                added_new_count=1,
+                saw_resumed=False,
+                saw_skipped_known=False,
+                stop_on_existing=True,
+            ),
+            0,
+        )
+        self.assertEqual(
+            extract_media.next_no_new_scrolls(
+                10,
+                added_new_count=0,
+                saw_resumed=True,
+                saw_skipped_known=False,
+                stop_on_existing=True,
+            ),
+            0,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

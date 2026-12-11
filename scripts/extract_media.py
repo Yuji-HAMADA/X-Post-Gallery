@@ -595,6 +595,23 @@ def select_resume_cursor(last_non_pinned_id, tweet_page_cursor, fallback_cursor=
         return tweet_page_cursor[last_non_pinned_id]
     return fallback_cursor
 
+def next_no_new_scrolls(
+    current_no_new_scrolls,
+    *,
+    added_new_count,
+    saw_resumed=False,
+    saw_skipped_known=False,
+    stop_on_existing=False,
+):
+    """
+    新規メディア追加・再開済み範囲通過・スキップモードでの既知投稿通過中は
+    連続空振りスクロールカウンタをリセットする。
+    """
+    if added_new_count > 0 or saw_resumed or (not stop_on_existing and saw_skipped_known):
+        return 0
+    return current_no_new_scrolls + 1
+
+
 def parse_args():
     parser = argparse.ArgumentParser()
     parser.add_argument("-n", "--num", type=int, default=500)
@@ -1640,6 +1657,7 @@ async def run():
         total_articles_detected = 0
         MAX_STALLS = 8
         skipped_count = 0
+        last_skipped_progress_milestone = 0
         hit_existing = False
         no_new_scrolls = 0
         last_non_pinned_seen_id = None
@@ -1649,6 +1667,7 @@ async def run():
         while len(new_tweets) < args.num and not hit_existing and not rate_limit_hit:
             prev_new_count = len(new_tweets)
             saw_resumed_in_scroll = False
+            saw_skipped_known_in_scroll = False
             prev_seen = len(seen_ids)
 
             if graphql_mode_active:
@@ -1681,6 +1700,7 @@ async def run():
 
                     if tid in skip_ids:
                         skipped_count += 1
+                        saw_skipped_known_in_scroll = True
                         if args.stop_on_existing:
                             print(f"🛑 Existing tweet ID detected (@{tid}). Stopping.")
                             hit_existing = True
@@ -1736,6 +1756,7 @@ async def run():
 
                     if tid in skip_ids:
                         skipped_count += 1
+                        saw_skipped_known_in_scroll = True
                         # 1個の既存IDを検出した時点で即時停止
                         if args.stop_on_existing:
                             print(f"🛑 Existing tweet ID detected (@{tid}). Stopping.")
@@ -1754,11 +1775,22 @@ async def run():
 
             if len(new_tweets) >= args.num or hit_existing or rate_limit_hit: break
 
-            # 新規メディア追加または再開済み範囲の通過中は no_new_scrolls をリセット
-            if len(new_tweets) > prev_new_count or saw_resumed_in_scroll:
-                no_new_scrolls = 0
-            else:
-                no_new_scrolls += 1
+            # スキップモードで既知投稿を大量に通過中の進捗を100件ごとに表示
+            if not args.stop_on_existing and skipped_count >= last_skipped_progress_milestone + 100:
+                last_skipped_progress_milestone = (skipped_count // 100) * 100
+                print(
+                    f"  ⏭️ Skipping known posts... ({skipped_count}/{len(skip_ids)} skipped, "
+                    f"saved={len(new_tweets)}, scroll={scroll_count})"
+                )
+
+            # 新規メディア追加・再開済み範囲通過・スキップモードでの既知投稿通過中は no_new_scrolls をリセット
+            no_new_scrolls = next_no_new_scrolls(
+                no_new_scrolls,
+                added_new_count=len(new_tweets) - prev_new_count,
+                saw_resumed=saw_resumed_in_scroll,
+                saw_skipped_known=saw_skipped_known_in_scroll,
+                stop_on_existing=args.stop_on_existing,
+            )
 
             # --- セーフティガード判定 ---
             # 1. 新規メディアなし連続スクロール上限
