@@ -9,6 +9,7 @@ class MockGitHubService extends GitHubService {
   int? lastCount;
   bool? lastStopOnExisting;
   bool? lastFromScratch;
+  bool? lastFetchAll;
 
   @override
   Future<bool> addUserToFetchQueue(
@@ -16,11 +17,13 @@ class MockGitHubService extends GitHubService {
     int? count,
     bool stopOnExisting = true,
     bool fromScratch = false,
+    bool fetchAll = false,
   }) async {
     lastQueuedUser = username;
     lastCount = count;
     lastStopOnExisting = stopOnExisting;
     lastFromScratch = fromScratch;
+    lastFetchAll = fetchAll;
     return addUserToFetchQueueResult;
   }
 }
@@ -41,6 +44,7 @@ void main() {
       expect(mockGithub.lastQueuedUser, 'test_user');
       expect(mockGithub.lastCount, 100);
       expect(mockGithub.lastStopOnExisting, isTrue);
+      expect(mockGithub.lastFetchAll, isFalse);
     });
 
     test('passes fromScratch flag correctly when queueing user', () async {
@@ -59,6 +63,27 @@ void main() {
       expect(mockGithub.lastCount, 200);
       expect(mockGithub.lastStopOnExisting, isFalse);
       expect(mockGithub.lastFromScratch, isTrue);
+      expect(mockGithub.lastFetchAll, isFalse);
+    });
+
+    test('passes fetchAll flag correctly when queueing user', () async {
+      final mockGithub = MockGitHubService()..addUserToFetchQueueResult = true;
+      final vm = GalleryViewModel(githubService: mockGithub);
+
+      final result = await vm.queueUserForFetch(
+        'all_posts_user',
+        count: 0,
+        stopOnExisting: false,
+        fromScratch: false,
+        fetchAll: true,
+      );
+
+      expect(result, isTrue);
+      expect(mockGithub.lastQueuedUser, 'all_posts_user');
+      expect(mockGithub.lastCount, 0);
+      expect(mockGithub.lastStopOnExisting, isFalse);
+      expect(mockGithub.lastFromScratch, isFalse);
+      expect(mockGithub.lastFetchAll, isTrue);
     });
 
     test('returns false when addUserToFetchQueue fails', () async {

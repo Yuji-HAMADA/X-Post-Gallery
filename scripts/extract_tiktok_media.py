@@ -532,8 +532,9 @@ async def run():
                     continue
                 seen_restored.add(tid)
                 new_tweets.append(item)
-            print(f"🔄 Resuming TikTok ({resume_key}): {len(new_tweets)}/{args.num} posts restored from checkpoint.")
-            if len(new_tweets) >= args.num:
+            target_label = "all" if args.num <= 0 else str(args.num)
+            print(f"🔄 Resuming TikTok ({resume_key}): {len(new_tweets)}/{target_label} posts restored from checkpoint.")
+            if args.num > 0 and len(new_tweets) >= args.num:
                 final_tweets = new_tweets[:args.num]
                 write_tweets_output(final_tweets, output_file)
                 clear_resume_state(resume_key)
@@ -552,7 +553,7 @@ async def run():
 
     def process_incoming_post(post):
         nonlocal skipped_count, hit_existing, saw_skipped_known_in_scroll
-        if len(new_tweets) >= args.num or hit_existing:
+        if (args.num > 0 and len(new_tweets) >= args.num) or hit_existing:
             return False
         tid = str(post.get("id") or "")
         is_pinned = bool(post.get("is_pinned", False))
@@ -668,19 +669,19 @@ async def run():
         MAX_STALLS = 6
         start_time = time.time()
 
-        while len(new_tweets) < args.num and not hit_existing and not rate_limit_hit:
+        while (args.num <= 0 or len(new_tweets) < args.num) and not hit_existing and not rate_limit_hit:
             prev_new = len(new_tweets)
             prev_seen = len(seen_ids)
             saw_resumed = False
             saw_skipped_known_in_scroll = False
 
-            while api_posts_queue and len(new_tweets) < args.num and not hit_existing:
+            while api_posts_queue and (args.num <= 0 or len(new_tweets) < args.num) and not hit_existing:
                 post = api_posts_queue.pop(0)
                 if str(post.get("id") or "") in resumed_ids:
                     saw_resumed = True
                 process_incoming_post(post)
 
-            if len(new_tweets) >= args.num or hit_existing or rate_limit_hit:
+            if (args.num > 0 and len(new_tweets) >= args.num) or hit_existing or rate_limit_hit:
                 break
 
             if not has_more and not api_posts_queue:
@@ -732,14 +733,15 @@ async def run():
 
         if rate_limit_hit:
             if new_tweets:
+                target_label = "all" if args.num <= 0 else str(args.num)
                 save_resume_state(resume_key, new_tweets, resumed_ids | seen_ids, target_num=args.num)
-                print(f"💾 Saved TikTok resume checkpoint ({resume_key}): {len(new_tweets)}/{args.num} posts.")
+                print(f"💾 Saved TikTok resume checkpoint ({resume_key}): {len(new_tweets)}/{target_label} posts.")
             write_crawl_result(target_user or source_mode, len(new_tweets), status="rate_limit", result_file=result_file)
             print("🚨 Rate limit detected from TikTok! Exiting with code 42.")
             await browser.close()
             sys.exit(42)
 
-        final_tweets = new_tweets[:args.num]
+        final_tweets = new_tweets[:args.num] if args.num > 0 else new_tweets
         write_tweets_output(final_tweets, output_file)
         clear_resume_state(resume_key)
         reported_pinned = (

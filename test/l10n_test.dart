@@ -54,6 +54,8 @@ void main() {
       expect(l10n.stopOnExistingLabel, 'ストップオン');
       expect(l10n.skipExistingLabel, 'スキップ');
       expect(l10n.fromScratchLabel, '初めから');
+      expect(l10n.fetchAllLabel, '全件取得');
+      expect(l10n.fetchAllHint, '初回ポストまで全件取得（既存のGistデータは保持）');
       expect(l10n.load, '読込');
       expect(
         l10n.autoUnfavoritedSyncedNotice(2),
@@ -253,6 +255,11 @@ void main() {
       expect(l10n.stopOnExistingLabel, 'Stop on Existing');
       expect(l10n.skipExistingLabel, 'Skip Existing');
       expect(l10n.fromScratchLabel, 'From Scratch');
+      expect(l10n.fetchAllLabel, 'Fetch All');
+      expect(
+        l10n.fetchAllHint,
+        'Fetch all posts from the first post (keeps saved Gist posts)',
+      );
       expect(l10n.load, 'Load');
       expect(l10n.saveGistIdNote, 'Save this Gist ID to restore your favorites after reinstallation:');
       expect(

@@ -6,10 +6,12 @@ import '../../../l10n/app_localizations.dart';
 enum AppendFetchMode {
   stopOnExisting,
   skip,
-  fromScratch;
+  fromScratch,
+  fetchAll;
 
   bool get isStopOnExisting => this == AppendFetchMode.stopOnExisting;
   bool get isFromScratch => this == AppendFetchMode.fromScratch;
+  bool get isFetchAll => this == AppendFetchMode.fetchAll;
 }
 
 /// 追加設定ダイアログ（件数 + モード選択）
@@ -18,9 +20,10 @@ class AppendConfigDialog extends StatefulWidget {
   const AppendConfigDialog({super.key});
 
   /// 設定を返す（キャンセル時はnull）
-  static Future<({int count, bool stopOnExisting, bool fromScratch})?> show(
-    BuildContext context,
-  ) =>
+  static Future<
+    ({int count, bool stopOnExisting, bool fromScratch, bool fetchAll})?
+  >
+  show(BuildContext context) =>
       showDialog(context: context, builder: (_) => const AppendConfigDialog());
 
   @override
@@ -40,6 +43,7 @@ class _AppendConfigDialogState extends State<AppendConfigDialog> {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
+    final isFetchAll = _mode.isFetchAll;
 
     return AlertDialog(
       title: Text(l10n.appendConfigTitle),
@@ -49,6 +53,7 @@ class _AppendConfigDialogState extends State<AppendConfigDialog> {
         children: [
           TextField(
             controller: _countController,
+            enabled: !isFetchAll,
             keyboardType: TextInputType.number,
             inputFormatters: [FilteringTextInputFormatter.digitsOnly],
             decoration: InputDecoration(
@@ -75,10 +80,22 @@ class _AppendConfigDialogState extends State<AppendConfigDialog> {
                 icon: const Icon(Icons.restart_alt),
                 tooltip: l10n.fromScratchLabel,
               ),
+              ButtonSegment(
+                value: AppendFetchMode.fetchAll,
+                icon: const Icon(Icons.all_inclusive),
+                tooltip: l10n.fetchAllLabel,
+              ),
             ],
             selected: {_mode},
             onSelectionChanged: (s) => setState(() => _mode = s.first),
           ),
+          if (isFetchAll) ...[
+            const SizedBox(height: 12),
+            Text(
+              l10n.fetchAllHint,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
         ],
       ),
       actions: [
@@ -88,16 +105,20 @@ class _AppendConfigDialogState extends State<AppendConfigDialog> {
         ),
         ElevatedButton(
           onPressed: () {
-            final count = int.tryParse(_countController.text) ?? 100;
+            final fetchAll = _mode.isFetchAll;
+            final count = fetchAll
+                ? 0
+                : (int.tryParse(_countController.text) ?? 100);
             final stopOnExisting = _mode.isStopOnExisting;
             final fromScratch = _mode.isFromScratch;
             debugPrint(
-              'AppendConfigDialog: Execute pressed. count=$count, mode=$_mode, stopOnExisting=$stopOnExisting, fromScratch=$fromScratch',
+              'AppendConfigDialog: Execute pressed. count=$count, mode=$_mode, stopOnExisting=$stopOnExisting, fromScratch=$fromScratch, fetchAll=$fetchAll',
             );
             Navigator.pop(context, (
               count: count,
               stopOnExisting: stopOnExisting,
               fromScratch: fromScratch,
+              fetchAll: fetchAll,
             ));
           },
           child: Text(l10n.execute),

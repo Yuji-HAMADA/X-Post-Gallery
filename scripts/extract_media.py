@@ -595,6 +595,15 @@ def select_resume_cursor(last_non_pinned_id, tweet_page_cursor, fallback_cursor=
         return tweet_page_cursor[last_non_pinned_id]
     return fallback_cursor
 
+def has_reached_target(collected_count, target_num):
+    """取得件数が上限に達したか判定する（target_num <= 0 は上限なしの全件取得）。"""
+    return target_num > 0 and collected_count >= target_num
+
+
+def format_target_num(target_num):
+    return "all" if target_num <= 0 else str(target_num)
+
+
 def next_no_new_scrolls(
     current_no_new_scrolls,
     *,
@@ -1363,11 +1372,11 @@ async def run():
         if resume_state:
             new_tweets, resumed_ids, active_resume_cursor = apply_resume_state(resume_state, skip_ids)
             print(
-                f"🔄 Resuming {target_label}: {len(new_tweets)}/{args.num} tweets restored from checkpoint "
+                f"🔄 Resuming {target_label}: {len(new_tweets)}/{format_target_num(args.num)} tweets restored from checkpoint "
                 f"(cursor={'yes' if active_resume_cursor else 'no'})."
             )
-            # 復元時点で既に目標件数に達している場合はブラウザ起動せず即完了
-            if len(new_tweets) >= args.num:
+            # 復元時点で既に目標件数に達している場合はブラウザ起動せず即完了（全件取得時は到達扱いしない）
+            if has_reached_target(len(new_tweets), args.num):
                 final_tweets = new_tweets[:args.num]
                 write_tweets_output(final_tweets)
                 clear_resume_state(args.user)
@@ -1550,7 +1559,7 @@ async def run():
         if rate_limit_hit:
             if new_tweets or active_resume_cursor:
                 save_resume_state(args.user, new_tweets, resumed_ids, cursor=active_resume_cursor, target_num=args.num)
-                print(f"💾 Preserved resume checkpoint for {target_label}: {len(new_tweets)}/{args.num} tweets.")
+                print(f"💾 Preserved resume checkpoint for {target_label}: {len(new_tweets)}/{format_target_num(args.num)} tweets.")
             write_crawl_result(args.user, len(new_tweets), status="rate_limit")
             print("🚨 Rate limit detected from X! Exiting with code 42.")
             await browser.close()
@@ -1664,7 +1673,7 @@ async def run():
         observed_pinned_ids = set()
         start_time = time.time()
 
-        while len(new_tweets) < args.num and not hit_existing and not rate_limit_hit:
+        while not has_reached_target(len(new_tweets), args.num) and not hit_existing and not rate_limit_hit:
             prev_new_count = len(new_tweets)
             saw_resumed_in_scroll = False
             saw_skipped_known_in_scroll = False
@@ -1672,7 +1681,7 @@ async def run():
 
             if graphql_mode_active:
                 # --- 高速経路: GraphQL レスポンス直接抽出（DOM評価 & Syndication API 不要） ---
-                while graphql_records_queue and len(new_tweets) < args.num and not hit_existing:
+                while graphql_records_queue and not has_reached_target(len(new_tweets), args.num) and not hit_existing:
                     tid, is_pinned, data = graphql_records_queue.pop(0)
                     total_articles_detected += 1
                     if is_pinned and tid:
@@ -1770,10 +1779,10 @@ async def run():
                     new_tweets.append(data)
                     print(f"  [{len(new_tweets)}] Saved: @{tid}")
 
-                    if len(new_tweets) >= args.num:
+                    if has_reached_target(len(new_tweets), args.num):
                         break
 
-            if len(new_tweets) >= args.num or hit_existing or rate_limit_hit: break
+            if has_reached_target(len(new_tweets), args.num) or hit_existing or rate_limit_hit: break
 
             # スキップモードで既知投稿を大量に通過中の進捗を100件ごとに表示
             if not args.stop_on_existing and skipped_count >= last_skipped_progress_milestone + 100:
@@ -1862,7 +1871,7 @@ async def run():
                     target_num=args.num,
                 )
                 print(
-                    f"💾 Saved resume checkpoint for {target_label}: {len(new_tweets)}/{args.num} tweets "
+                    f"💾 Saved resume checkpoint for {target_label}: {len(new_tweets)}/{format_target_num(args.num)} tweets "
                     f"(cursor={'yes' if checkpoint_cursor else 'no'})."
                 )
             write_crawl_result(args.user, len(new_tweets), status="rate_limit")

@@ -737,12 +737,14 @@ class GalleryViewModel extends ChangeNotifier {
     required int count,
     required bool stopOnExisting,
     bool fromScratch = false,
+    bool fetchAll = false,
   }) async {
     return _githubService.addUserToFetchQueue(
       username,
       count: count,
       stopOnExisting: stopOnExisting,
       fromScratch: fromScratch,
+      fetchAll: fetchAll,
     );
   }
 

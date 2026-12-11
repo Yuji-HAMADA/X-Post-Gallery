@@ -418,7 +418,7 @@ process_slot() {
 
   for i in "${!ENTRIES[@]}"; do
     local entry="${ENTRIES[$i]}"
-    local USER COUNT STOP FROM_SCRATCH ACTION EXIT_CODE=0
+    local USER COUNT STOP FROM_SCRATCH FETCH_ALL ACTION EXIT_CODE=0
     local SKIP_COUNT="" SKIP_REMAINING=""
 
     USER=$(echo "$entry" | jq -r '.user // empty')
@@ -432,6 +432,7 @@ process_slot() {
     fi
     STOP=$(echo "$entry" | jq -r '(if .stop_on_existing == null then true else .stop_on_existing end | tostring)')
     FROM_SCRATCH=$(echo "$entry" | jq -r '(if .from_scratch == null then false else .from_scratch end | tostring)')
+    FETCH_ALL=$(echo "$entry" | jq -r '(if .fetch_all == true or .count == 0 then "true" else "false" end)')
     SKIP_COUNT=$(echo "$entry" | jq -r '.skip_count // empty')
     SKIP_REMAINING=$(echo "$entry" | jq -r '.skip_remaining // empty')
 
@@ -445,7 +446,7 @@ process_slot() {
     fi
 
     # --- 取得不可 (is_unavailable) アカウントの定期巡回スキップ ---
-    if [ "$slot_num" -eq 0 ] && [ "$ACTION" != "refresh_urls" ] && [ "$FROM_SCRATCH" != "true" ] && [ -n "$UNAVAILABLE_USERS_FILE" ] && [ -s "$UNAVAILABLE_USERS_FILE" ]; then
+    if [ "$slot_num" -eq 0 ] && [ "$ACTION" != "refresh_urls" ] && [ "$FROM_SCRATCH" != "true" ] && [ "$FETCH_ALL" != "true" ] && [ -n "$UNAVAILABLE_USERS_FILE" ] && [ -s "$UNAVAILABLE_USERS_FILE" ]; then
       if grep -Fxqi -- "$USER" "$UNAVAILABLE_USERS_FILE"; then
         echo ""
         echo "🚫 [Unavailable] Slot $slot_num [$((i+1))/$entry_count]: Skipping @$USER (marked is_unavailable in Master Gist)"
@@ -458,7 +459,7 @@ process_slot() {
     fi
 
     # --- 最終メディア更新日時フィルタ（Master Gist 参照・子Gistアクセスなし） ---
-    if [ "$slot_num" -eq 0 ] && [ "$ACTION" != "refresh_urls" ] && [ "$FROM_SCRATCH" != "true" ] && [ -n "$MIN_STALE_DAYS" ] && [ -n "$MASTER_TIMESTAMPS_FILE" ]; then
+    if [ "$slot_num" -eq 0 ] && [ "$ACTION" != "refresh_urls" ] && [ "$FROM_SCRATCH" != "true" ] && [ "$FETCH_ALL" != "true" ] && [ -n "$MIN_STALE_DAYS" ] && [ -n "$MASTER_TIMESTAMPS_FILE" ]; then
       local FRESHNESS_OUTPUT
       if ! FRESHNESS_OUTPUT=$("$PYTHON_BIN" "$PROJECT_DIR/scripts/master_freshness.py" check --timestamps-file "$MASTER_TIMESTAMPS_FILE" -u "$USER" --min-stale-days "$MIN_STALE_DAYS" 2>/dev/null); then
         local elapsed_days
@@ -476,7 +477,7 @@ process_slot() {
     # --- アダプティブ・スキップ（バックオフ）判定 ---
     # ※ Slot 0（定期巡回枠）かつ from_scratch / refresh_urls でない場合のみ適用。
     # ※ Slot 1（ユーザーリクエスト枠）は明示的なオンデマンド実行のためスキップせず即時実行
-    if [ "$slot_num" -eq 0 ] && [ "$ACTION" != "refresh_urls" ] && [ "$FROM_SCRATCH" != "true" ]; then
+    if [ "$slot_num" -eq 0 ] && [ "$ACTION" != "refresh_urls" ] && [ "$FROM_SCRATCH" != "true" ] && [ "$FETCH_ALL" != "true" ]; then
       local SHOULD_SKIP_ARGS=(--state-file "$PLATFORM_ADAPTIVE_STATE" should-skip -u "$USER")
       [ -n "$SKIP_COUNT" ] && SHOULD_SKIP_ARGS+=(--queue-count "$SKIP_COUNT")
       [ -n "$SKIP_REMAINING" ] && SHOULD_SKIP_ARGS+=(--queue-remaining "$SKIP_REMAINING")
@@ -540,7 +541,7 @@ process_slot() {
       fi
     else
       echo ""
-      echo "▶️ Slot $slot_num [$((i+1))/$entry_count]: @$USER (platform=$PLATFORM, count=$COUNT, stop_on_existing=$STOP, from_scratch=$FROM_SCRATCH)"
+      echo "▶️ Slot $slot_num [$((i+1))/$entry_count]: @$USER (platform=$PLATFORM, count=$COUNT, stop_on_existing=$STOP, from_scratch=$FROM_SCRATCH, fetch_all=$FETCH_ALL)"
       rm -f "$PLATFORM_RESULT_FILE"
 
       local PLATFORM_FLAGS=()
@@ -548,7 +549,9 @@ process_slot() {
         PLATFORM_FLAGS=(--platform "$PLATFORM")
       fi
 
-      if [ "$FROM_SCRATCH" = "true" ]; then
+      if [ "$FETCH_ALL" = "true" ]; then
+        ./append_gist.sh "${PLATFORM_FLAGS[@]}" -g "$MASTER_GIST_ID" -u "$USER" --fetch-all || EXIT_CODE=$?
+      elif [ "$FROM_SCRATCH" = "true" ]; then
         ./append_gist.sh "${PLATFORM_FLAGS[@]}" -g "$MASTER_GIST_ID" -u "$USER" -n "$COUNT" --from-scratch || EXIT_CODE=$?
       elif [ "$STOP" = "true" ]; then
         ./append_gist.sh "${PLATFORM_FLAGS[@]}" -g "$MASTER_GIST_ID" -u "$USER" -n "$COUNT" -s || EXIT_CODE=$?

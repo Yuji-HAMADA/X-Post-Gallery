@@ -27,7 +27,7 @@ RESULT_FILE = os.path.join(DATA_DIR, ".last_fetch_result.json")
 IG_RESULT_FILE = os.path.join(DATA_DIR, ".last_fetch_result_instagram.json")
 TIKTOK_RESULT_FILE = os.path.join(DATA_DIR, ".last_fetch_result_tiktok.json")
 GIST_MAX_TWEETS = 2000   # 複数ユーザー相乗り時の分割閾値 & 1回の最大取得件数上限
-USER_MAX_TWEETS = 10000  # 1ユーザー単独Gistでの累計保持上限（コンパクトJSONで ~4MB < GitHub 10MB制限）
+USER_MAX_TWEETS = 20000  # 1ユーザー単独Gistでの累計保持上限（コンパクトJSONで ~6〜7MB < GitHub 10MB制限）
 IG_URL_REFRESH_BUFFER_SECONDS = 24 * 3600        # Instagram画像署名URL (寿命~4日) の事前リフレッシュ閾値（残り24時間）
 IG_VIDEO_URL_REFRESH_BUFFER_SECONDS = 6 * 3600   # Instagram動画署名URL (寿命~24時間) の事前リフレッシュ閾値（残り6時間）
 TIKTOK_URL_REFRESH_BUFFER_SECONDS = 12 * 3600    # TikTokサムネイル/画像URL (寿命~48時間) の事前リフレッシュ閾値（残り12時間）
@@ -85,10 +85,11 @@ def parse_args():
     parser.add_argument("-g", "--gist-id", required=True, help="Append対象のGist ID")
     parser.add_argument("-u", "--user", default=None, help="Target user ID")
     parser.add_argument("-m", "--mode", default="post_only", help="(deprecated, ignored: always post_only)")
-    parser.add_argument("-n", "--num", type=int, default=500, help=f"最大取得件数（上限{GIST_MAX_TWEETS}）")
+    parser.add_argument("-n", "--num", type=int, default=500, help=f"最大取得件数（通常上限{GIST_MAX_TWEETS}、0または--fetch-allで上限なし）")
     parser.add_argument("-s", "--stop-on-existing", action="store_true", help="既存IDに当たったら停止")
     parser.add_argument("--is-candidate", action="store_true", help="新規ユーザーの場合Candidateとして登録")
     parser.add_argument("--from-scratch", action="store_true", help="既存データを削除して最初から取得し直す")
+    parser.add_argument("--fetch-all", action="store_true", help="初回ポストまで全件取得（件数上限なし・既存Gistデータは削除せず保持）")
     parser.add_argument("--force-empty", action="store_true", help="Gistが0件でも強制続行")
     parser.add_argument("-p", "--promote-gist-id", default=None,
                         help="移動先Gist IDを手動指定")
@@ -107,7 +108,13 @@ def parse_args():
     parser.add_argument("--flush-pending-master", default=None,
                         help="指定ファイルに保留されている Master Gist 更新差分を1回の PATCH で一括反映して終了する")
     args = parser.parse_args()
-    if args.num > GIST_MAX_TWEETS:
+    if args.fetch_all or args.num <= 0:
+        # 全件取得モード: 件数上限なし・既知IDをスキップして遡る・既存Gistデータは削除しない
+        args.fetch_all = True
+        args.num = 0
+        args.stop_on_existing = False
+        args.from_scratch = False
+    elif args.num > GIST_MAX_TWEETS:
         print(f"⚠️  --num {args.num} exceeds limit. Capping at {GIST_MAX_TWEETS}.")
         args.num = GIST_MAX_TWEETS
     return args
@@ -1011,7 +1018,11 @@ def append_tweets(existing_tweets, new_tweets, refresh_urls=False):
         print(f"✨ Appended: {len(unique_new)} new tweets")
     if refreshed_count:
         print(f"🔄 Refreshed signed media URLs for {refreshed_count} existing posts")
-    return unique_new + updated_existing
+    merged = unique_new + updated_existing
+    # 過去ポスト遡り取得（スキップ／全件取得）時も新しい順を維持する
+    if any(get_tweet_sort_key(t) > 0 for t in merged):
+        merged.sort(key=get_tweet_sort_key, reverse=True)
+    return merged
 
 # ---------------------------------------------------------------------------
 # Gist作成・移動 (インメモリ更新)

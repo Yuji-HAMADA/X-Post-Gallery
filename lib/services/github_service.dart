@@ -388,6 +388,7 @@ class GitHubService {
     int? count,
     bool stopOnExisting = true,
     bool fromScratch = false,
+    bool fetchAll = false,
   }) async {
     debugPrint('GitHubService: addUserToFetchQueue username=$username');
     final slots = await _loadQueueSlots();
@@ -405,10 +406,15 @@ class GitHubService {
 
     final newEntry = <String, dynamic>{
       'user': username,
-      'stop_on_existing': fromScratch ? false : stopOnExisting,
-      'from_scratch': fromScratch,
+      'stop_on_existing': (fromScratch || fetchAll) ? false : stopOnExisting,
+      'from_scratch': fetchAll ? false : fromScratch,
     };
-    if (count != null) newEntry['count'] = count;
+    if (fetchAll) {
+      newEntry['fetch_all'] = true;
+      newEntry['count'] = 0;
+    } else if (count != null) {
+      newEntry['count'] = count;
+    }
     target.users.add(newEntry);
     target.data['users'] = target.users;
 

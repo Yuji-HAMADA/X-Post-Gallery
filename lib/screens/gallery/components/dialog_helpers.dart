@@ -269,6 +269,7 @@ Future<bool> queueUserWithConfigDialog(
     count: result.count,
     stopOnExisting: result.stopOnExisting,
     fromScratch: result.fromScratch,
+    fetchAll: result.fetchAll,
   );
   if (success && registerOnSuccess) {
     await vm.registerUser(username);

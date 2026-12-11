@@ -412,8 +412,8 @@ class TestAppendToGistQueueDefense(unittest.TestCase):
         tweet_ids = {t["username"]: t["id_str"] for t in merged["tweets"]}
         self.assertEqual(tweet_ids, {"alice": "11", "bob": "20", "carol": "30"})
 
-    def test_single_user_child_gist_accumulates_up_to_10000_without_truncating_at_2000(self):
-        """単独占有の子Gistは2,000件超でも新規Gist乱立や切り捨てをせず10,000件まで蓄積し、相乗り時は単独Gistへ全件移行すること"""
+    def test_single_user_child_gist_accumulates_up_to_20000_without_truncating_at_2000(self):
+        """単独占有の子Gistは2,000件超でも新規Gist乱立や切り捨てをせず20,000件まで蓄積し、相乗り時は単独Gistへ全件移行すること"""
         make_tweets = lambda n: [{"id_str": str(i), "media_urls": [f"https://img/{i}.jpg"]} for i in range(n)]
 
         # 1. 単独占有Gist: 3,500件になっても同一Gistにそのまま保存され、create_gist_for_user は呼ばれない
@@ -448,13 +448,14 @@ class TestAppendToGistQueueDefense(unittest.TestCase):
         self.assertIn("bob", shared_cache["g_shared"]["data"]["users"])
         self.assertTrue(shared_cache["g_shared"]["is_modified"])
 
-        # 3. 10,000件超過時は USER_MAX_TWEETS (10,000件) で上限キャップされること
+        # 3. 20,000件超過時は USER_MAX_TWEETS (20,000件) で上限キャップされること
         with patch("append_to_gist.create_gist_for_user") as mock_create:
             final_id, updated = append_to_gist.update_or_migrate_user_gist_in_memory(
-                "g_solo", solo_data, "alice", make_tweets(10500), solo_cache
+                "g_solo", solo_data, "alice", make_tweets(20500), solo_cache
             )
             mock_create.assert_not_called()
         self.assertEqual(len(updated["users"]["alice"]["tweets"]), append_to_gist.USER_MAX_TWEETS)
+        self.assertEqual(append_to_gist.USER_MAX_TWEETS, 20000)
 
     @patch("append_to_gist.subprocess.run")
     def test_fetch_gist_data_retries_transient_gh_api_error_and_fast_fails_404(self, mock_run):

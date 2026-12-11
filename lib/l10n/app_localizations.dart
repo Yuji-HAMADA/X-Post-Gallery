@@ -255,6 +255,11 @@ class AppLocalizations {
       isJapanese ? 'スキップ' : 'Skip Existing';
   String get fromScratchLabel =>
       isJapanese ? '初めから' : 'From Scratch';
+  String get fetchAllLabel =>
+      isJapanese ? '全件取得' : 'Fetch All';
+  String get fetchAllHint => isJapanese
+      ? '初回ポストまで全件取得（既存のGistデータは保持）'
+      : 'Fetch all posts from the first post (keeps saved Gist posts)';
 
   // --- Gist & Auth [JA: Gist・認証関連 / EN: Gist & Authentication] ---
 

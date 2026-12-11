@@ -7,7 +7,9 @@ import 'package:x_post_gallery/screens/gallery/components/append_config_dialog.d
 void main() {
   Widget buildTestableWidget({
     required Locale locale,
-    required void Function(({int count, bool stopOnExisting, bool fromScratch})?) onResult,
+    required void Function(
+      ({int count, bool stopOnExisting, bool fromScratch, bool fetchAll})?,
+    ) onResult,
   }) {
     return MaterialApp(
       locale: locale,
@@ -52,15 +54,18 @@ void main() {
       expect(find.text('ストップオン'), findsNothing);
       expect(find.text('スキップ'), findsNothing);
       expect(find.text('初めから'), findsNothing);
+      expect(find.text('全件取得'), findsNothing);
 
       expect(find.byIcon(Icons.stop_circle_outlined), findsOneWidget);
       expect(find.byIcon(Icons.skip_next), findsOneWidget);
       expect(find.byIcon(Icons.restart_alt), findsOneWidget);
+      expect(find.byIcon(Icons.all_inclusive), findsOneWidget);
 
       // Tooltip にローカライズされた文字列が設定されていること
       expect(find.byTooltip('ストップオン'), findsOneWidget);
       expect(find.byTooltip('スキップ'), findsOneWidget);
       expect(find.byTooltip('初めから'), findsOneWidget);
+      expect(find.byTooltip('全件取得'), findsOneWidget);
     });
 
     testWidgets('English locale renders icons and localized English tooltips without text labels in segments', (tester) async {
@@ -82,19 +87,22 @@ void main() {
       expect(find.text('Stop on Existing'), findsNothing);
       expect(find.text('Skip Existing'), findsNothing);
       expect(find.text('From Scratch'), findsNothing);
+      expect(find.text('Fetch All'), findsNothing);
 
       expect(find.byIcon(Icons.stop_circle_outlined), findsOneWidget);
       expect(find.byIcon(Icons.skip_next), findsOneWidget);
       expect(find.byIcon(Icons.restart_alt), findsOneWidget);
+      expect(find.byIcon(Icons.all_inclusive), findsOneWidget);
 
       // Tooltip にローカライズされた英語文字列が設定されていること
       expect(find.byTooltip('Stop on Existing'), findsOneWidget);
       expect(find.byTooltip('Skip Existing'), findsOneWidget);
       expect(find.byTooltip('From Scratch'), findsOneWidget);
+      expect(find.byTooltip('Fetch All'), findsOneWidget);
     });
 
     testWidgets('Selecting From Scratch icon returns correct configuration', (tester) async {
-      ({int count, bool stopOnExisting, bool fromScratch})? result;
+      ({int count, bool stopOnExisting, bool fromScratch, bool fetchAll})? result;
 
       await tester.pumpWidget(
         buildTestableWidget(
@@ -117,10 +125,11 @@ void main() {
       expect(result!.count, 100);
       expect(result!.stopOnExisting, isFalse);
       expect(result!.fromScratch, isTrue);
+      expect(result!.fetchAll, isFalse);
     });
 
     testWidgets('Editing count and selecting Skip icon returns modified configuration', (tester) async {
-      ({int count, bool stopOnExisting, bool fromScratch})? result;
+      ({int count, bool stopOnExisting, bool fromScratch, bool fetchAll})? result;
 
       await tester.pumpWidget(
         buildTestableWidget(
@@ -148,6 +157,36 @@ void main() {
       expect(result!.count, 50);
       expect(result!.stopOnExisting, isFalse);
       expect(result!.fromScratch, isFalse);
+      expect(result!.fetchAll, isFalse);
+    });
+
+    testWidgets('Selecting Fetch All icon disables count field, shows hint, and returns fetchAll=true with fromScratch=false', (tester) async {
+      ({int count, bool stopOnExisting, bool fromScratch, bool fetchAll})? result;
+
+      await tester.pumpWidget(
+        buildTestableWidget(
+          locale: const Locale('ja'),
+          onResult: (res) => result = res,
+        ),
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byIcon(Icons.all_inclusive));
+      await tester.pumpAndSettle();
+
+      final textField = tester.widget<TextField>(find.byType(TextField));
+      expect(textField.enabled, isFalse);
+      expect(find.text('初回ポストまで全件取得（既存のGistデータは保持）'), findsOneWidget);
+
+      await tester.tap(find.text('実行'));
+      await tester.pumpAndSettle();
+
+      expect(result, isNotNull);
+      expect(result!.count, 0);
+      expect(result!.stopOnExisting, isFalse);
+      expect(result!.fromScratch, isFalse);
+      expect(result!.fetchAll, isTrue);
     });
   });
 }

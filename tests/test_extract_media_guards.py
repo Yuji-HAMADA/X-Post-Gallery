@@ -552,6 +552,73 @@ class TestExtractMediaGuards(unittest.TestCase):
             0,
         )
 
+    def test_fetch_all_args_and_unlimited_target_handling(self):
+        """--fetch-all 指定時は2000件上限を解除し、stop_on_existing/from_scratch を無効化して -n 0 を渡すこと"""
+        with patch.object(
+            sys,
+            "argv",
+            ["append_to_gist.py", "-g", "dummy_gist", "-u", "alice", "--fetch-all", "-s", "--from-scratch"],
+        ):
+            args = append_to_gist.parse_args()
+            self.assertTrue(args.fetch_all)
+            self.assertEqual(args.num, 0)
+            self.assertFalse(args.stop_on_existing)
+            self.assertFalse(args.from_scratch)
+
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value.returncode = 0
+            append_to_gist.run_extraction(args, "/tmp/dummy_skip_ids.txt")
+            called_cmd = mock_run.call_args[0][0]
+            self.assertIn("-n", called_cmd)
+            self.assertEqual(called_cmd[called_cmd.index("-n") + 1], "0")
+            self.assertNotIn("--stop-on-existing", called_cmd)
+
+        # target_num == 0 は上限なし（常に False）
+        self.assertFalse(extract_media.has_reached_target(0, 0))
+        self.assertFalse(extract_media.has_reached_target(5000, 0))
+        self.assertTrue(extract_media.has_reached_target(2000, 2000))
+        self.assertEqual(extract_media.format_target_num(0), "all")
+        self.assertEqual(extract_media.format_target_num(500), "500")
+
+    def test_append_tweets_keeps_existing_and_sorts_newest_first_when_adding_older_posts(self):
+        """全件取得で過去ポストを追記しても既存Gistポストを保持したまま新しい順に並ぶこと"""
+        existing = [
+            {
+                "id_str": "2000000000000000000",
+                "created_at": "2026-12-10 18:00:00 JST",
+                "media_urls": ["https://img/newest.jpg"],
+            },
+            {
+                # X上で削除済みで再取得されない既存ポスト
+                "id_str": "1950000000000000000",
+                "created_at": "2026-06-01 12:00:00 JST",
+                "media_urls": ["https://img/deleted_on_x.jpg"],
+            },
+        ]
+        older_fetched = [
+            {
+                "id_str": "1800000000000000000",
+                "created_at": "2025-01-10 09:00:00 JST",
+                "media_urls": ["https://img/older1.jpg"],
+            },
+            {
+                "id_str": "1700000000000000000",
+                "created_at": "2024-01-01 00:00:00 JST",
+                "media_urls": ["https://img/oldest.jpg"],
+            },
+        ]
+
+        merged = append_to_gist.append_tweets(existing, older_fetched)
+        self.assertEqual(
+            [t["id_str"] for t in merged],
+            [
+                "2000000000000000000",
+                "1950000000000000000",
+                "1800000000000000000",
+                "1700000000000000000",
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
