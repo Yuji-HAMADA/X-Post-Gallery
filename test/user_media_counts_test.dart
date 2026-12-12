@@ -103,33 +103,49 @@ void main() {
       expect(videoOnly.mediaCount, 2);
     });
 
-    test('UserGistEntry and buildMasterGistJson preserve media_count, post_count, x_media_count, full_classified', () {
+    test('UserGistEntry and buildMasterGistJson preserve media_count, post_count, x_media_count, full_fetched, full_classified', () {
       final entry = UserGistEntry.fromDynamic({
         'gist_id': 'g_alice',
         'priority_updated_at': 0,
         'media_count': 248,
         'post_count': 120,
         'x_media_count': 850,
-        'full_classified': true,
+        'full_fetched': true,
+        'full_classified': false,
       });
       expect(entry.mediaCount, 248);
       expect(entry.postCount, 120);
       expect(entry.xMediaCount, 850);
-      expect(entry.isFullClassified, isTrue);
+      expect(entry.isFullFetched, isTrue);
+      expect(entry.isFullClassified, isFalse);
+
+      // 後方互換: full_classified のみ true の既存エントリも isFullFetched=true と判定されること
+      final legacyClassifiedEntry = UserGistEntry.fromDynamic({
+        'gist_id': 'g_bob',
+        'priority_updated_at': 0,
+        'full_classified': true,
+      });
+      expect(legacyClassifiedEntry.isFullFetched, isTrue);
+      expect(legacyClassifiedEntry.isFullClassified, isTrue);
 
       final repo = GalleryRepository();
       final jsonStr = repo.buildMasterGistJson(
         const [],
         userName: 'master',
-        userGists: {'alice': 'g_alice'},
-        userGistEntries: {'alice': entry},
+        userGists: {'alice': 'g_alice', 'bob': 'g_bob'},
+        userGistEntries: {'alice': entry, 'bob': legacyClassifiedEntry},
       );
       final decoded = json.decode(jsonStr) as Map<String, dynamic>;
       final alice = decoded['user_gists']['alice'] as Map<String, dynamic>;
       expect(alice['media_count'], 248);
       expect(alice['post_count'], 120);
       expect(alice['x_media_count'], 850);
-      expect(alice['full_classified'], isTrue);
+      expect(alice['full_fetched'], isTrue);
+      expect(alice.containsKey('full_classified'), isFalse);
+
+      final bob = decoded['user_gists']['bob'] as Map<String, dynamic>;
+      expect(bob['full_fetched'], isTrue);
+      expect(bob['full_classified'], isTrue);
     });
 
     testWidgets('UserCard shows bottom-right media count pill only when > 0', (tester) async {

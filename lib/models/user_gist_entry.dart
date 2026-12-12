@@ -14,6 +14,7 @@ class UserGistEntry {
   final int? mediaCount;
   final int? postCount;
   final int? xMediaCount;
+  final bool isFullFetched;
   final bool isFullClassified;
 
   const UserGistEntry({
@@ -28,6 +29,7 @@ class UserGistEntry {
     this.mediaCount,
     this.postCount,
     this.xMediaCount,
+    this.isFullFetched = false,
     this.isFullClassified = false,
   });
 
@@ -83,6 +85,9 @@ class UserGistEntry {
       final isCandidate = value['is_candidate'] == true;
       final isUnavailable = value['is_unavailable'] == true;
       final hasVideo = value['has_video'] == true;
+      final isFullClassified = value['full_classified'] == true;
+      // 後方互換: 分離前に full_classified=true だったアカウントも全件取得済みとして扱う
+      final isFullFetched = value['full_fetched'] == true || isFullClassified;
       return UserGistEntry(
         gistId: gistId,
         priorityUpdatedAt: _parseIntTimestamp(value['priority_updated_at']),
@@ -95,7 +100,8 @@ class UserGistEntry {
         mediaCount: _parseOptionalCount(value['media_count']),
         postCount: _parseOptionalCount(value['post_count']),
         xMediaCount: _parseOptionalCount(value['x_media_count']),
-        isFullClassified: value['full_classified'] == true,
+        isFullFetched: isFullFetched,
+        isFullClassified: isFullClassified,
       );
     } else if (value is String) {
       return UserGistEntry(
@@ -129,6 +135,7 @@ class UserGistEntry {
     int? mediaCount,
     int? postCount,
     int? xMediaCount,
+    bool? isFullFetched,
     bool? isFullClassified,
   }) {
     return UserGistEntry(
@@ -143,6 +150,7 @@ class UserGistEntry {
       mediaCount: mediaCount ?? this.mediaCount,
       postCount: postCount ?? this.postCount,
       xMediaCount: xMediaCount ?? this.xMediaCount,
+      isFullFetched: isFullFetched ?? this.isFullFetched,
       isFullClassified: isFullClassified ?? this.isFullClassified,
     );
   }
@@ -159,6 +167,7 @@ class UserGistEntry {
     if (mediaCount != null && mediaCount! > 0) 'media_count': mediaCount,
     if (postCount != null && postCount! > 0) 'post_count': postCount,
     if (xMediaCount != null && xMediaCount! >= 0) 'x_media_count': xMediaCount,
+    if (isFullFetched) 'full_fetched': true,
     if (isFullClassified) 'full_classified': true,
   };
 
@@ -178,6 +187,7 @@ class UserGistEntry {
           mediaCount == other.mediaCount &&
           postCount == other.postCount &&
           xMediaCount == other.xMediaCount &&
+          isFullFetched == other.isFullFetched &&
           isFullClassified == other.isFullClassified;
 
   @override
@@ -195,10 +205,11 @@ class UserGistEntry {
         mediaCount,
         postCount,
         xMediaCount,
+        isFullFetched,
         isFullClassified,
       );
 
   @override
   String toString() =>
-      'UserGistEntry(gistId: $gistId, priorityUpdatedAt: $priorityUpdatedAt, isCandidate: $isCandidate, isUnavailable: $isUnavailable, hasVideo: $hasVideo, lastMediaUpdatedAt: $lastMediaUpdatedAt, categories: $categories, categoryThumbs: $categoryThumbs, mediaCount: $mediaCount, postCount: $postCount, xMediaCount: $xMediaCount, isFullClassified: $isFullClassified)';
+      'UserGistEntry(gistId: $gistId, priorityUpdatedAt: $priorityUpdatedAt, isCandidate: $isCandidate, isUnavailable: $isUnavailable, hasVideo: $hasVideo, lastMediaUpdatedAt: $lastMediaUpdatedAt, categories: $categories, categoryThumbs: $categoryThumbs, mediaCount: $mediaCount, postCount: $postCount, xMediaCount: $xMediaCount, isFullFetched: $isFullFetched, isFullClassified: $isFullClassified)';
 }

@@ -1510,6 +1510,7 @@ class GalleryViewModel extends ChangeNotifier {
                                     remoteEntry.postCount)),
                         xMediaCount:
                             remoteEntry.xMediaCount ?? localEntry.xMediaCount,
+                        isFullFetched: remoteEntry.isFullFetched,
                         isFullClassified: remoteEntry.isFullClassified,
                       );
 

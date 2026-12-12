@@ -1254,6 +1254,11 @@ def process_multi_user_append(
         should_classify_user = bool(classify_and_prune and not user_is_candidate)
         if classify_and_prune and user_is_candidate:
             print(f"ℹ️ Skipping classify-and-prune for Candidate account @{user}.")
+        old_full_fetched = (
+            bool(existing_entry.get("full_fetched", False) or existing_entry.get("full_classified", False))
+            if isinstance(existing_entry, dict)
+            else False
+        )
         pin_only_update = False
         master_newer_tweet_drifted = False
         added_new = 0
@@ -1291,11 +1296,13 @@ def process_multi_user_append(
             master_newer_tweet_drifted = bool(desired_master) and (
                 current_master is None or latest_child_ts > current_master_ts
             )
-            # 新規投稿0件・ピン状態変化なし・URLリフレッシュなし・取得不可解除なし・Masterズレなし・全件分類不要なら無変更としてスキップ
+            needs_full_fetched_mark = bool(fetch_all and merged and not old_full_fetched)
+            # 新規投稿0件・ピン状態変化なし・URLリフレッシュなし・取得不可解除なし・Masterズレなし・全件取得/分類マーク不要なら無変更としてスキップ
             if (
                 merged == existing
                 and not was_unavailable
                 and not master_newer_tweet_drifted
+                and not needs_full_fetched_mark
                 and not (should_classify_user and fetch_all)
                 and ((len(tweets) == 0 and not pin_changed) or not master_thumb_differs)
             ):
@@ -1391,6 +1398,14 @@ def process_multi_user_append(
             user_priority = now_ms
             old_last_media_updated_at = None
 
+        if fetch_all and merged:
+            user_full_fetched = True
+        elif from_scratch:
+            # 件数上限付きやり直し取得では過去ポストを破棄するため全件取得済みフラグを解除
+            user_full_fetched = False
+        else:
+            user_full_fetched = old_full_fetched
+
         if user_is_candidate:
             user_full_classified = False
         elif should_classify_user and fetch_all:
@@ -1437,6 +1452,8 @@ def process_multi_user_append(
             entry_data["last_media_updated_at"] = now_ms
         if user_is_candidate:
             entry_data["is_candidate"] = True
+        if user_full_fetched:
+            entry_data["full_fetched"] = True
         if user_full_classified:
             entry_data["full_classified"] = True
         if user_has_video:
@@ -1493,6 +1510,8 @@ def process_multi_user_append(
             }
             if entry.get("is_candidate"):
                 e_dict["is_candidate"] = True
+            if entry.get("full_fetched"):
+                e_dict["full_fetched"] = True
             if entry.get("full_classified"):
                 e_dict["full_classified"] = True
             if entry.get("is_unavailable"):
@@ -2149,12 +2168,24 @@ def main():
     fetch_all_mode = getattr(args, "fetch_all", False) is True
     classify_and_prune_mode = getattr(args, "classify_and_prune", False) is True
 
-    # 0件保存時は、事前取得済みの既存データと照合してピン変更・取得不可解除・Masterズレ修復・全件分類のいずれも行わないなら即座に終了
+    # 0件保存時は、事前取得済みの既存データと照合してピン変更・取得不可解除・Masterズレ修復・全件取得マーク・全件分類のいずれも行わないなら即座に終了
     needs_classify_existing = bool(
         args.user
         and fetch_all_mode
         and classify_and_prune_mode
         and not (isinstance(prefetched_user_entry, dict) and prefetched_user_entry.get("is_candidate"))
+    )
+    needs_mark_full_fetched = bool(
+        args.user
+        and fetch_all_mode
+        and prefetched_existing_tweets
+        and not (
+            isinstance(prefetched_user_entry, dict)
+            and (
+                prefetched_user_entry.get("full_fetched")
+                or prefetched_user_entry.get("full_classified")
+            )
+        )
     )
     if not new_tweets and not args.from_scratch:
         if not args.user or (
@@ -2162,6 +2193,7 @@ def main():
             and not was_unavailable
             and not master_drift_detected
             and not needs_classify_existing
+            and not needs_mark_full_fetched
         ):
             print("✅ No new tweets.")
             write_fetch_result(args.user, 0, status="no_new_tweets")
@@ -2213,6 +2245,11 @@ def main():
         u: (bool(e.get("is_unavailable", False)) if isinstance(e, dict) else False)
         for u, e in fresh_master_data.get("user_gists", {}).items()
     }
+    initial_full_fetched_users = {
+        u.lower()
+        for u, e in fresh_master_data.get("user_gists", {}).items()
+        if isinstance(e, dict) and bool(e.get("full_fetched", False))
+    }
     initial_full_classified_users = {
         u.lower()
         for u, e in fresh_master_data.get("user_gists", {}).items()
@@ -2251,7 +2288,7 @@ def main():
         classify_and_prune=classify_and_prune_mode,
         fetch_all=fetch_all_mode,
         platform=platform,
-        force_users={args.user} if needs_classify_existing else None,
+        force_users={args.user} if (needs_classify_existing or needs_mark_full_fetched) else None,
     )
     output_file = get_master_asset_path_for_platform(platform)
 
@@ -2260,6 +2297,11 @@ def main():
     media_updated_changed = has_last_media_updated_changed(initial_media_updated_at, final_output.get("user_gists", {}))
     unavailable_changed = has_unavailable_changed(initial_unavailable_map, final_output.get("user_gists", {}))
     final_ug_dict = final_output.get("user_gists", {}) if isinstance(final_output, dict) else {}
+    final_full_fetched_users = {
+        u.lower()
+        for u, e in final_ug_dict.items()
+        if isinstance(e, dict) and bool(e.get("full_fetched", False))
+    }
     final_full_classified_users = {
         u.lower()
         for u, e in final_ug_dict.items()
@@ -2276,7 +2318,8 @@ def main():
         if isinstance(e, dict)
     }
     classify_meta_changed = bool(final_ug_dict) and (
-        final_full_classified_users != initial_full_classified_users
+        final_full_fetched_users != initial_full_fetched_users
+        or final_full_classified_users != initial_full_classified_users
         or (classify_and_prune_mode and final_cats_map != initial_cats_map)
     )
     if args.user:

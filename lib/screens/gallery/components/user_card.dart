@@ -73,7 +73,7 @@ class UserCardsGrid extends StatelessWidget {
           isFavorite: isFav,
           isPinned: isPinned,
           isFollowing: vm.isFollowing(username),
-          isFullClassified: userEntry?.isFullClassified ?? false,
+          isFullFetched: userEntry?.isFullFetched ?? false,
           mediaCount: userEntry?.mediaCount,
           columnCount: columnCount,
           hasVideo: hasVideo,
@@ -93,7 +93,7 @@ class UserCard extends StatelessWidget {
   final bool isFavorite;
   final bool isPinned;
   final bool isFollowing;
-  final bool isFullClassified;
+  final bool isFullFetched;
   final int? mediaCount;
   final int? columnCount;
   final bool? hasVideo;
@@ -108,7 +108,7 @@ class UserCard extends StatelessWidget {
     required this.isFavorite,
     this.isPinned = false,
     this.isFollowing = false,
-    this.isFullClassified = false,
+    this.isFullFetched = false,
     this.mediaCount,
     this.columnCount,
     this.hasVideo,
@@ -152,13 +152,13 @@ class UserCard extends StatelessWidget {
                         child: Icon(Icons.broken_image, color: Colors.grey),
                       )),
           ),
-          // 左上: 全件取得＋分類完了バッジ（full_classified=true のアカウントのみ表示）
-          if (isFullClassified)
+          // 左上: 全件取得済みバッジ（full_fetched=true のアカウントのみ表示）
+          if (isFullFetched)
             Positioned(
               top: 2,
               left: 2,
               child: Container(
-                key: ValueKey('full_classified_badge_$username'),
+                key: ValueKey('full_fetched_badge_$username'),
                 padding: const EdgeInsets.all(3),
                 decoration: const BoxDecoration(
                   color: Colors.black38,

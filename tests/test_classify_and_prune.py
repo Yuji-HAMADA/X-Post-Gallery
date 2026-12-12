@@ -403,6 +403,80 @@ class TestClassifyAndPrune(unittest.TestCase):
         self.assertEqual(saved_ids, ["2000000000000000003"])
         self.assertNotIn("full_classified", res["user_gists"]["alice"])
 
+    def test_fetch_all_sets_full_fetched_independent_of_classify_and_preserves_on_incremental(self):
+        import copy
+
+        master_data = {
+            "user_screen_name": "Master",
+            "user_gists": {
+                "alice": {
+                    "gist_id": "g_alice",
+                    "priority_updated_at": 100,
+                }
+            },
+            "tweets": [],
+        }
+        child_data = {
+            "users": {
+                "alice": {
+                    "tweets": [
+                        {
+                            "id_str": "1000000000000000001",
+                            "username": "alice",
+                            "created_at": "2026-12-01 10:00:00 JST",
+                            "media_urls": ["https://img/1.jpg"],
+                        }
+                    ]
+                }
+            }
+        }
+
+        # 1. 新規0件の --fetch-all（分類なし）でも full_fetched=True が立ち、full_classified は付かない
+        cache = {"g_alice": {"filename": "data.json", "data": copy.deepcopy(child_data), "is_modified": False}}
+        with patch("append_to_gist.flush_child_gist_updates"):
+            res = append_to_gist.process_multi_user_append(
+                copy.deepcopy(master_data),
+                [],
+                initial_gist_cache=cache,
+                classify_and_prune=False,
+                fetch_all=True,
+                force_users={"alice"},
+            )
+        self.assertTrue(res["user_gists"]["alice"].get("full_fetched"))
+        self.assertNotIn("full_classified", res["user_gists"]["alice"])
+
+        # 2. その後の通常差分追記（分類なし）でも full_fetched=True は維持される
+        incoming = [
+            {
+                "id_str": "2000000000000000002",
+                "username": "alice",
+                "created_at": "2026-12-10 10:00:00 JST",
+                "media_urls": ["https://img/2.jpg"],
+            }
+        ]
+        with patch("append_to_gist.flush_child_gist_updates"):
+            res2 = append_to_gist.process_multi_user_append(
+                copy.deepcopy(res),
+                incoming,
+                initial_gist_cache=cache,
+                classify_and_prune=False,
+                fetch_all=False,
+            )
+        self.assertTrue(res2["user_gists"]["alice"].get("full_fetched"))
+        self.assertNotIn("full_classified", res2["user_gists"]["alice"])
+
+        # 3. 件数上限付き --from-scratch（fetch_all=False）では full_fetched が解除される
+        with patch("append_to_gist.flush_child_gist_updates"):
+            res3 = append_to_gist.process_multi_user_append(
+                copy.deepcopy(res2),
+                incoming,
+                initial_gist_cache=cache,
+                from_scratch=True,
+                classify_and_prune=False,
+                fetch_all=False,
+            )
+        self.assertNotIn("full_fetched", res3["user_gists"]["alice"])
+
 
 if __name__ == "__main__":
     unittest.main()

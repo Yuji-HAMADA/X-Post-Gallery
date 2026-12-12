@@ -154,10 +154,10 @@ void main() {
       expect(find.byIcon(Icons.favorite_border), findsNothing);
     });
 
-    testWidgets('Top-left shows full_classified badge and top-right shows exclusive 3-state pin/favorite/none', (tester) async {
+    testWidgets('Top-left shows full_fetched badge and top-right shows exclusive 3-state pin/favorite/none', (tester) async {
       int favTapCount = 0;
 
-      // パターン1: 全件分類済 + ピン留め（左上: verified / 右上: push_pin）
+      // パターン1: 全件取得済 + ピン留め（左上: verified / 右上: push_pin）
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -170,7 +170,7 @@ void main() {
                   thumbItem: dummyThumb,
                   isFavorite: true,
                   isPinned: true,
-                  isFullClassified: true,
+                  isFullFetched: true,
                   onTap: () {},
                   onFavoriteTap: () => favTapCount++,
                 ),
@@ -179,7 +179,7 @@ void main() {
           ),
         ),
       );
-      final leftBadge = find.byKey(const ValueKey('full_classified_badge_alice'));
+      final leftBadge = find.byKey(const ValueKey('full_fetched_badge_alice'));
       final rightBadge = find.byKey(const ValueKey('top_right_status_badge_alice'));
       expect(leftBadge, findsOneWidget);
       expect(rightBadge, findsOneWidget);
@@ -199,7 +199,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(favTapCount, 1);
 
-      // パターン2: お気に入り（ピンなし）＋ 未分類（左上なし / 右上: favorite）
+      // パターン2: お気に入り（ピンなし）＋ 未全件取得（左上なし / 右上: favorite）
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -212,7 +212,7 @@ void main() {
                   thumbItem: dummyThumb,
                   isFavorite: true,
                   isPinned: false,
-                  isFullClassified: false,
+                  isFullFetched: false,
                   onTap: () {},
                   onFavoriteTap: () {},
                 ),
@@ -221,7 +221,7 @@ void main() {
           ),
         ),
       );
-      expect(find.byKey(const ValueKey('full_classified_badge_alice')), findsNothing);
+      expect(find.byKey(const ValueKey('full_fetched_badge_alice')), findsNothing);
       expect(find.byIcon(Icons.push_pin), findsNothing);
       expect(find.byIcon(Icons.favorite), findsOneWidget);
       expect(find.byIcon(Icons.favorite_border), findsNothing);
@@ -239,7 +239,7 @@ void main() {
                   thumbItem: dummyThumb,
                   isFavorite: false,
                   isPinned: false,
-                  isFullClassified: false,
+                  isFullFetched: false,
                   onTap: () {},
                   onFavoriteTap: () {},
                 ),
