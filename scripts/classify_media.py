@@ -713,6 +713,144 @@ def run_classification_pipeline(
     return failed_downloads
 
 
+def classify_and_prune_user_tweets(
+    tweets,
+    *,
+    username="",
+    target_ids=None,
+    platform="x",
+    cache_path=None,
+    classifier=None,
+    download_fn=None,
+    batch_size=32,
+    workers=16,
+    cache_dict=None,
+):
+    """
+    [JA] 単一ユーザーの投稿リストに real / anime / other 分類を適用し、
+         other に分類された投稿を自動削除する（残存 0 件になる場合は安全のため削除せず維持）。
+         - target_ids=None の場合は全投稿を対象（--fetch-all 向け）
+         - target_ids が指定された場合は該当 ID のみを分類・削除対象とする
+    [EN] Classifies a single user's tweets into real/anime/other and auto-prunes 'other' posts
+         (keeps all posts intact if pruning would leave 0 posts).
+    """
+    if not tweets:
+        return {
+            "kept_tweets": [],
+            "pruned_ids": [],
+            "classified_count": 0,
+            "cats": [],
+            "cat_thumbs": {},
+            "kept_all_to_avoid_empty": False,
+            "modified": False,
+        }
+
+    norm_platform = normalize_platform(platform)
+    resolved_cache_path = cache_path
+    if resolved_cache_path is None and cache_dict is None:
+        resolved_cache_path = os.path.join(
+            os.path.dirname(SCRIPT_DIR), "data", f"classify_cache_{norm_platform}.json"
+        )
+    cache = cache_dict if cache_dict is not None else load_cache(resolved_cache_path)
+
+    target_id_set = (
+        {str(x) for x in target_ids if x}
+        if target_ids is not None
+        else None
+    )
+
+    work_items = []
+    seen_work_ids = set()
+    for t in tweets:
+        tid = str(t.get("id_str") or t.get("id") or "")
+        if not tid:
+            continue
+        if target_id_set is not None and tid not in target_id_set:
+            continue
+        cached_entry = cache.get(tid)
+        cached_cat = cached_entry.get("cat") if isinstance(cached_entry, dict) else None
+        if cached_cat in CATEGORIES or t.get("cat") in CATEGORIES:
+            continue
+        media_urls = t.get("media_urls") or []
+        if media_urls and tid not in seen_work_ids:
+            seen_work_ids.add(tid)
+            work_items.append((username, tid, media_urls[0]))
+
+    if work_items:
+        clf = classifier if classifier is not None else Siglip2OnnxClassifier()
+        run_classification_pipeline(
+            work_items,
+            clf.classify_batch,
+            cache,
+            batch_size=batch_size,
+            workers=workers,
+            download_fn=download_fn,
+            cache_path=resolved_cache_path,
+            log_every=200,
+        )
+
+    candidate_kept = []
+    candidate_pruned_ids = []
+    all_tagged = []
+    post_results_kept = {}
+    post_results_all = {}
+    classified_count = 0
+    modified = False
+
+    for t in tweets:
+        tid = str(t.get("id_str") or t.get("id") or "")
+        in_scope = (target_id_set is None) or (tid in target_id_set)
+        cached_entry = cache.get(tid) if tid else None
+        cached_cat = cached_entry.get("cat") if isinstance(cached_entry, dict) else None
+        cat = cached_cat if cached_cat in CATEGORIES else (t.get("cat") if t.get("cat") in CATEGORIES else None)
+
+        res_obj = cached_entry if (isinstance(cached_entry, dict) and cached_entry.get("cat") in CATEGORIES) else ({"cat": cat} if cat else None)
+
+        nt = dict(t)
+        if in_scope and cat in CATEGORIES:
+            classified_count += 1
+            if nt.get("cat") != cat:
+                nt["cat"] = cat
+                modified = True
+
+        all_tagged.append(nt)
+        if tid and res_obj:
+            post_results_all[tid] = res_obj
+
+        if in_scope and cat == "other":
+            if tid:
+                candidate_pruned_ids.append(tid)
+            modified = True
+            continue
+
+        candidate_kept.append(nt)
+        if tid and res_obj:
+            post_results_kept[tid] = res_obj
+
+    if candidate_pruned_ids and len(candidate_kept) == 0:
+        cats, cat_thumbs = compute_account_category_metadata(all_tagged, post_results_all)
+        return {
+            "kept_tweets": all_tagged,
+            "pruned_ids": [],
+            "classified_count": classified_count,
+            "cats": cats,
+            "cat_thumbs": cat_thumbs,
+            "kept_all_to_avoid_empty": True,
+            "modified": modified,
+        }
+
+    cats, cat_thumbs = compute_account_category_metadata(candidate_kept, post_results_kept)
+    return {
+        "kept_tweets": candidate_kept,
+        "pruned_ids": candidate_pruned_ids,
+        "classified_count": classified_count,
+        "cats": cats,
+        "cat_thumbs": cat_thumbs,
+        "kept_all_to_avoid_empty": False,
+        "modified": modified or bool(candidate_pruned_ids),
+    }
+
+
 def parse_args():
     p = argparse.ArgumentParser(
         description="Classify Gist posts into real / anime / other using SigLIP 2 ONNX"

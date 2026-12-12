@@ -1510,6 +1510,7 @@ class GalleryViewModel extends ChangeNotifier {
                                     remoteEntry.postCount)),
                         xMediaCount:
                             remoteEntry.xMediaCount ?? localEntry.xMediaCount,
+                        isFullClassified: remoteEntry.isFullClassified,
                       );
 
                 mergedEntries[targetKey] = mergedEntry;

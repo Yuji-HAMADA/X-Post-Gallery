@@ -103,17 +103,19 @@ void main() {
       expect(videoOnly.mediaCount, 2);
     });
 
-    test('UserGistEntry and buildMasterGistJson preserve media_count, post_count, x_media_count', () {
+    test('UserGistEntry and buildMasterGistJson preserve media_count, post_count, x_media_count, full_classified', () {
       final entry = UserGistEntry.fromDynamic({
         'gist_id': 'g_alice',
         'priority_updated_at': 0,
         'media_count': 248,
         'post_count': 120,
         'x_media_count': 850,
+        'full_classified': true,
       });
       expect(entry.mediaCount, 248);
       expect(entry.postCount, 120);
       expect(entry.xMediaCount, 850);
+      expect(entry.isFullClassified, isTrue);
 
       final repo = GalleryRepository();
       final jsonStr = repo.buildMasterGistJson(
@@ -127,6 +129,7 @@ void main() {
       expect(alice['media_count'], 248);
       expect(alice['post_count'], 120);
       expect(alice['x_media_count'], 850);
+      expect(alice['full_classified'], isTrue);
     });
 
     testWidgets('UserCard shows bottom-right media count pill only when > 0', (tester) async {

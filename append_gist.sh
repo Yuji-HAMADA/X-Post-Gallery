@@ -10,6 +10,7 @@ FORCE_EMPTY=""
 PROMOTE_GIST_ID=""
 FROM_SCRATCH=""
 FETCH_ALL=""
+CLASSIFY_AND_PRUNE=""
 IS_CANDIDATE=""
 PLATFORM_ARG="${PLATFORM:-x}"
 
@@ -48,6 +49,10 @@ while [ $# -gt 0 ]; do
       FETCH_ALL="--fetch-all"
       shift
       ;;
+    --classify-and-prune)
+      CLASSIFY_AND_PRUNE="--classify-and-prune"
+      shift
+      ;;
     --is-candidate)
       IS_CANDIDATE="--is-candidate"
       shift
@@ -57,7 +62,7 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     *)
-      echo "Usage: $0 -g gist_id -u user [-n num] [-s] [-f] [-p promote_gist_id] [--from-scratch] [--fetch-all] [--is-candidate] [--platform x|instagram|tiktok]"
+      echo "Usage: $0 -g gist_id -u user [-n num] [-s] [-f] [-p promote_gist_id] [--from-scratch] [--fetch-all] [--classify-and-prune] [--is-candidate] [--platform x|instagram|tiktok]"
       exit 1
       ;;
   esac
@@ -84,6 +89,7 @@ echo "  Stop on existing : ${STOP_ON_EXISTING:-(skip mode)}"
 echo "  Force empty      : ${FORCE_EMPTY:-(no)}"
 echo "  From scratch     : ${FROM_SCRATCH:-(no)}"
 echo "  Fetch all        : ${FETCH_ALL:-(no)}"
+echo "  Classify & prune : ${CLASSIFY_AND_PRUNE:-(no)}"
 echo "  Promote Gist     : ${PROMOTE_GIST_ID:-(none)}"
 echo "=========================================="
 
@@ -103,6 +109,7 @@ PY_ARGS=(
 [ -n "$FORCE_EMPTY" ] && PY_ARGS+=("$FORCE_EMPTY")
 [ -n "$FROM_SCRATCH" ] && PY_ARGS+=("$FROM_SCRATCH")
 [ -n "$FETCH_ALL" ] && PY_ARGS+=("$FETCH_ALL")
+[ -n "$CLASSIFY_AND_PRUNE" ] && PY_ARGS+=("$CLASSIFY_AND_PRUNE")
 [ -n "$PROMOTE_GIST_ID" ] && PY_ARGS+=(--promote-gist-id "$PROMOTE_GIST_ID")
 [ -n "$IS_CANDIDATE" ] && PY_ARGS+=("$IS_CANDIDATE")
 

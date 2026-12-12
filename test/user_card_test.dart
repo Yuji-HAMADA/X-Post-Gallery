@@ -128,7 +128,7 @@ void main() {
       );
       expect(find.byIcon(Icons.push_pin), findsNothing);
 
-      // 2. isPinned = true: ピンマーク表示
+      // 2. isPinned = true: ピンマークのみ右上に排他表示され、ハートは出ないこと
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -139,7 +139,7 @@ void main() {
                 child: UserCard(
                   username: 'pinned_user',
                   thumbItem: dummyThumb,
-                  isFavorite: false,
+                  isFavorite: true,
                   isPinned: true,
                   onTap: () {},
                   onFavoriteTap: () {},
@@ -150,6 +150,107 @@ void main() {
         ),
       );
       expect(find.byIcon(Icons.push_pin), findsOneWidget);
+      expect(find.byIcon(Icons.favorite), findsNothing);
+      expect(find.byIcon(Icons.favorite_border), findsNothing);
+    });
+
+    testWidgets('Top-left shows full_classified badge and top-right shows exclusive 3-state pin/favorite/none', (tester) async {
+      int favTapCount = 0;
+
+      // パターン1: 全件分類済 + ピン留め（左上: verified / 右上: push_pin）
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 150,
+                height: 150,
+                child: UserCard(
+                  username: 'alice',
+                  thumbItem: dummyThumb,
+                  isFavorite: true,
+                  isPinned: true,
+                  isFullClassified: true,
+                  onTap: () {},
+                  onFavoriteTap: () => favTapCount++,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final leftBadge = find.byKey(const ValueKey('full_classified_badge_alice'));
+      final rightBadge = find.byKey(const ValueKey('top_right_status_badge_alice'));
+      expect(leftBadge, findsOneWidget);
+      expect(rightBadge, findsOneWidget);
+      expect(find.byIcon(Icons.verified), findsOneWidget);
+      expect(find.byIcon(Icons.push_pin), findsOneWidget);
+      expect(find.byIcon(Icons.favorite), findsNothing);
+      expect(find.byIcon(Icons.favorite_border), findsNothing);
+
+      // 左上バッジが右上バッジより左に配置されていること
+      expect(
+        tester.getCenter(leftBadge).dx < tester.getCenter(rightBadge).dx,
+        isTrue,
+      );
+
+      // 右上ピンアイコンタップでお気に入りトグルコールバックが発火すること
+      await tester.tap(rightBadge);
+      await tester.pumpAndSettle();
+      expect(favTapCount, 1);
+
+      // パターン2: お気に入り（ピンなし）＋ 未分類（左上なし / 右上: favorite）
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 150,
+                height: 150,
+                child: UserCard(
+                  username: 'alice',
+                  thumbItem: dummyThumb,
+                  isFavorite: true,
+                  isPinned: false,
+                  isFullClassified: false,
+                  onTap: () {},
+                  onFavoriteTap: () {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.byKey(const ValueKey('full_classified_badge_alice')), findsNothing);
+      expect(find.byIcon(Icons.push_pin), findsNothing);
+      expect(find.byIcon(Icons.favorite), findsOneWidget);
+      expect(find.byIcon(Icons.favorite_border), findsNothing);
+
+      // パターン3: 両方なし（右上: favorite_border）
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 150,
+                height: 150,
+                child: UserCard(
+                  username: 'alice',
+                  thumbItem: dummyThumb,
+                  isFavorite: false,
+                  isPinned: false,
+                  isFullClassified: false,
+                  onTap: () {},
+                  onFavoriteTap: () {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.byIcon(Icons.push_pin), findsNothing);
+      expect(find.byIcon(Icons.favorite), findsNothing);
+      expect(find.byIcon(Icons.favorite_border), findsOneWidget);
     });
   });
 

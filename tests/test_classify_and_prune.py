@@ -1,0 +1,311 @@
+import os
+import sys
+import unittest
+from unittest.mock import MagicMock, patch
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "scripts")))
+
+try:
+    import numpy as np
+except ImportError:
+    np = None
+
+import append_to_gist
+import classify_media
+
+
+class _FakeClassifier:
+    def __init__(self, cat_by_marker):
+        self.cat_by_marker = cat_by_marker
+        self.calls = 0
+
+    def classify_batch(self, pixel_batch):
+        self.calls += 1
+        out = []
+        for row in pixel_batch:
+            marker = int(round(float(row[0, 0, 0])))
+            cat = self.cat_by_marker.get(marker, "other")
+            out.append({"cat": cat, "margin": 0.05, "scores": {cat: 0.9}})
+        return out
+
+
+class TestClassifyAndPrune(unittest.TestCase):
+    def test_classify_and_prune_user_tweets_prunes_other_including_video_and_tags_kept(self):
+        if np is None:
+            self.skipTest("numpy not installed")
+
+        marker_by_id = {"101": 1, "102": 2, "103": 3, "104": 4}
+        clf = _FakeClassifier({1: "real", 2: "other", 3: "anime", 4: "other"})
+
+        def fake_download(_sess, tid, _url):
+            m = marker_by_id[tid]
+            arr = np.full((3, 2, 2), float(m), dtype=np.float32)
+            return tid, arr, None
+
+        tweets = [
+            {"id_str": "101", "media_urls": ["https://img/101.jpg"]},
+            {"id_str": "102", "media_urls": ["https://img/102.jpg"], "video_url": "https://vid/102.mp4"},
+            {"id_str": "103", "media_urls": ["https://img/103.jpg"]},
+            {"id_str": "104", "media_urls": ["https://img/104.jpg"]},
+        ]
+
+        res = classify_media.classify_and_prune_user_tweets(
+            tweets,
+            username="alice",
+            target_ids=None,
+            classifier=clf,
+            download_fn=fake_download,
+            cache_dict={},
+            batch_size=4,
+            workers=1,
+        )
+
+        self.assertFalse(res["kept_all_to_avoid_empty"])
+        self.assertEqual([t["id_str"] for t in res["kept_tweets"]], ["101", "103"])
+        self.assertEqual(res["kept_tweets"][0]["cat"], "real")
+        self.assertEqual(res["kept_tweets"][1]["cat"], "anime")
+        self.assertEqual(res["pruned_ids"], ["102", "104"])
+        self.assertIn("real", res["cats"])
+
+    def test_classify_and_prune_keeps_all_when_all_posts_are_other(self):
+        if np is None:
+            self.skipTest("numpy not installed")
+
+        clf = _FakeClassifier({1: "other", 2: "other"})
+
+        def fake_download(_sess, tid, _url):
+            m = 1 if tid == "201" else 2
+            return tid, np.full((3, 2, 2), float(m), dtype=np.float32), None
+
+        tweets = [
+            {"id_str": "201", "media_urls": ["https://img/201.jpg"]},
+            {"id_str": "202", "media_urls": ["https://img/202.jpg"]},
+        ]
+
+        res = classify_media.classify_and_prune_user_tweets(
+            tweets,
+            username="all_other_user",
+            target_ids=None,
+            classifier=clf,
+            download_fn=fake_download,
+            cache_dict={},
+            batch_size=4,
+            workers=1,
+        )
+
+        self.assertTrue(res["kept_all_to_avoid_empty"])
+        self.assertEqual(res["pruned_ids"], [])
+        self.assertEqual([t["id_str"] for t in res["kept_tweets"]], ["201", "202"])
+
+    def test_classify_and_prune_scoped_to_target_ids_leaves_existing_untouched(self):
+        cache = {
+            "301": {"cat": "other", "margin": 0.05},
+            "302": {"cat": "real", "margin": 0.05},
+            "303": {"cat": "other", "margin": 0.05},
+        }
+        tweets = [
+            {"id_str": "301", "media_urls": ["https://img/301.jpg"]},
+            {"id_str": "302", "media_urls": ["https://img/302.jpg"]},
+            {"id_str": "303", "media_urls": ["https://img/303.jpg"], "cat": "other"},
+        ]
+
+        res = classify_media.classify_and_prune_user_tweets(
+            tweets,
+            username="scoped_user",
+            target_ids=["301", "302"],
+            cache_dict=cache,
+        )
+
+        # target_ids に含まれる 301 のみ削除され、範囲外の既存 303 は保持される
+        self.assertEqual([t["id_str"] for t in res["kept_tweets"]], ["302", "303"])
+        self.assertEqual(res["pruned_ids"], ["301"])
+
+    def test_process_multi_user_append_fetch_all_classifies_existing_and_sets_full_classified(self):
+        master_data = {
+            "user_screen_name": "Master",
+            "user_gists": {
+                "alice": {
+                    "gist_id": "g_alice",
+                    "priority_updated_at": 100,
+                    "media_count": 2,
+                    "post_count": 2,
+                }
+            },
+            "tweets": [
+                {
+                    "id_str": "2000000000000000002",
+                    "username": "alice",
+                    "media_urls": ["https://img/2.jpg"],
+                }
+            ],
+        }
+        child_data = {
+            "users": {
+                "alice": {
+                    "tweets": [
+                        {
+                            "id_str": "2000000000000000002",
+                            "created_at": "2026-12-10 10:00:00 JST",
+                            "media_urls": ["https://img/2.jpg"],
+                        },
+                        {
+                            "id_str": "2000000000000000001",
+                            "created_at": "2026-12-09 10:00:00 JST",
+                            "media_urls": ["https://img/1.jpg"],
+                        },
+                    ]
+                }
+            }
+        }
+        gist_cache = {"g_alice": {"filename": "data.json", "data": child_data, "is_modified": False}}
+
+        def fake_classify(tweets, *, username="", target_ids=None, platform="x"):
+            self.assertIsNone(target_ids)
+            return {
+                "kept_tweets": [dict(tweets[0], cat="anime")],
+                "pruned_ids": ["2000000000000000001"],
+                "classified_count": 2,
+                "cats": ["anime"],
+                "cat_thumbs": {"anime": "https://img/2.jpg"},
+                "kept_all_to_avoid_empty": False,
+                "modified": True,
+            }
+
+        with patch("append_to_gist.flush_child_gist_updates") as mock_flush:
+            res = append_to_gist.process_multi_user_append(
+                master_data,
+                [],
+                initial_gist_cache=gist_cache,
+                classify_and_prune=True,
+                fetch_all=True,
+                force_users={"alice"},
+                classify_fn=fake_classify,
+            )
+
+        mock_flush.assert_called_once()
+        updated_child = mock_flush.call_args[0][0]["g_alice"]["data"]
+        self.assertEqual(len(updated_child["users"]["alice"]["tweets"]), 1)
+        self.assertEqual(updated_child["deleted_ids"], ["2000000000000000001"])
+        alice_entry = res["user_gists"]["alice"]
+        self.assertTrue(alice_entry.get("full_classified"))
+        self.assertEqual(alice_entry.get("post_count"), 1)
+        self.assertEqual(alice_entry.get("cats"), ["anime"])
+
+    def test_full_classified_cleared_on_unclassified_append_and_kept_on_classified_append(self):
+        base_master = {
+            "user_screen_name": "Master",
+            "user_gists": {
+                "alice": {
+                    "gist_id": "g_alice",
+                    "priority_updated_at": 100,
+                    "full_classified": True,
+                    "cats": ["real"],
+                }
+            },
+            "tweets": [],
+        }
+        base_child = {
+            "users": {
+                "alice": {
+                    "tweets": [
+                        {
+                            "id_str": "2000000000000000001",
+                            "created_at": "2026-12-09 10:00:00 JST",
+                            "media_urls": ["https://img/1.jpg"],
+                            "cat": "real",
+                        }
+                    ]
+                }
+            }
+        }
+        incoming = [
+            {
+                "id_str": "2000000000000000002",
+                "username": "alice",
+                "created_at": "2026-12-10 10:00:00 JST",
+                "media_urls": ["https://img/2.jpg"],
+            }
+        ]
+
+        # 1. 未分類追記（classify_and_prune=False）では full_classified が外れること
+        import copy
+        with patch("append_to_gist.flush_child_gist_updates"):
+            res_unclassified = append_to_gist.process_multi_user_append(
+                copy.deepcopy(base_master),
+                copy.deepcopy(incoming),
+                initial_gist_cache={"g_alice": {"filename": "data.json", "data": copy.deepcopy(base_child), "is_modified": False}},
+                classify_and_prune=False,
+            )
+        self.assertNotIn("full_classified", res_unclassified["user_gists"]["alice"])
+
+        # 2. 分類付き追記（classify_and_prune=True）では full_classified が維持されること
+        def fake_classify(tweets, *, username="", target_ids=None, platform="x"):
+            self.assertEqual(target_ids, ["2000000000000000002"])
+            return {
+                "kept_tweets": [dict(t, cat="real") for t in tweets],
+                "pruned_ids": [],
+                "classified_count": 1,
+                "cats": ["real"],
+                "cat_thumbs": {"real": "https://img/2.jpg"},
+                "kept_all_to_avoid_empty": False,
+                "modified": True,
+            }
+
+        with patch("append_to_gist.flush_child_gist_updates"):
+            res_classified = append_to_gist.process_multi_user_append(
+                copy.deepcopy(base_master),
+                copy.deepcopy(incoming),
+                initial_gist_cache={"g_alice": {"filename": "data.json", "data": copy.deepcopy(base_child), "is_modified": False}},
+                classify_and_prune=True,
+                classify_fn=fake_classify,
+            )
+        self.assertTrue(res_classified["user_gists"]["alice"].get("full_classified"))
+
+    def test_candidate_account_is_excluded_from_classify_and_prune(self):
+        master_data = {
+            "user_screen_name": "Master",
+            "user_gists": {
+                "cand_user": {
+                    "gist_id": "g_cand",
+                    "priority_updated_at": 100,
+                    "is_candidate": True,
+                }
+            },
+            "tweets": [],
+        }
+        child_data = {"users": {"cand_user": {"tweets": []}}}
+        incoming = [
+            {
+                "id_str": "2000000000000000010",
+                "username": "cand_user",
+                "created_at": "2026-12-10 10:00:00 JST",
+                "media_urls": ["https://img/10.jpg"],
+            }
+        ]
+        mock_classify = MagicMock()
+
+        with patch("append_to_gist.flush_child_gist_updates"):
+            res = append_to_gist.process_multi_user_append(
+                master_data,
+                incoming,
+                initial_gist_cache={"g_cand": {"filename": "data.json", "data": child_data, "is_modified": False}},
+                classify_and_prune=True,
+                fetch_all=True,
+                classify_fn=mock_classify,
+            )
+
+        mock_classify.assert_not_called()
+        self.assertNotIn("full_classified", res["user_gists"]["cand_user"])
+
+    def test_parse_args_accepts_classify_and_prune(self):
+        with patch.object(
+            sys,
+            "argv",
+            ["append_to_gist.py", "-g", "master_1", "-u", "alice", "--classify-and-prune"],
+        ):
+            args = append_to_gist.parse_args()
+        self.assertTrue(args.classify_and_prune)
+
+
+if __name__ == "__main__":
+    unittest.main()

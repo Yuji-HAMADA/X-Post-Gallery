@@ -307,6 +307,7 @@ class GalleryRepository {
         mediaCount: existingEntry?.mediaCount,
         postCount: existingEntry?.postCount,
         xMediaCount: existingEntry?.xMediaCount,
+        isFullClassified: existingEntry?.isFullClassified ?? false,
       ).toJson();
     }
 

@@ -61,16 +61,19 @@ class UserCardsGrid extends StatelessWidget {
         final username = entry.key;
         final userItems = entry.value;
         final thumbItem = selectThumbnailTweetItem(userItems);
-        final isPinned = (userPriorities[username] ?? 0) > 0;
+        final isFav = forceFavorite || favoriteUsers.contains(username);
+        // ピンマークはお気に入りアカウントに限定されるため、非お気に入りでは排他的に無効化
+        final isPinned = isFav && (userPriorities[username] ?? 0) > 0;
         final userEntry = vm.getUserGistEntry(username);
         final hasVideo = (userEntry?.hasVideo ?? false) ||
             userItems.any((i) => i.isVideo);
         return UserCard(
           username: username,
           thumbItem: thumbItem,
-          isFavorite: forceFavorite || favoriteUsers.contains(username),
+          isFavorite: isFav,
           isPinned: isPinned,
           isFollowing: vm.isFollowing(username),
+          isFullClassified: userEntry?.isFullClassified ?? false,
           mediaCount: userEntry?.mediaCount,
           columnCount: columnCount,
           hasVideo: hasVideo,
@@ -90,6 +93,7 @@ class UserCard extends StatelessWidget {
   final bool isFavorite;
   final bool isPinned;
   final bool isFollowing;
+  final bool isFullClassified;
   final int? mediaCount;
   final int? columnCount;
   final bool? hasVideo;
@@ -104,6 +108,7 @@ class UserCard extends StatelessWidget {
     required this.isFavorite,
     this.isPinned = false,
     this.isFollowing = false,
+    this.isFullClassified = false,
     this.mediaCount,
     this.columnCount,
     this.hasVideo,
@@ -147,25 +152,26 @@ class UserCard extends StatelessWidget {
                         child: Icon(Icons.broken_image, color: Colors.grey),
                       )),
           ),
-          // 左上: ピンマーク（ピン留めアカウントのみ表示）
-          if (isPinned)
+          // 左上: 全件取得＋分類完了バッジ（full_classified=true のアカウントのみ表示）
+          if (isFullClassified)
             Positioned(
               top: 2,
               left: 2,
               child: Container(
+                key: ValueKey('full_classified_badge_$username'),
                 padding: const EdgeInsets.all(3),
                 decoration: const BoxDecoration(
                   color: Colors.black38,
                   shape: BoxShape.circle,
                 ),
                 child: const Icon(
-                  Icons.push_pin,
-                  color: Colors.amber,
+                  Icons.verified,
+                  color: Colors.greenAccent,
                   size: 16,
                 ),
               ),
             ),
-          // 右上: ハートボタン（短押しでお気に入りトグル）
+          // 右上: ピンマーク／お気に入り／両方なし の3パターン排他表示（短押しでお気に入りトグル）
           Positioned(
             top: 2,
             right: 2,
@@ -173,14 +179,19 @@ class UserCard extends StatelessWidget {
               behavior: HitTestBehavior.opaque,
               onTap: onFavoriteTap,
               child: Container(
+                key: ValueKey('top_right_status_badge_$username'),
                 padding: const EdgeInsets.all(3),
                 decoration: const BoxDecoration(
                   color: Colors.black38,
                   shape: BoxShape.circle,
                 ),
                 child: Icon(
-                  isFavorite ? Icons.favorite : Icons.favorite_border,
-                  color: isFavorite ? Colors.redAccent : Colors.white70,
+                  isPinned
+                      ? Icons.push_pin
+                      : (isFavorite ? Icons.favorite : Icons.favorite_border),
+                  color: isPinned
+                      ? Colors.amber
+                      : (isFavorite ? Colors.redAccent : Colors.white70),
                   size: 16,
                 ),
               ),

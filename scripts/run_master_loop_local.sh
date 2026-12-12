@@ -21,6 +21,7 @@ Master Loop Options:
   --platform <x|instagram|tiktok>
                             Target platform (default: $PLATFORM or x)
   --max-cycles <N>          Stop master loop after N full cycles (0 = unlimited)
+  --classify-and-prune      Classify fetched Slot 1 posts (real/anime/other) and auto-prune 'other' (excludes Candidates)
 
 All other options (e.g., -n, --num-existing, --scroll-batch-size, --rate-limit-wait,
 --slot, --no-headless) are forwarded to run_expand_timeline_local.sh / run_scheduled_fetch_local.sh.
@@ -38,14 +39,19 @@ EOF
   fi
 }
 
-# --platform / --max-cycles / --help 引数を解析し、残りを子スクリプトへ引き継ぐ
+# --platform / --max-cycles / --classify-and-prune / --help 引数を解析し、残りを子スクリプトへ引き継ぐ
 PASS_ARGS=()
+SCHEDULED_EXTRA_ARGS=()
 MAX_CYCLES=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help)
       show_usage
       exit 0
+      ;;
+    --classify-and-prune)
+      SCHEDULED_EXTRA_ARGS+=("--classify-and-prune")
+      shift
       ;;
     --platform)
       export PLATFORM="$2"
@@ -123,7 +129,7 @@ while true; do
   # 2. 続けてスケジュール・キューフェッチを実行
   echo "▶️ [Step 2/3] Running run_scheduled_fetch_local.sh..."
   set +e
-  "$SCRIPT_DIR/run_scheduled_fetch_local.sh" "${PASS_ARGS[@]}"
+  "$SCRIPT_DIR/run_scheduled_fetch_local.sh" "${PASS_ARGS[@]}" "${SCHEDULED_EXTRA_ARGS[@]}"
   STEP2_RC=$?
   set -e
   if [[ "$STEP2_RC" -eq 41 ]]; then

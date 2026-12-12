@@ -25,6 +25,7 @@ ACCOUNT_COOLDOWN_JITTER=0
 ACCOUNT_COOLDOWN_JITTER_SET=false
 MAX_ACCOUNTS_PER_CYCLE=0
 MAX_ACCOUNTS_PER_CYCLE_SET=false
+CLASSIFY_AND_PRUNE=false
 while [[ $# -gt 0 ]]; do
   case $1 in
     -h|--help)
@@ -42,6 +43,7 @@ Options:
   --account-cooldown <SEC>           Base cooldown seconds between accounts (default: 5; TikTok: 20)
   --account-cooldown-jitter <SEC>    Max random extra jitter seconds added to cooldown (default: 0; TikTok: 15)
   --max-accounts-per-cycle <N>       Max accounts to process per run (default: 0=unlimited; TikTok: 15)
+  --classify-and-prune               Classify Slot 1 fetched posts (real/anime/other) and auto-prune 'other' (excludes Candidates)
 EOF
       exit 0
       ;;
@@ -113,6 +115,10 @@ EOF
     --max-accounts-per-cycle=*)
       MAX_ACCOUNTS_PER_CYCLE="${1#*=}"
       MAX_ACCOUNTS_PER_CYCLE_SET=true
+      shift
+      ;;
+    --classify-and-prune)
+      CLASSIFY_AND_PRUNE=true
       shift
       ;;
     *)
@@ -547,6 +553,10 @@ process_slot() {
       local PLATFORM_FLAGS=()
       if [ "$PLATFORM" = "instagram" ] || [ "$PLATFORM" = "tiktok" ]; then
         PLATFORM_FLAGS=(--platform "$PLATFORM")
+      fi
+      # --classify-and-prune は Slot 1（Flutter App 手動取得指示キュー）のみ対象
+      if [ "$CLASSIFY_AND_PRUNE" = true ] && [ "$slot_num" -eq 1 ]; then
+        PLATFORM_FLAGS+=(--classify-and-prune)
       fi
 
       if [ "$FETCH_ALL" = "true" ]; then

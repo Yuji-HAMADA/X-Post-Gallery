@@ -14,6 +14,7 @@ class UserGistEntry {
   final int? mediaCount;
   final int? postCount;
   final int? xMediaCount;
+  final bool isFullClassified;
 
   const UserGistEntry({
     required this.gistId,
@@ -27,6 +28,7 @@ class UserGistEntry {
     this.mediaCount,
     this.postCount,
     this.xMediaCount,
+    this.isFullClassified = false,
   });
 
   static int? _parseOptionalCount(dynamic raw) {
@@ -93,6 +95,7 @@ class UserGistEntry {
         mediaCount: _parseOptionalCount(value['media_count']),
         postCount: _parseOptionalCount(value['post_count']),
         xMediaCount: _parseOptionalCount(value['x_media_count']),
+        isFullClassified: value['full_classified'] == true,
       );
     } else if (value is String) {
       return UserGistEntry(
@@ -126,6 +129,7 @@ class UserGistEntry {
     int? mediaCount,
     int? postCount,
     int? xMediaCount,
+    bool? isFullClassified,
   }) {
     return UserGistEntry(
       gistId: gistId ?? this.gistId,
@@ -139,6 +143,7 @@ class UserGistEntry {
       mediaCount: mediaCount ?? this.mediaCount,
       postCount: postCount ?? this.postCount,
       xMediaCount: xMediaCount ?? this.xMediaCount,
+      isFullClassified: isFullClassified ?? this.isFullClassified,
     );
   }
 
@@ -154,6 +159,7 @@ class UserGistEntry {
     if (mediaCount != null && mediaCount! > 0) 'media_count': mediaCount,
     if (postCount != null && postCount! > 0) 'post_count': postCount,
     if (xMediaCount != null && xMediaCount! >= 0) 'x_media_count': xMediaCount,
+    if (isFullClassified) 'full_classified': true,
   };
 
   @override
@@ -171,7 +177,8 @@ class UserGistEntry {
           mapEquals(categoryThumbs, other.categoryThumbs) &&
           mediaCount == other.mediaCount &&
           postCount == other.postCount &&
-          xMediaCount == other.xMediaCount;
+          xMediaCount == other.xMediaCount &&
+          isFullClassified == other.isFullClassified;
 
   @override
   int get hashCode => Object.hash(
@@ -188,9 +195,10 @@ class UserGistEntry {
         mediaCount,
         postCount,
         xMediaCount,
+        isFullClassified,
       );
 
   @override
   String toString() =>
-      'UserGistEntry(gistId: $gistId, priorityUpdatedAt: $priorityUpdatedAt, isCandidate: $isCandidate, isUnavailable: $isUnavailable, hasVideo: $hasVideo, lastMediaUpdatedAt: $lastMediaUpdatedAt, categories: $categories, categoryThumbs: $categoryThumbs, mediaCount: $mediaCount, postCount: $postCount, xMediaCount: $xMediaCount)';
+      'UserGistEntry(gistId: $gistId, priorityUpdatedAt: $priorityUpdatedAt, isCandidate: $isCandidate, isUnavailable: $isUnavailable, hasVideo: $hasVideo, lastMediaUpdatedAt: $lastMediaUpdatedAt, categories: $categories, categoryThumbs: $categoryThumbs, mediaCount: $mediaCount, postCount: $postCount, xMediaCount: $xMediaCount, isFullClassified: $isFullClassified)';
 }

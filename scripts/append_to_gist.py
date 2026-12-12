@@ -90,6 +90,7 @@ def parse_args():
     parser.add_argument("--is-candidate", action="store_true", help="新規ユーザーの場合Candidateとして登録")
     parser.add_argument("--from-scratch", action="store_true", help="既存データを削除して最初から取得し直す")
     parser.add_argument("--fetch-all", action="store_true", help="初回ポストまで全件取得（件数上限なし・既存Gistデータは削除せず保持）")
+    parser.add_argument("--classify-and-prune", action="store_true", help="取得ポストを real/anime/other 分類し other 判定を自動削除（Candidate は除外）")
     parser.add_argument("--force-empty", action="store_true", help="Gistが0件でも強制続行")
     parser.add_argument("-p", "--promote-gist-id", default=None,
                         help="移動先Gist IDを手動指定")
@@ -1028,9 +1029,11 @@ def append_tweets(existing_tweets, new_tweets, refresh_urls=False):
 # Gist作成・移動 (インメモリ更新)
 # ---------------------------------------------------------------------------
 
-def create_gist_for_user(user, tweets):
+def create_gist_for_user(user, tweets, deleted_ids=None):
     """新しいユーザGistを作成 (階層構造: users -> user -> tweets)"""
     data = {"users": {user: {"tweets": tweets}}}
+    if deleted_ids:
+        data["deleted_ids"] = list(deleted_ids)
     # tempdir 内に data.json という名前で作成（gh gist create はファイル名をそのまま使う）
     tmp_dir = tempfile.mkdtemp()
     tmp_file = os.path.join(tmp_dir, "data.json")
@@ -1050,13 +1053,27 @@ def create_gist_for_user(user, tweets):
         sys.exit(1)
     return result.stdout.strip().rstrip("/").split("/")[-1]
 
-def update_or_migrate_user_gist_in_memory(promote_gist_id, promote_data, user, merged_tweets, gist_cache):
+def update_or_migrate_user_gist_in_memory(
+    promote_gist_id,
+    promote_data,
+    user,
+    merged_tweets,
+    gist_cache,
+    extra_deleted_ids=None,
+):
     """ユーザGistのデータをメモリ上で更新し、必要なら新規Gistを作成してマイグレーションを行う。"""
     if not is_multi_user_format(promote_data):
         print(f"⚠️  Warning: Target Gist {promote_gist_id} is not in multi-user format. Converting...")
         promote_data = {"users": {}}
 
     existing_deleted_ids = list(promote_data.get("deleted_ids") or [])
+    if extra_deleted_ids:
+        seen_del = {str(x) for x in existing_deleted_ids if x}
+        for raw_id in extra_deleted_ids:
+            sid = str(raw_id or "")
+            if sid and sid not in seen_del:
+                existing_deleted_ids.append(sid)
+                seen_del.add(sid)
     users_data = dict(promote_data.get("users", {}))
     user_lower = user.lower()
 
@@ -1080,7 +1097,11 @@ def update_or_migrate_user_gist_in_memory(promote_gist_id, promote_data, user, m
     # （既に単独占有している子Gistなら新規作成せず同一Gistへ USER_MAX_TWEETS まで蓄積）
     if other_users_count > 0 and current_total + len(merged_tweets) > GIST_MAX_TWEETS:
         print(f"⚠️  Shared Gist limit reached ({current_total} + {len(merged_tweets)} > {GIST_MAX_TWEETS}). Migrating @{user} to dedicated Gist...")
-        new_id = create_gist_for_user(user, merged_tweets)
+        new_id = (
+            create_gist_for_user(user, merged_tweets, deleted_ids=extra_deleted_ids)
+            if extra_deleted_ids
+            else create_gist_for_user(user, merged_tweets)
+        )
         # 移行元のGistからユーザのデータを削除（メモリ上）
         existing_key = next((k for k in users_data.keys() if k.lower() == user_lower), None)
         if existing_key is not None:
@@ -1094,7 +1115,10 @@ def update_or_migrate_user_gist_in_memory(promote_gist_id, promote_data, user, m
             # Master Gist が新 Gist ID を指す前に旧共有 Gist からユーザーを削除すると、
             # 移行中や Master 更新失敗時にゼロ件表示となるため Master 更新後まで遅延させる
             gist_cache[promote_gist_id]["defer_until_master_updated"] = True
-        return new_id, {"users": {user: {"tweets": merged_tweets}}}
+        new_payload = {"users": {user: {"tweets": merged_tweets}}}
+        if extra_deleted_ids:
+            new_payload["deleted_ids"] = list(dict.fromkeys(str(x) for x in extra_deleted_ids if x))
+        return new_id, new_payload
 
     # 追記保存（メモリ上、既存の deleted_ids を必ず保持する）
     existing_key = next((k for k in users_data.keys() if k.lower() == user_lower), None)
@@ -1137,11 +1161,21 @@ def process_multi_user_append(
     observed_pinned_ids_by_user=None,
     observed_x_media_counts_by_user=None,
     deferred_child_updates=None,
+    classify_and_prune=False,
+    fetch_all=False,
+    platform="x",
+    force_users=None,
+    classify_fn=None,
 ):
     user_groups = group_tweets_by_user(new_tweets)
+    extra_user_lowers = set()
     if observed_pinned_ids_by_user:
+        extra_user_lowers.update(observed_pinned_ids_by_user.keys())
+    if force_users:
+        extra_user_lowers.update(str(u).strip().lstrip("@").lower() for u in force_users if u)
+    if extra_user_lowers:
         existing_group_lowers = {k.lower() for k in user_groups.keys()}
-        for u_lower in observed_pinned_ids_by_user.keys():
+        for u_lower in extra_user_lowers:
             if u_lower not in existing_group_lowers:
                 canonical_key = next(
                     (k for k in master_data.get("user_gists", {}).keys() if k.lower() == u_lower),
@@ -1211,14 +1245,26 @@ def process_multi_user_append(
             if isinstance(existing_entry, dict)
             else False
         )
+        if isinstance(existing_entry, dict):
+            user_is_candidate = bool(existing_entry.get("is_candidate", False))
+        elif existing_entry is not None:
+            user_is_candidate = False
+        else:
+            user_is_candidate = bool(is_candidate)
+        should_classify_user = bool(classify_and_prune and not user_is_candidate)
+        if classify_and_prune and user_is_candidate:
+            print(f"ℹ️ Skipping classify-and-prune for Candidate account @{user}.")
         pin_only_update = False
         master_newer_tweet_drifted = False
+        added_new = 0
+        existing = []
 
         if from_scratch:
             # 既存データを削除して取得データで丸ごと置き換え
             merged = tweets
             if obs_pinned is not None:
                 merged, _ = sync_pinned_flags(merged, obs_pinned)
+            added_new = len(merged)
             migrated_count += len(merged)
             # マスターGistのツイート一覧からも当該ユーザーの過去ツイートを除外
             master_tweets = [t for t in master_tweets if extract_username(t).lower() != user.lower()]
@@ -1245,18 +1291,61 @@ def process_multi_user_append(
             master_newer_tweet_drifted = bool(desired_master) and (
                 current_master is None or latest_child_ts > current_master_ts
             )
-            # 新規投稿0件・ピン状態変化なし・URLリフレッシュなし・取得不可解除なし・Masterズレなしなら無変更としてスキップ
-            if merged == existing and not was_unavailable and not master_newer_tweet_drifted and (
-                (len(tweets) == 0 and not pin_changed) or not master_thumb_differs
+            # 新規投稿0件・ピン状態変化なし・URLリフレッシュなし・取得不可解除なし・Masterズレなし・全件分類不要なら無変更としてスキップ
+            if (
+                merged == existing
+                and not was_unavailable
+                and not master_newer_tweet_drifted
+                and not (should_classify_user and fetch_all)
+                and ((len(tweets) == 0 and not pin_changed) or not master_thumb_differs)
             ):
                 continue
             pin_only_update = (added_new == 0 and len(tweets) == 0)
             migrated_count += added_new
 
+        pruned_other_ids = []
+        classified_cats = None
+        classified_cat_thumbs = None
+        if should_classify_user and merged:
+            if classify_fn is None:
+                from classify_media import classify_and_prune_user_tweets as _default_classify_fn
+                active_classify_fn = _default_classify_fn
+            else:
+                active_classify_fn = classify_fn
+            target_ids = (
+                None
+                if fetch_all
+                else [
+                    str(t.get("id_str") or t.get("id") or "")
+                    for t in tweets
+                    if (t.get("id_str") or t.get("id"))
+                ]
+            )
+            if target_ids is None or target_ids:
+                clf_res = active_classify_fn(
+                    merged,
+                    username=canonical_user,
+                    target_ids=target_ids,
+                    platform=platform,
+                )
+                merged = clf_res.get("kept_tweets", merged)
+                pruned_other_ids = list(clf_res.get("pruned_ids") or [])
+                classified_cats = list(clf_res.get("cats") or [])
+                classified_cat_thumbs = dict(clf_res.get("cat_thumbs") or {})
+                if clf_res.get("kept_all_to_avoid_empty"):
+                    print(f"⚠️ All classified posts for @{user} were 'other'; keeping posts to avoid empty account.")
+                elif pruned_other_ids:
+                    print(f"🧹 Auto-pruned {len(pruned_other_ids)} 'other' post(s) for @{user} (added to deleted_ids).")
+
         # 子Gist内容が変わっている場合のみメモリ上で子Gistを更新
-        if from_scratch or merged != existing:
+        if from_scratch or merged != existing or pruned_other_ids:
             final_id, updated_data = update_or_migrate_user_gist_in_memory(
-                promote_gist_id, p_data, user, merged, gist_cache,
+                promote_gist_id,
+                p_data,
+                user,
+                merged,
+                gist_cache,
+                extra_deleted_ids=pruned_other_ids or None,
             )
 
             # キャッシュを更新し、変更フラグを立てる
@@ -1270,22 +1359,33 @@ def process_multi_user_append(
             final_id = promote_gist_id
 
         now_ms = int(time.time() * 1000)
-        user_is_candidate = False
+        old_full_classified = (
+            bool(existing_entry.get("full_classified", False))
+            if isinstance(existing_entry, dict)
+            else False
+        )
         if isinstance(existing_entry, dict):
             user_priority = existing_entry.get("priority_updated_at", now_ms)
-            user_is_candidate = existing_entry.get("is_candidate", False)
             old_last_media_updated_at = existing_entry.get("last_media_updated_at")
         elif existing_entry is not None:
             user_priority = now_ms
-            user_is_candidate = False
             old_last_media_updated_at = None
         else:
             user_priority = now_ms
-            user_is_candidate = is_candidate
             old_last_media_updated_at = None
 
+        if user_is_candidate:
+            user_full_classified = False
+        elif should_classify_user and fetch_all:
+            user_full_classified = True
+        elif added_new > 0 and not should_classify_user:
+            # 未分類の新規ポストが追加された場合は full_classified フラグを外す
+            user_full_classified = False
+        else:
+            user_full_classified = old_full_classified
+
         old_has_video = existing_entry.get("has_video", False) if isinstance(existing_entry, dict) else False
-        user_has_video = check_user_has_video(merged) or old_has_video
+        user_has_video = check_user_has_video(merged) or (old_has_video and not pruned_other_ids)
         user_post_count = len(merged)
         user_media_count = count_user_media_items(merged)
         obs_x_media = (
@@ -1320,6 +1420,8 @@ def process_multi_user_append(
             entry_data["last_media_updated_at"] = now_ms
         if user_is_candidate:
             entry_data["is_candidate"] = True
+        if user_full_classified:
+            entry_data["full_classified"] = True
         if user_has_video:
             entry_data["has_video"] = True
         if user_media_count > 0:
@@ -1333,7 +1435,12 @@ def process_multi_user_append(
                     entry_data["x_media_count"] = xv
             except (TypeError, ValueError):
                 pass
-        if isinstance(existing_entry, dict):
+        if classified_cats is not None:
+            if classified_cats:
+                entry_data["cats"] = classified_cats
+            if classified_cat_thumbs:
+                entry_data["cat_thumbs"] = classified_cat_thumbs
+        elif isinstance(existing_entry, dict):
             if existing_entry.get("cats"):
                 entry_data["cats"] = list(existing_entry["cats"])
             if isinstance(existing_entry.get("cat_thumbs"), dict) and existing_entry["cat_thumbs"]:
@@ -1369,6 +1476,8 @@ def process_multi_user_append(
             }
             if entry.get("is_candidate"):
                 e_dict["is_candidate"] = True
+            if entry.get("full_classified"):
+                e_dict["full_classified"] = True
             if entry.get("is_unavailable"):
                 e_dict["is_unavailable"] = True
             if entry.get("has_video"):
@@ -2020,9 +2129,23 @@ def main():
             f"(stale thumbnail or last_media_updated_at). Syncing from child Gist..."
         )
 
-    # 0件保存時は、事前取得済みの既存データと照合してピン変更・取得不可解除・Masterズレ修復のいずれも不要なら即座に終了
+    fetch_all_mode = getattr(args, "fetch_all", False) is True
+    classify_and_prune_mode = getattr(args, "classify_and_prune", False) is True
+
+    # 0件保存時は、事前取得済みの既存データと照合してピン変更・取得不可解除・Masterズレ修復・全件分類のいずれも行わないなら即座に終了
+    needs_classify_existing = bool(
+        args.user
+        and fetch_all_mode
+        and classify_and_prune_mode
+        and not (isinstance(prefetched_user_entry, dict) and prefetched_user_entry.get("is_candidate"))
+    )
     if not new_tweets and not args.from_scratch:
-        if not args.user or (not pin_would_change and not was_unavailable and not master_drift_detected):
+        if not args.user or (
+            not pin_would_change
+            and not was_unavailable
+            and not master_drift_detected
+            and not needs_classify_existing
+        ):
             print("✅ No new tweets.")
             write_fetch_result(args.user, 0, status="no_new_tweets")
             sys.exit(0)
@@ -2073,6 +2196,21 @@ def main():
         u: (bool(e.get("is_unavailable", False)) if isinstance(e, dict) else False)
         for u, e in fresh_master_data.get("user_gists", {}).items()
     }
+    initial_full_classified_users = {
+        u.lower()
+        for u, e in fresh_master_data.get("user_gists", {}).items()
+        if isinstance(e, dict) and bool(e.get("full_classified", False))
+    }
+    initial_cats_map = {
+        u.lower(): (
+            list(e.get("cats") or []),
+            dict(e.get("cat_thumbs") or {}) if isinstance(e.get("cat_thumbs"), dict) else {},
+            e.get("post_count"),
+            e.get("media_count"),
+        )
+        for u, e in fresh_master_data.get("user_gists", {}).items()
+        if isinstance(e, dict)
+    }
     initial_master_tweets = list(fresh_master_data.get("tweets", []))
 
     observed_x_media_map = (
@@ -2093,19 +2231,50 @@ def main():
         observed_pinned_ids_by_user=observed_pinned_map,
         observed_x_media_counts_by_user=observed_x_media_map,
         deferred_child_updates=deferred_child_updates,
+        classify_and_prune=classify_and_prune_mode,
+        fetch_all=fetch_all_mode,
+        platform=platform,
+        force_users={args.user} if needs_classify_existing else None,
     )
     output_file = get_master_asset_path_for_platform(platform)
 
-    # 所属 Gist ID・最終メディア更新日時・is_unavailable・対象ユーザーの最新ツイート（サムネイル/日時）に変化がある場合に MASTER_GIST を更新
+    # 所属 Gist ID・最終メディア更新日時・is_unavailable・分類メタデータ・対象ユーザーの最新ツイートに変化がある場合に MASTER_GIST を更新
     gists_changed = has_user_gists_id_changed(initial_user_gists, final_output.get("user_gists", {}))
     media_updated_changed = has_last_media_updated_changed(initial_media_updated_at, final_output.get("user_gists", {}))
     unavailable_changed = has_unavailable_changed(initial_unavailable_map, final_output.get("user_gists", {}))
+    final_ug_dict = final_output.get("user_gists", {}) if isinstance(final_output, dict) else {}
+    final_full_classified_users = {
+        u.lower()
+        for u, e in final_ug_dict.items()
+        if isinstance(e, dict) and bool(e.get("full_classified", False))
+    }
+    final_cats_map = {
+        u.lower(): (
+            list(e.get("cats") or []),
+            dict(e.get("cat_thumbs") or {}) if isinstance(e.get("cat_thumbs"), dict) else {},
+            e.get("post_count"),
+            e.get("media_count"),
+        )
+        for u, e in final_ug_dict.items()
+        if isinstance(e, dict)
+    }
+    classify_meta_changed = bool(final_ug_dict) and (
+        final_full_classified_users != initial_full_classified_users
+        or (classify_and_prune_mode and final_cats_map != initial_cats_map)
+    )
     if args.user:
         tweets_changed = has_master_tweets_changed(initial_master_tweets, final_output.get("tweets", []), args.user)
     else:
         tweets_changed = (final_output.get("tweets", []) != initial_master_tweets)
 
-    if gists_changed or tweets_changed or media_updated_changed or unavailable_changed or deferred_child_updates:
+    if (
+        gists_changed
+        or tweets_changed
+        or media_updated_changed
+        or unavailable_changed
+        or classify_meta_changed
+        or deferred_child_updates
+    ):
         touched_users = set()
         if args.user:
             touched_users.add(args.user.strip().lstrip("@").lower())
