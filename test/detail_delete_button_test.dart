@@ -381,13 +381,8 @@ void main() {
 
   test('deleteSingleTweetItem: allUserItems 未指定かつ取得結果が空の場合は誤全削除せず失敗を返す', () async {
     final post1 = makePost('401', 'only post');
-    final github = _FakeGitHubService({
-      'child_gist_1': jsonEncode({
-        'users': {
-          'sample_user': {'tweets': [post1.toJson()]},
-        },
-      }),
-    });
+    // CDN・API フォールバックともに空を返す状況を模擬
+    final github = _FakeGitHubService(const {});
     final repo = _FakeGalleryRepository(
       GalleryData(
         userName: 'Master',

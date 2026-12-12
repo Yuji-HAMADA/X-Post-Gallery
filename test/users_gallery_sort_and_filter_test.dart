@@ -165,9 +165,10 @@ void main() {
     expect(favCard.isFavorite, isTrue);
     expect(favCard.isPinned, isFalse);
 
+    // 非お気に入りアカウントは priority_updated_at > 0 でもピン表示はお気に入り限定のため isPinned=false
     final pinnedCard = userCards.firstWhere((c) => c.username == 'pinned_older_user');
     expect(pinnedCard.isFavorite, isFalse);
-    expect(pinnedCard.isPinned, isTrue);
+    expect(pinnedCard.isPinned, isFalse);
 
     final normalCard = userCards.firstWhere((c) => c.username == 'normal_newer_user');
     expect(normalCard.isFavorite, isFalse);
