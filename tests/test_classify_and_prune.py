@@ -306,6 +306,103 @@ class TestClassifyAndPrune(unittest.TestCase):
             args = append_to_gist.parse_args()
         self.assertTrue(args.classify_and_prune)
 
+    def test_missing_classifier_dependency_falls_back_and_saves_tweets(self):
+        master_data = {
+            "user_screen_name": "Master",
+            "user_gists": {
+                "alice": {
+                    "gist_id": "g_alice",
+                    "priority_updated_at": 100,
+                    "full_classified": True,
+                }
+            },
+            "tweets": [],
+        }
+        child_data = {
+            "users": {
+                "alice": {
+                    "tweets": [
+                        {
+                            "id_str": "1000000000000000001",
+                            "username": "alice",
+                            "created_at": "2026-12-01 10:00:00 JST",
+                            "media_urls": ["https://img/1.jpg"],
+                            "cat": "real",
+                        }
+                    ]
+                }
+            }
+        }
+        incoming = [
+            {
+                "id_str": "2000000000000000002",
+                "username": "alice",
+                "created_at": "2026-12-10 10:00:00 JST",
+                "media_urls": ["https://img/2.jpg"],
+            }
+        ]
+        cache = {"g_alice": {"filename": "data.json", "data": child_data, "is_modified": False}}
+
+        def broken_classify(*_args, **_kwargs):
+            raise ModuleNotFoundError("No module named 'numpy'")
+
+        with patch("append_to_gist.flush_child_gist_updates"):
+            res = append_to_gist.process_multi_user_append(
+                master_data,
+                incoming,
+                initial_gist_cache=cache,
+                classify_and_prune=True,
+                fetch_all=True,
+                classify_fn=broken_classify,
+            )
+
+        saved_ids = [t["id_str"] for t in cache["g_alice"]["data"]["users"]["alice"]["tweets"]]
+        self.assertEqual(saved_ids, ["2000000000000000002", "1000000000000000001"])
+        # 分類スキップ時は新規未分類ポストがあるため full_classified を維持/付与しない
+        self.assertNotIn("full_classified", res["user_gists"]["alice"])
+
+    def test_missing_classify_media_import_falls_back_and_saves_tweets(self):
+        master_data = {
+            "user_screen_name": "Master",
+            "user_gists": {
+                "alice": {
+                    "gist_id": "g_alice",
+                    "priority_updated_at": 100,
+                }
+            },
+            "tweets": [],
+        }
+        child_data = {"users": {"alice": {"tweets": []}}}
+        incoming = [
+            {
+                "id_str": "2000000000000000003",
+                "username": "alice",
+                "created_at": "2026-12-10 10:00:00 JST",
+                "media_urls": ["https://img/3.jpg"],
+            }
+        ]
+        cache = {"g_alice": {"filename": "data.json", "data": child_data, "is_modified": False}}
+
+        real_import = __import__
+
+        def fake_import(name, *args, **kwargs):
+            if name == "classify_media":
+                raise ModuleNotFoundError("No module named 'numpy'")
+            return real_import(name, *args, **kwargs)
+
+        with patch("builtins.__import__", side_effect=fake_import), patch("append_to_gist.flush_child_gist_updates"):
+            res = append_to_gist.process_multi_user_append(
+                master_data,
+                incoming,
+                initial_gist_cache=cache,
+                classify_and_prune=True,
+                fetch_all=False,
+            )
+
+        saved_ids = [t["id_str"] for t in cache["g_alice"]["data"]["users"]["alice"]["tweets"]]
+        self.assertEqual(saved_ids, ["2000000000000000003"])
+        self.assertNotIn("full_classified", res["user_gists"]["alice"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1307,35 +1307,52 @@ def process_multi_user_append(
         classified_cats = None
         classified_cat_thumbs = None
         if should_classify_user and merged:
-            if classify_fn is None:
-                from classify_media import classify_and_prune_user_tweets as _default_classify_fn
-                active_classify_fn = _default_classify_fn
-            else:
-                active_classify_fn = classify_fn
-            target_ids = (
-                None
-                if fetch_all
-                else [
-                    str(t.get("id_str") or t.get("id") or "")
-                    for t in tweets
-                    if (t.get("id_str") or t.get("id"))
-                ]
-            )
-            if target_ids is None or target_ids:
-                clf_res = active_classify_fn(
-                    merged,
-                    username=canonical_user,
-                    target_ids=target_ids,
-                    platform=platform,
+            active_classify_fn = classify_fn
+            if active_classify_fn is None:
+                try:
+                    from classify_media import classify_and_prune_user_tweets as _default_classify_fn
+                    active_classify_fn = _default_classify_fn
+                except ImportError as e:
+                    print(
+                        f"⚠️ Skipping classify-and-prune for @{user}: missing classifier dependency ({e}). "
+                        f"Install with: {sys.executable} -m pip install -r requirements.txt",
+                        file=sys.stderr,
+                    )
+                    should_classify_user = False
+            if should_classify_user:
+                target_ids = (
+                    None
+                    if fetch_all
+                    else [
+                        str(t.get("id_str") or t.get("id") or "")
+                        for t in tweets
+                        if (t.get("id_str") or t.get("id"))
+                    ]
                 )
-                merged = clf_res.get("kept_tweets", merged)
-                pruned_other_ids = list(clf_res.get("pruned_ids") or [])
-                classified_cats = list(clf_res.get("cats") or [])
-                classified_cat_thumbs = dict(clf_res.get("cat_thumbs") or {})
-                if clf_res.get("kept_all_to_avoid_empty"):
-                    print(f"⚠️ All classified posts for @{user} were 'other'; keeping posts to avoid empty account.")
-                elif pruned_other_ids:
-                    print(f"🧹 Auto-pruned {len(pruned_other_ids)} 'other' post(s) for @{user} (added to deleted_ids).")
+                if target_ids is None or target_ids:
+                    try:
+                        clf_res = active_classify_fn(
+                            merged,
+                            username=canonical_user,
+                            target_ids=target_ids,
+                            platform=platform,
+                        )
+                    except ImportError as e:
+                        print(
+                            f"⚠️ Skipping classify-and-prune for @{user}: missing classifier dependency ({e}). "
+                            f"Install with: {sys.executable} -m pip install -r requirements.txt",
+                            file=sys.stderr,
+                        )
+                        should_classify_user = False
+                    else:
+                        merged = clf_res.get("kept_tweets", merged)
+                        pruned_other_ids = list(clf_res.get("pruned_ids") or [])
+                        classified_cats = list(clf_res.get("cats") or [])
+                        classified_cat_thumbs = dict(clf_res.get("cat_thumbs") or {})
+                        if clf_res.get("kept_all_to_avoid_empty"):
+                            print(f"⚠️ All classified posts for @{user} were 'other'; keeping posts to avoid empty account.")
+                        elif pruned_other_ids:
+                            print(f"🧹 Auto-pruned {len(pruned_other_ids)} 'other' post(s) for @{user} (added to deleted_ids).")
 
         # 子Gist内容が変わっている場合のみメモリ上で子Gistを更新
         if from_scratch or merged != existing or pruned_other_ids:

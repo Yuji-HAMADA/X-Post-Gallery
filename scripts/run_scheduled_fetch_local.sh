@@ -131,6 +131,17 @@ done
 load_project_env "$PROJECT_DIR"
 resolve_platform_env "$PROJECT_DIR"
 
+# --classify-and-prune 指定時は、事前に対象 venv の分類依存パッケージ有無を確認し、
+# 未導入ならクロール失敗・取得データ喪失を防ぐため警告のうえ分類のみ無効化する
+if [ "$CLASSIFY_AND_PRUNE" = true ]; then
+  if ! "$PYTHON_BIN" -c "import numpy, onnxruntime, PIL, huggingface_hub, tokenizers" 2>/dev/null; then
+    echo "⚠️ [Classify] Classifier dependencies (numpy/onnxruntime/pillow/huggingface-hub/tokenizers) are missing in $PYTHON_BIN." >&2
+    echo "⚠️ [Classify] Disabling --classify-and-prune for this run so crawling can continue. Install with:" >&2
+    echo "   \"$PYTHON_BIN\" -m pip install -r \"$PROJECT_DIR/requirements.txt\"" >&2
+    CLASSIFY_AND_PRUNE=false
+  fi
+fi
+
 # TikTok 向けアカウント制限/BAN 予防の安全デフォルト（X / Instagram の挙動には一切影響しない）
 if [ "$PLATFORM" = "tiktok" ]; then
   if [ "$ACCOUNT_COOLDOWN_SET" = false ]; then
