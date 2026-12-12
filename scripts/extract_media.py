@@ -1240,7 +1240,95 @@ async def check_account_status(page):
 
     return None
 
-async def diagnose_empty_state(page, seen_ids_count, skipped_count, total_articles_detected):
+class NetworkDiagnostics:
+    """初期ロードやリロード失敗時の原因切り分け用に、メインHTTPステータスと直近のX/CDNエラーを記録する。"""
+
+    _TRACKED_HOSTS = ("x.com", "twitter.com", "twimg.com")
+
+    def __init__(self, max_errors=5):
+        self.max_errors = max_errors
+        self.initial_status = None
+        self.reload_status = None
+        self.initial_error = None
+        self.reload_error = None
+        self.recent_errors = []
+
+    @classmethod
+    def _is_tracked_url(cls, url):
+        if not url:
+            return False
+        try:
+            host = (urlsplit(url).hostname or "").lower()
+        except Exception:
+            return False
+        return any(host == h or host.endswith("." + h) for h in cls._TRACKED_HOSTS)
+
+    @staticmethod
+    def _short_url(url):
+        base = (url or "").split("?", 1)[0]
+        return base if len(base) <= 100 else base[:97] + "..."
+
+    def record_navigation(self, phase, response=None, error=None):
+        status = getattr(response, "status", None) if response is not None else None
+        err_str = str(error).splitlines()[0][:120] if error is not None else None
+        if phase == "initial":
+            if status is not None:
+                self.initial_status = status
+            if err_str:
+                self.initial_error = err_str
+        elif phase == "reload":
+            if status is not None:
+                self.reload_status = status
+            if err_str:
+                self.reload_error = err_str
+
+    def record_http_error(self, status, url):
+        if status is None or int(status) < 400 or not self._is_tracked_url(url):
+            return
+        entry = f"HTTP {int(status)} {self._short_url(url)}"
+        if not self.recent_errors or self.recent_errors[-1] != entry:
+            self.recent_errors.append(entry)
+            if len(self.recent_errors) > self.max_errors:
+                self.recent_errors = self.recent_errors[-self.max_errors:]
+
+    def record_request_failed(self, url, failure_text):
+        if not self._is_tracked_url(url):
+            return
+        fail = str(failure_text or "").strip()
+        # enable_fast_resource_blocking による意図的な遮断 (ERR_ABORTED) は除外
+        if not fail or "ERR_ABORTED" in fail:
+            return
+        entry = f"FAIL({fail}) {self._short_url(url)}"
+        if not self.recent_errors or self.recent_errors[-1] != entry:
+            self.recent_errors.append(entry)
+            if len(self.recent_errors) > self.max_errors:
+                self.recent_errors = self.recent_errors[-self.max_errors:]
+
+    def format_lines(self, gql_summary=None):
+        lines = []
+        parts = [f"initial={self.initial_status if self.initial_status is not None else 'none'}"]
+        if self.initial_error:
+            parts.append(f"initial_err={self.initial_error}")
+        if self.reload_status is not None or self.reload_error:
+            parts.append(f"reload={self.reload_status if self.reload_status is not None else 'none'}")
+            if self.reload_error:
+                parts.append(f"reload_err={self.reload_error}")
+        lines.append(f"  📡 Main HTTP status: {', '.join(parts)}")
+        if gql_summary:
+            lines.append(f"  📊 GraphQL summary: {gql_summary}")
+        if self.recent_errors:
+            lines.append(f"  ⚠️ Recent X/CDN errors ({len(self.recent_errors)}): " + " | ".join(self.recent_errors))
+        return lines
+
+
+async def diagnose_empty_state(
+    page,
+    seen_ids_count,
+    skipped_count,
+    total_articles_detected,
+    nav_diag=None,
+    gql_summary=None,
+):
     """0件終了時にページ状態を解析し、状態文字列を返す"""
     # 1. スキップ実績または走査実績がある場合は正常な0件終了（バーチャルスクロールによるDOM消去を考慮）
     if skipped_count > 0:
@@ -1256,6 +1344,11 @@ async def diagnose_empty_state(page, seen_ids_count, skipped_count, total_articl
     page_title = await page.title()
     print(f"  🌐 Current URL: {current_url}")
     print(f"  📄 Page Title: {page_title}")
+    if nav_diag is not None:
+        for line in nav_diag.format_lines(gql_summary=gql_summary):
+            print(line)
+    elif gql_summary:
+        print(f"  📊 GraphQL summary: {gql_summary}")
     try:
         body_text = (await page.inner_text("body")).strip()
     except Exception:
@@ -1417,6 +1510,7 @@ async def run():
         graphql_mode_active = False
         observed_x_media_count = None
         gql_tracker = GraphQLTimelineTracker()
+        net_diag = NetworkDiagnostics()
 
         def handle_request(request):
             if is_user_tweets_graphql_url(request.url):
@@ -1425,6 +1519,12 @@ async def run():
         def handle_request_failed(request):
             if is_user_tweets_graphql_url(request.url):
                 gql_tracker.on_request_failed()
+            try:
+                failure_obj = request.failure
+                failure_text = failure_obj.get("errorText") if isinstance(failure_obj, dict) else failure_obj
+            except Exception:
+                failure_text = None
+            net_diag.record_request_failed(request.url, failure_text)
 
         async def handle_user_tweets_route(route):
             nonlocal injected_resume_cursor
@@ -1443,6 +1543,8 @@ async def run():
 
         async def handle_response(response):
             nonlocal rate_limit_hit, first_user_tweets_resp_seen, cursor_injection_failed, graphql_mode_active, observed_x_media_count
+            if response.status >= 400:
+                net_diag.record_http_error(response.status, response.url)
             if response.status == 429:
                 if is_user_tweets_graphql_url(response.url):
                     gql_tracker.on_http_error(429)
@@ -1502,7 +1604,12 @@ async def run():
         page.on("requestfailed", handle_request_failed)
         page.on("response", handle_response)
         
-        await page.goto(url, wait_until="domcontentloaded")
+        try:
+            init_resp = await page.goto(url, wait_until="domcontentloaded")
+            net_diag.record_navigation("initial", response=init_resp)
+        except Exception as e:
+            net_diag.record_navigation("initial", error=e)
+            print(f"⚠️ Initial page.goto failed or timed out: {e}")
         await dismiss_modals(page)
 
         # ユーザー指定時、早期にアカウント存在・凍結・認証チェック
@@ -1582,7 +1689,8 @@ async def run():
         if not articles_ready and not timeline_empty:
             print("🔄 Initial load timed out with 0 articles. Attempting page reload...")
             try:
-                await page.reload(wait_until="domcontentloaded")
+                reload_resp = await page.reload(wait_until="domcontentloaded")
+                net_diag.record_navigation("reload", response=reload_resp)
                 await dismiss_modals(page)
                 status = await wait_for_timeline(
                     page, timeout=20, is_ready_fn=lambda: graphql_mode_active
@@ -1594,6 +1702,7 @@ async def run():
                 else:
                     print("⚠️ Page reload finished; articles still not detected in DOM.")
             except Exception as e:
+                net_diag.record_navigation("reload", error=e)
                 print(f"⚠️ Page reload failed or timed out: {e}")
 
         # 空タイムライン確定時の即時終了
@@ -1619,7 +1728,9 @@ async def run():
                 print("🚨 Rate limit detected from X! Exiting with code 42.")
                 await browser.close()
                 sys.exit(42)
-            diag_status = await diagnose_empty_state(page, 0, 0, 0)
+            diag_status = await diagnose_empty_state(
+                page, 0, 0, 0, nav_diag=net_diag, gql_summary=gql_tracker.summary()
+            )
             if diag_status in ("account_dead", "auth_error", "server_error"):
                 debug_screen = os.path.join(DATA_DIR, "debug_screen.png")
                 try:
@@ -1881,7 +1992,14 @@ async def run():
 
         # 0件で終了した場合の原因診断とスクリーンショット保存（異常検知時のみ）
         if len(new_tweets) == 0:
-            diag_status = await diagnose_empty_state(page, len(seen_ids), skipped_count, total_articles_detected)
+            diag_status = await diagnose_empty_state(
+                page,
+                len(seen_ids),
+                skipped_count,
+                total_articles_detected,
+                nav_diag=net_diag,
+                gql_summary=gql_tracker.summary(),
+            )
             if diag_status in ("account_dead", "auth_error", "server_error", "error"):
                 debug_screen = os.path.join(DATA_DIR, "debug_screen.png")
                 try:

@@ -619,6 +619,32 @@ class TestExtractMediaGuards(unittest.TestCase):
             ],
         )
 
+    def test_network_diagnostics_records_main_status_and_filters_noise(self):
+        """NetworkDiagnostics がメインHTTPステータスとX/CDNエラーを記録し、ERR_ABORTEDや外部ドメインを除外すること"""
+        diag = extract_media.NetworkDiagnostics(max_errors=3)
+        diag.record_navigation("initial", response=MagicMock(status=200))
+        diag.record_navigation("reload", error=TimeoutError("Page.reload: Timeout 30000ms exceeded."))
+
+        # 外部ドメイン・正常200・意図的遮断ERR_ABORTEDは記録しない
+        diag.record_http_error(200, "https://x.com/alice")
+        diag.record_http_error(500, "https://analytics.example.com/pixel")
+        diag.record_request_failed("https://pbs.twimg.com/media/1.jpg", "net::ERR_ABORTED")
+
+        # X / twimg のエラーのみ記録される
+        diag.record_http_error(503, "https://x.com/i/api/graphql/abc/UserTweets?variables=1")
+        diag.record_request_failed("https://abs.twimg.com/responsive-web/client-web/main.js", "net::ERR_TIMED_OUT")
+
+        lines = diag.format_lines(gql_summary="responses=0, inflight=0, errors=1")
+        joined = "\n".join(lines)
+        self.assertIn("initial=200", joined)
+        self.assertIn("reload=none", joined)
+        self.assertIn("reload_err=Page.reload: Timeout 30000ms exceeded.", joined)
+        self.assertIn("GraphQL summary: responses=0, inflight=0, errors=1", joined)
+        self.assertIn("HTTP 503 https://x.com/i/api/graphql/abc/UserTweets", joined)
+        self.assertIn("FAIL(net::ERR_TIMED_OUT) https://abs.twimg.com/responsive-web/client-web/main.js", joined)
+        self.assertNotIn("ERR_ABORTED", joined)
+        self.assertNotIn("analytics.example.com", joined)
+
 
 if __name__ == "__main__":
     unittest.main()
