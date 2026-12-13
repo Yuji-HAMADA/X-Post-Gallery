@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import random
 import re
 import sys
 import time
@@ -632,6 +633,12 @@ def parse_args():
     parser.add_argument("--max-no-new-scrolls", type=int, default=40, help="Safety guard: maximum consecutive scrolls without new media (default: 40)")
     parser.add_argument("--max-runtime", type=int, default=7200, help="Safety guard: maximum execution runtime in seconds (default: 7200)")
     parser.add_argument("--no-resume", action="store_true", help="Ignore saved resume checkpoint and start from scratch")
+    parser.add_argument(
+        "--min-page-interval",
+        type=float,
+        default=1.6,
+        help="Minimum interval (seconds) between GraphQL timeline page fetches for rate-limit pacing (default: 1.6, 0=disable)",
+    )
     return parser.parse_args()
 
 def build_url(user):
@@ -985,6 +992,171 @@ class GraphQLTimelineTracker:
             f"last_status={self.last_http_status if self.last_http_status is not None else 'none'}, "
             f"empty_pages={self.consecutive_empty_pages}"
         )
+
+
+class AdaptiveRateLimitPacer:
+    """
+    X GraphQL (UserTweets / UserOriginalsTimeline) のレスポンスヘッダ
+    (x-rate-limit-limit / x-rate-limit-remaining / x-rate-limit-reset) と
+    実測のページ取得間隔をもとに、429 到達前にスクロール間隔を自動調整するペーサー。
+    """
+
+    def __init__(
+        self,
+        min_page_interval=1.6,
+        slowdown_threshold=60,
+        pause_threshold=5,
+        safety_buffer=10,
+        max_step_delay=12.0,
+        reset_padding_sec=5.0,
+        max_reset_wait_sec=960.0,
+        jitter_enabled=True,
+    ):
+        self.min_page_interval = max(0.0, float(min_page_interval or 0.0))
+        self.slowdown_threshold = int(slowdown_threshold)
+        self.pause_threshold = int(pause_threshold)
+        self.safety_buffer = int(safety_buffer)
+        self.max_step_delay = float(max_step_delay)
+        self.reset_padding_sec = float(reset_padding_sec)
+        self.max_reset_wait_sec = float(max_reset_wait_sec)
+        self.jitter_enabled = bool(jitter_enabled)
+
+        self.limit = None
+        self.remaining = None
+        self.reset_ts = None
+        self.last_response_monotonic = None
+        self.recent_intervals = []
+        self.slowdown_log_count = 0
+
+    @staticmethod
+    def _parse_int(val):
+        if val is None:
+            return None
+        try:
+            return int(str(val).strip())
+        except (TypeError, ValueError):
+            return None
+
+    def update_from_headers(self, headers, mono_now=None):
+        """200 OK の GraphQL 応答ヘッダからレート制限残枠と実測間隔を更新する。"""
+        now_m = time.monotonic() if mono_now is None else float(mono_now)
+        if self.last_response_monotonic is not None:
+            delta = max(0.0, now_m - self.last_response_monotonic)
+            self.recent_intervals.append(delta)
+            if len(self.recent_intervals) > 10:
+                self.recent_intervals = self.recent_intervals[-10:]
+        self.last_response_monotonic = now_m
+
+        if not isinstance(headers, dict):
+            return
+        lower_h = {str(k).lower(): v for k, v in headers.items()}
+        lim = self._parse_int(lower_h.get("x-rate-limit-limit"))
+        rem = self._parse_int(lower_h.get("x-rate-limit-remaining"))
+        rst = self._parse_int(lower_h.get("x-rate-limit-reset"))
+        if lim is not None and lim > 0:
+            self.limit = lim
+        if rem is not None and rem >= 0:
+            self.remaining = rem
+        if rst is not None and rst > 0:
+            self.reset_ts = rst
+
+    def compute_delay(self, now_ts=None, mono_now=None):
+        """
+        次回スクロール前に必要な待機秒数・モード・詳細を返す:
+          (delay_sec: float, mode: str | None, detail: str | None)
+        mode は None / 'min_interval' / 'slowdown' / 'reset_wait' のいずれか。
+        """
+        now_t = time.time() if now_ts is None else float(now_ts)
+        now_m = time.monotonic() if mono_now is None else float(mono_now)
+        elapsed = (
+            max(0.0, now_m - self.last_response_monotonic)
+            if self.last_response_monotonic is not None
+            else self.min_page_interval
+        )
+
+        # 1. 枯渇直前 (remaining <= pause_threshold): 429 を踏む前にウィンドウリセットまでスマート待機
+        if (
+            self.remaining is not None
+            and self.reset_ts is not None
+            and self.remaining <= self.pause_threshold
+        ):
+            sec_until_reset = self.reset_ts - now_t
+            if sec_until_reset > 0:
+                wait_sec = min(sec_until_reset + self.reset_padding_sec, self.max_reset_wait_sec)
+                return (
+                    wait_sec,
+                    "reset_wait",
+                    f"remaining={self.remaining}/{self.limit}, reset_in={int(sec_until_reset)}s",
+                )
+
+        # 2. 残枠低下 (remaining <= effective_slowdown): リセット時刻までの残時間で適正間隔へ減速
+        effective_slowdown = self.slowdown_threshold
+        if self.limit is not None and self.limit > 0:
+            effective_slowdown = min(
+                self.slowdown_threshold,
+                max(int(self.limit * 0.35), self.pause_threshold + 1),
+            )
+        if (
+            self.remaining is not None
+            and self.reset_ts is not None
+            and self.remaining <= effective_slowdown
+        ):
+            sec_until_reset = self.reset_ts - now_t
+            if sec_until_reset > 0:
+                usable = max(self.remaining - self.safety_buffer, 1)
+                target_interval = min(
+                    max(sec_until_reset / usable, self.min_page_interval),
+                    self.max_step_delay,
+                )
+                needed = max(0.0, target_interval - elapsed)
+                if needed > 0.05:
+                    return (
+                        needed,
+                        "slowdown",
+                        f"remaining={self.remaining}/{self.limit}, reset_in={int(sec_until_reset)}s, target={target_interval:.1f}s",
+                    )
+                return (0.0, None, None)
+
+        # 3. 通常時 / ヘッダ欠損時: 実測インターバルが速すぎる場合だけ下限インターバルまで待機
+        if self.min_page_interval > 0 and self.last_response_monotonic is not None:
+            needed = max(0.0, self.min_page_interval - elapsed)
+            if needed > 0.05:
+                return (needed, "min_interval", f"elapsed={elapsed:.2f}s<{self.min_page_interval:.1f}s")
+
+        return (0.0, None, None)
+
+    async def sleep_if_needed(self, is_rate_limited_fn=None):
+        """必要な場合のみスクロール前ペーシング待機を実行する。"""
+        delay, mode, detail = self.compute_delay()
+        if delay <= 0.0 or mode is None:
+            return 0.0
+
+        if mode in ("slowdown", "min_interval") and self.jitter_enabled:
+            delay += random.uniform(0.05, 0.35)
+
+        if mode == "reset_wait":
+            print(
+                f"⏳ Rate-limit buffer reached ({detail}). "
+                f"Waiting {int(round(delay))}s until window reset to avoid HTTP 429..."
+            )
+            remaining_sleep = delay
+            while remaining_sleep > 0:
+                if is_rate_limited_fn and is_rate_limited_fn():
+                    break
+                chunk = min(1.0, remaining_sleep)
+                await asyncio.sleep(chunk)
+                remaining_sleep -= chunk
+            # リセット待機完了後は新ウィンドウへ移行するため残枠キャッシュをクリア
+            self.remaining = None
+            return delay
+
+        if mode == "slowdown":
+            self.slowdown_log_count += 1
+            if self.slowdown_log_count == 1 or self.slowdown_log_count % 5 == 0:
+                print(f"🐢 Rate-limit pacing ({detail}) -> sleeping {delay:.1f}s")
+
+        await asyncio.sleep(delay)
+        return delay
 
 
 TIMELINE_RETRY_BUTTON_TEXTS = (
@@ -1516,6 +1688,9 @@ async def run():
         observed_x_media_count = None
         gql_tracker = GraphQLTimelineTracker()
         net_diag = NetworkDiagnostics()
+        rate_pacer = AdaptiveRateLimitPacer(
+            min_page_interval=getattr(args, "min_page_interval", 1.6)
+        )
 
         def handle_request(request):
             if is_user_tweets_graphql_url(request.url):
@@ -1602,6 +1777,20 @@ async def run():
                             bottom_cursor,
                             has_graphql_errors=has_gql_errors,
                         )
+                        resp_headers = None
+                        try:
+                            if hasattr(response, "all_headers") and callable(response.all_headers):
+                                maybe_hdrs = response.all_headers()
+                                if hasattr(maybe_hdrs, "__await__"):
+                                    resp_headers = await maybe_hdrs
+                                elif isinstance(maybe_hdrs, dict):
+                                    resp_headers = maybe_hdrs
+                        except Exception:
+                            resp_headers = None
+                        if not isinstance(resp_headers, dict):
+                            raw_h = getattr(response, "headers", None)
+                            resp_headers = raw_h if isinstance(raw_h, dict) else {}
+                        rate_pacer.update_from_headers(resp_headers)
                         for ptid in page_tids:
                             tweet_page_cursor[ptid] = req_cursor
                         if gql_records:
@@ -1960,6 +2149,10 @@ async def run():
                 break
 
             scroll_count += 1
+            if graphql_mode_active and stall_count == 0 and not rate_limit_hit:
+                await rate_pacer.sleep_if_needed(is_rate_limited_fn=lambda: rate_limit_hit)
+                if rate_limit_hit:
+                    break
             prev_responses = gql_tracker.responses_count
             await perform_timeline_scroll(page, stall_count, graphql_mode_active)
             await wait_after_scroll(

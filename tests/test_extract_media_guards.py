@@ -683,6 +683,85 @@ class TestExtractMediaGuards(unittest.TestCase):
         self.assertNotIn("profile_images", joined)
         self.assertNotIn("fonts/x.woff2", joined)
 
+    def test_adaptive_rate_limit_pacer_measured_interval_slowdown_and_reset_wait(self):
+        """AdaptiveRateLimitPacer が実測間隔下限・残枠連動減速・枯渇直前リセット待機を正しく計算すること"""
+        import asyncio
+        from unittest.mock import AsyncMock
+
+        pacer = extract_media.AdaptiveRateLimitPacer(
+            min_page_interval=1.6,
+            slowdown_threshold=60,
+            pause_threshold=5,
+            safety_buffer=10,
+            max_step_delay=12.0,
+            reset_padding_sec=5.0,
+            jitter_enabled=False,
+        )
+
+        # 1. 残枠に余裕がある間: 速すぎるとき(0.4s)だけ差分(1.2s)待機、十分遅いとき(2.0s)は0s
+        pacer.update_from_headers(
+            {
+                "x-rate-limit-limit": "250",
+                "x-rate-limit-remaining": "200",
+                "x-rate-limit-reset": "2000",
+            },
+            mono_now=100.0,
+        )
+        delay_fast, mode_fast, _ = pacer.compute_delay(now_ts=1500.0, mono_now=100.4)
+        self.assertEqual(mode_fast, "min_interval")
+        self.assertAlmostEqual(delay_fast, 1.2, places=2)
+
+        delay_slow, mode_slow, _ = pacer.compute_delay(now_ts=1500.0, mono_now=102.0)
+        self.assertIsNone(mode_slow)
+        self.assertEqual(delay_slow, 0.0)
+
+        # 2. 残枠低下 (30/250, resetまで160s -> usable=20 -> target=8.0s, elapsed=1.0s -> 7.0s待機)
+        pacer.update_from_headers(
+            {
+                "x-rate-limit-limit": "250",
+                "x-rate-limit-remaining": "30",
+                "x-rate-limit-reset": "1660",
+            },
+            mono_now=110.0,
+        )
+        delay_sd, mode_sd, _ = pacer.compute_delay(now_ts=1500.0, mono_now=111.0)
+        self.assertEqual(mode_sd, "slowdown")
+        self.assertAlmostEqual(delay_sd, 7.0, places=2)
+
+        # 3. 枯渇直前 (4/250, resetまで180s -> 185s待機して新ウィンドウへ切替)
+        pacer.update_from_headers(
+            {
+                "x-rate-limit-limit": "250",
+                "x-rate-limit-remaining": "4",
+                "x-rate-limit-reset": "1680",
+            },
+            mono_now=120.0,
+        )
+        delay_rst, mode_rst, _ = pacer.compute_delay(now_ts=1500.0, mono_now=120.5)
+        self.assertEqual(mode_rst, "reset_wait")
+        self.assertAlmostEqual(delay_rst, 185.0, places=2)
+
+        # sleep_if_needed 実行後は remaining がクリアされること
+        with patch.object(pacer, "compute_delay", return_value=(2.0, "reset_wait", "remaining=4/250, reset_in=1s")), \
+             patch("extract_media.asyncio.sleep", new=AsyncMock()) as mock_sleep:
+            slept = asyncio.run(pacer.sleep_if_needed())
+        self.assertAlmostEqual(slept, 2.0, places=2)
+        self.assertEqual(mock_sleep.await_count, 2)
+        self.assertIsNone(pacer.remaining)
+
+        # 4. ヘッダ欠損時も実測インターバル下限が効くこと
+        pacer_no_hdr = extract_media.AdaptiveRateLimitPacer(min_page_interval=1.6, jitter_enabled=False)
+        pacer_no_hdr.update_from_headers({}, mono_now=50.0)
+        delay_fb, mode_fb, _ = pacer_no_hdr.compute_delay(now_ts=1500.0, mono_now=50.5)
+        self.assertEqual(mode_fb, "min_interval")
+        self.assertAlmostEqual(delay_fb, 1.1, places=2)
+
+        # 5. CLI 引数パース確認
+        with patch.object(sys, "argv", ["extract_media.py", "-u", "alice"]):
+            self.assertAlmostEqual(extract_media.parse_args().min_page_interval, 1.6, places=2)
+        with patch.object(sys, "argv", ["extract_media.py", "-u", "alice", "--min-page-interval", "2.5"]):
+            self.assertAlmostEqual(extract_media.parse_args().min_page_interval, 2.5, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()
