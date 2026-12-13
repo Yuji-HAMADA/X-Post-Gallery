@@ -336,7 +336,7 @@ class TestMasterLoopScript(unittest.TestCase):
             self.assertEqual(
                 lines,
                 [
-                    "run_expand_timeline_local.sh:--max-cycles 1 --rate-limit-wait 0",
+                    "run_expand_timeline_local.sh:--max-cycles 1 --rate-limit-wait 0 --classify-and-prune",
                     "run_scheduled_fetch_local.sh:attempt=1:--rate-limit-wait 0 --classify-and-prune",
                     "run_scheduled_fetch_local.sh:attempt=2:--rate-limit-wait 0 --classify-and-prune",
                     "run_sort_master_local.sh:",

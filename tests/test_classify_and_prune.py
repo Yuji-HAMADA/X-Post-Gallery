@@ -477,6 +477,29 @@ class TestClassifyAndPrune(unittest.TestCase):
             )
         self.assertNotIn("full_fetched", res3["user_gists"]["alice"])
 
+    def test_expand_timeline_process_account_passes_classify_and_prune_only_for_existing(self):
+        """expand_timeline_candidates は既存(非Candidate)アカウントのみ --classify-and-prune を渡し、新規Candidateには渡さないこと"""
+        import expand_timeline_candidates as etc
+
+        with patch.object(sys, "argv", ["expand_timeline_candidates.py", "--classify-and-prune"]):
+            parsed = etc.parse_args()
+            self.assertTrue(parsed.classify_and_prune)
+
+        with patch("expand_timeline_candidates.subprocess.run") as mock_run:
+            mock_run.return_value.returncode = 0
+            # 既存アカウント: --classify-and-prune を付与
+            etc.process_account("master_1", "fav_user", 2000, is_existing=True, classify_and_prune=True)
+            cmd_existing = mock_run.call_args[0][0]
+            self.assertIn("-s", cmd_existing)
+            self.assertIn("--classify-and-prune", cmd_existing)
+            self.assertNotIn("--is-candidate", cmd_existing)
+
+            # 新規アカウント（Candidate）: --classify-and-prune を付与しない
+            etc.process_account("master_1", "new_cand", 20, is_existing=False, classify_and_prune=True)
+            cmd_new = mock_run.call_args[0][0]
+            self.assertIn("--is-candidate", cmd_new)
+            self.assertNotIn("--classify-and-prune", cmd_new)
+
 
 if __name__ == "__main__":
     unittest.main()

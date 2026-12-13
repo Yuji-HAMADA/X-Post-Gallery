@@ -263,6 +263,8 @@ def parse_args():
                         help="Max random extra cooldown seconds (0..N) added to --account-cooldown (default: 0s)")
     parser.add_argument("--master-flush-every", type=int, default=10,
                         help="Batch Master Gist updates and flush every N accounts, at cycle end, and on Ctrl-C (0 = cycle end/interrupt only, -1 = immediate per-account update, default: 10)")
+    parser.add_argument("--classify-and-prune", action="store_true",
+                        help="Classify newly fetched posts (real/anime/other) and auto-prune 'other' for existing non-Candidate accounts")
     parser.add_argument("--no-headless", action="store_true", help="Run browser in headful mode")
     args = parser.parse_args()
     if not args.timeline_url:
@@ -380,11 +382,11 @@ async def collect_batch_accounts(page, scroll_batch_size=10, excluded_accounts_l
 
     return batch_accounts[:max_accounts] if max_accounts else batch_accounts
 
-def process_account(gist_id, username, num, is_existing, platform="x", pending_master_file=None):
+def process_account(gist_id, username, num, is_existing, platform="x", pending_master_file=None, classify_and_prune=False):
     """
     既存/新規アカウントに応じて append_to_gist.py を呼び出す。
-    - 既存アカウント: --stop-on-existing (既存ギャラリー所属維持)
-    - 新規アカウント: --is-candidate (Candidateギャラリー登録)
+    - 既存アカウント: --stop-on-existing (既存ギャラリー所属維持、classify_and_prune 指定時は分類＆other自動削除)
+    - 新規アカウント: --is-candidate (Candidateギャラリー登録、分類＆削除は対象外)
     """
     python_bin = sys.executable
     append_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "append_to_gist.py")
@@ -397,6 +399,8 @@ def process_account(gist_id, username, num, is_existing, platform="x", pending_m
     if is_existing:
         print(f"\n📂 Processing EXISTING account: @{username} (Stop on existing: Yes, Keep Gallery: Yes)")
         cmd.append("-s")
+        if classify_and_prune:
+            cmd.append("--classify-and-prune")
     else:
         print(f"\n✨ Processing NEW account: @{username} (Candidate Gallery: Yes)")
         cmd.append("--is-candidate")
@@ -723,6 +727,22 @@ async def run_expansion_loop(args, gist_id):
                     f"(< {min_stale_days:g}d since last post/media update)."
                 )
 
+    classify_and_prune_enabled = bool(getattr(args, "classify_and_prune", False))
+    if classify_and_prune_enabled:
+        try:
+            import numpy  # noqa: F401
+            import onnxruntime  # noqa: F401
+            import PIL  # noqa: F401
+            import huggingface_hub  # noqa: F401
+            import tokenizers  # noqa: F401
+        except ImportError as e:
+            print(
+                f"⚠️ [Classify] Classifier dependency missing ({e}). "
+                f"Disabling --classify-and-prune for Step 1 so crawling can continue.",
+                file=sys.stderr,
+            )
+            classify_and_prune_enabled = False
+
     cycle = 0
     total_processed = 0
     auth_error_reason = None
@@ -968,6 +988,7 @@ async def run_expansion_loop(args, gist_id):
                             is_existing,
                             platform,
                             pending_master_file,
+                            classify_and_prune_enabled,
                         )
 
                         if ret_code == GITHUB_AUTH_EXIT_CODE:
@@ -1008,6 +1029,7 @@ async def run_expansion_loop(args, gist_id):
                                 is_existing,
                                 platform,
                                 pending_master_file,
+                                classify_and_prune_enabled,
                             )
 
                         if ret_code == 44 and is_existing:

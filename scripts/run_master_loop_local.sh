@@ -21,7 +21,7 @@ Master Loop Options:
   --platform <x|instagram|tiktok>
                             Target platform (default: $PLATFORM or x)
   --max-cycles <N>          Stop master loop after N full cycles (0 = unlimited)
-  --classify-and-prune      Classify fetched Slot 1 posts (real/anime/other) and auto-prune 'other' (excludes Candidates)
+  --classify-and-prune      Classify fetched posts (real/anime/other) and auto-prune 'other' for non-Candidate accounts (Step 1, Slot 0, Slot 1)
 
 All other options (e.g., -n, --num-existing, --scroll-batch-size, --rate-limit-wait,
 --slot, --no-headless) are forwarded to run_expand_timeline_local.sh / run_scheduled_fetch_local.sh.
@@ -51,7 +51,7 @@ while [[ $# -gt 0 ]]; do
       exit 0
       ;;
     --classify-and-prune)
-      SCHEDULED_EXTRA_ARGS+=("--classify-and-prune")
+      PASS_ARGS+=("--classify-and-prune")
       shift
       ;;
     --rate-limit-wait)

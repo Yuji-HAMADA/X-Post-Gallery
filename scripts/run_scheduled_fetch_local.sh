@@ -43,7 +43,7 @@ Options:
   --account-cooldown <SEC>           Base cooldown seconds between accounts (default: 5; TikTok: 20)
   --account-cooldown-jitter <SEC>    Max random extra jitter seconds added to cooldown (default: 0; TikTok: 15)
   --max-accounts-per-cycle <N>       Max accounts to process per run (default: 0=unlimited; TikTok: 15)
-  --classify-and-prune               Classify Slot 1 fetched posts (real/anime/other) and auto-prune 'other' (excludes Candidates)
+  --classify-and-prune               Classify fetched posts (real/anime/other) and auto-prune 'other' for Slot 0 & Slot 1 (excludes Candidates)
 EOF
       exit 0
       ;;
@@ -565,8 +565,8 @@ process_slot() {
       if [ "$PLATFORM" = "instagram" ] || [ "$PLATFORM" = "tiktok" ]; then
         PLATFORM_FLAGS=(--platform "$PLATFORM")
       fi
-      # --classify-and-prune は Slot 1（Flutter App 手動取得指示キュー）のみ対象
-      if [ "$CLASSIFY_AND_PRUNE" = true ] && [ "$slot_num" -eq 1 ]; then
+      # --classify-and-prune は Slot 0（Favorites 巡回）・Slot 1（手動取得キュー）の両方で有効化（Candidate は append_to_gist.py 側で除外）
+      if [ "$CLASSIFY_AND_PRUNE" = true ]; then
         PLATFORM_FLAGS+=(--classify-and-prune)
       fi
 
