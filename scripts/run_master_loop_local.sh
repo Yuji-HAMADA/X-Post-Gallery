@@ -39,10 +39,11 @@ EOF
   fi
 }
 
-# --platform / --max-cycles / --classify-and-prune / --help 引数を解析し、残りを子スクリプトへ引き継ぐ
+# --platform / --max-cycles / --rate-limit-wait / --classify-and-prune / --help 引数を解析し、残りを子スクリプトへ引き継ぐ
 PASS_ARGS=()
 SCHEDULED_EXTRA_ARGS=()
 MAX_CYCLES=0
+RATE_LIMIT_WAIT="${RATE_LIMIT_WAIT:-900}"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help)
@@ -51,6 +52,20 @@ while [[ $# -gt 0 ]]; do
       ;;
     --classify-and-prune)
       SCHEDULED_EXTRA_ARGS+=("--classify-and-prune")
+      shift
+      ;;
+    --rate-limit-wait)
+      if [[ $# -lt 2 ]]; then
+        echo "❌ Error: --rate-limit-wait requires a numeric argument." >&2
+        exit 1
+      fi
+      RATE_LIMIT_WAIT="$2"
+      PASS_ARGS+=("$1" "$2")
+      shift 2
+      ;;
+    --rate-limit-wait=*)
+      RATE_LIMIT_WAIT="${1#*=}"
+      PASS_ARGS+=("$1")
       shift
       ;;
     --platform)
@@ -84,6 +99,10 @@ if ! [[ "$MAX_CYCLES" =~ ^[0-9]+$ ]]; then
   echo "❌ Error: --max-cycles must be a non-negative integer (got: '$MAX_CYCLES')." >&2
   exit 1
 fi
+if ! [[ "$RATE_LIMIT_WAIT" =~ ^[0-9]+$ ]]; then
+  echo "❌ Error: --rate-limit-wait must be a non-negative integer (got: '$RATE_LIMIT_WAIT')." >&2
+  exit 1
+fi
 
 source "$SCRIPT_DIR/platform_env.sh"
 load_project_env "$PROJECT_DIR"
@@ -95,6 +114,20 @@ STOP_REQUESTED=0
 # Ctrl-C / SIGTERM 受信時は子プロセス（expand_timeline_candidates.py 等）の
 # Master Gist フラッシュ完了を待ってから安全にループを終了する
 trap 'STOP_REQUESTED=1; echo -e "\n🛑 Interrupt received. Waiting for current step to finish & flush Master Gist..."' INT TERM
+
+wait_for_rate_limit() {
+  local step_label="$1"
+  echo "🚨 [$(date '+%Y-%m-%d %H:%M:%S')] Rate limit detected in $step_label (exit 42). Waiting ${RATE_LIMIT_WAIT}s before resuming..."
+  local remaining="$RATE_LIMIT_WAIT"
+  while [[ "$remaining" -gt 0 && "$STOP_REQUESTED" -eq 0 ]]; do
+    local chunk=5
+    if [[ "$remaining" -lt "$chunk" ]]; then
+      chunk="$remaining"
+    fi
+    sleep "$chunk" || true
+    remaining=$((remaining - chunk))
+  done
+}
 
 while true; do
   CYCLE=$((CYCLE + 1))
@@ -121,29 +154,44 @@ while true; do
     echo "🚨 [$(date '+%Y-%m-%d %H:%M:%S')] GitHub API authentication failed (HTTP 401 / exit 45). Check GH_TOKEN/GITHUB_TOKEN in .env or shell environment. Stopping master loop immediately." >&2
     exit 45
   fi
+  if [[ "$STEP1_RC" -eq 42 ]]; then
+    wait_for_rate_limit "Step 1"
+  fi
   if [[ "$STOP_REQUESTED" -eq 1 ]]; then
     echo "🛑 Master loop stopped cleanly."
     exit 0
   fi
 
-  # 2. 続けてスケジュール・キューフェッチを実行
-  echo "▶️ [Step 2/3] Running run_scheduled_fetch_local.sh..."
-  set +e
-  "$SCRIPT_DIR/run_scheduled_fetch_local.sh" "${PASS_ARGS[@]}" "${SCHEDULED_EXTRA_ARGS[@]}"
-  STEP2_RC=$?
-  set -e
-  if [[ "$STEP2_RC" -eq 41 ]]; then
-    echo "🚨 [$(date '+%Y-%m-%d %H:%M:%S')] Auth session expired for $PLATFORM_LABEL (exit 41). Stopping master loop immediately." >&2
-    exit 41
-  fi
-  if [[ "$STEP2_RC" -eq 45 ]]; then
-    echo "🚨 [$(date '+%Y-%m-%d %H:%M:%S')] GitHub API authentication failed (HTTP 401 / exit 45). Check GH_TOKEN/GITHUB_TOKEN in .env or shell environment. Stopping master loop immediately." >&2
-    exit 45
-  fi
-  if [[ "$STOP_REQUESTED" -eq 1 ]]; then
-    echo "🛑 Master loop stopped cleanly."
-    exit 0
-  fi
+  # 2. 続けてスケジュール・キューフェッチを実行（レート制限 exit 42 時は待機後に同じ Step 2 を再開して残件を消化）
+  while true; do
+    echo "▶️ [Step 2/3] Running run_scheduled_fetch_local.sh..."
+    set +e
+    "$SCRIPT_DIR/run_scheduled_fetch_local.sh" "${PASS_ARGS[@]}" "${SCHEDULED_EXTRA_ARGS[@]}"
+    STEP2_RC=$?
+    set -e
+    if [[ "$STEP2_RC" -eq 41 ]]; then
+      echo "🚨 [$(date '+%Y-%m-%d %H:%M:%S')] Auth session expired for $PLATFORM_LABEL (exit 41). Stopping master loop immediately." >&2
+      exit 41
+    fi
+    if [[ "$STEP2_RC" -eq 45 ]]; then
+      echo "🚨 [$(date '+%Y-%m-%d %H:%M:%S')] GitHub API authentication failed (HTTP 401 / exit 45). Check GH_TOKEN/GITHUB_TOKEN in .env or shell environment. Stopping master loop immediately." >&2
+      exit 45
+    fi
+    if [[ "$STOP_REQUESTED" -eq 1 ]]; then
+      echo "🛑 Master loop stopped cleanly."
+      exit 0
+    fi
+    if [[ "$STEP2_RC" -eq 42 ]]; then
+      wait_for_rate_limit "Step 2"
+      if [[ "$STOP_REQUESTED" -eq 1 ]]; then
+        echo "🛑 Master loop stopped cleanly."
+        exit 0
+      fi
+      echo "🔁 [$(date '+%Y-%m-%d %H:%M:%S')] Resuming Step 2/3 (remaining slot queue entries)..."
+      continue
+    fi
+    break
+  done
 
   # 2.5. X フォロー中アカウント一覧の定期自動同期（デフォルト 6 時間ごと、following.json のみ更新）
   FOLLOW_PY=""

@@ -296,6 +296,55 @@ class TestMasterLoopScript(unittest.TestCase):
             parsed = etc.parse_args()
             self.assertEqual(parsed.min_stale_days, 1.5)
 
+    def test_step2_rate_limit_exit_42_waits_and_resumes_step2_before_sort(self):
+        """Step 2 がレート制限 (exit 42) で中断した場合、待機後に Step 3 や次サイクルへ進まず Step 2 を再開すること"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            script_path, log_path = self._setup_stub_project(tmpdir)
+            counter_file = os.path.join(tmpdir, "step2_count")
+            sched_stub = os.path.join(tmpdir, "scripts", "run_scheduled_fetch_local.sh")
+            with open(sched_stub, "w", encoding="utf-8") as f:
+                f.write(
+                    "#!/bin/bash\n"
+                    f'COUNT=$(cat "{counter_file}" 2>/dev/null || echo 0)\n'
+                    "COUNT=$((COUNT + 1))\n"
+                    f'echo "$COUNT" > "{counter_file}"\n'
+                    f'echo "run_scheduled_fetch_local.sh:attempt=$COUNT:$*" >> "{log_path}"\n'
+                    'if [ "$COUNT" -eq 1 ]; then exit 42; fi\n'
+                    "exit 0\n"
+                )
+            os.chmod(sched_stub, os.stat(sched_stub).st_mode | stat.S_IXUSR)
+
+            res = subprocess.run(
+                [
+                    "bash",
+                    script_path,
+                    "--platform",
+                    "tiktok",
+                    "--max-cycles",
+                    "1",
+                    "--rate-limit-wait",
+                    "0",
+                    "--classify-and-prune",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            with open(log_path, "r", encoding="utf-8") as f:
+                lines = [line.strip() for line in f if line.strip()]
+            self.assertEqual(
+                lines,
+                [
+                    "run_expand_timeline_local.sh:--max-cycles 1 --rate-limit-wait 0",
+                    "run_scheduled_fetch_local.sh:attempt=1:--rate-limit-wait 0 --classify-and-prune",
+                    "run_scheduled_fetch_local.sh:attempt=2:--rate-limit-wait 0 --classify-and-prune",
+                    "run_sort_master_local.sh:",
+                ],
+            )
+            self.assertIn("Rate limit detected in Step 2 (exit 42)", res.stdout)
+            self.assertIn("Resuming Step 2/3", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
