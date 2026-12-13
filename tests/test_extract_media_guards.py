@@ -645,6 +645,44 @@ class TestExtractMediaGuards(unittest.TestCase):
         self.assertNotIn("ERR_ABORTED", joined)
         self.assertNotIn("analytics.example.com", joined)
 
+    def test_user_originals_timeline_429_is_core_rate_limit_and_blocked_resources_ignored(self):
+        """UserOriginalsTimeline の 429 をレート制限コア対象とみなし、遮断リソース失敗は診断から除外すること"""
+        self.assertTrue(
+            extract_media.is_core_x_rate_limit_url(
+                "https://x.com/i/api/graphql/Rf7jALCjMzGchW8lPvEIEw/UserOriginalsTimeline?variables=%7B%7D"
+            )
+        )
+
+        tracker = extract_media.GraphQLTimelineTracker()
+        tracker.on_http_error(429)
+        self.assertIn("last_status=429", tracker.summary())
+
+        diag = extract_media.NetworkDiagnostics()
+        diag.record_http_error(429, "https://x.com/i/api/graphql/abc/UserOriginalsTimeline?variables=1")
+        # enable_fast_resource_blocking による route.abort() の net::ERR_FAILED は image/media/font なら除外
+        for i in range(6):
+            diag.record_request_failed(
+                f"https://pbs.twimg.com/profile_images/{i}/a.jpg",
+                "net::ERR_FAILED",
+                resource_type="image",
+            )
+        diag.record_request_failed(
+            "https://abs.twimg.com/fonts/x.woff2",
+            "net::ERR_FAILED",
+            resource_type="font",
+        )
+        # 一方、script/xhr の失敗は記録される
+        diag.record_request_failed(
+            "https://abs.twimg.com/responsive-web/client-web/main.js",
+            "net::ERR_FAILED",
+            resource_type="script",
+        )
+        joined = "\n".join(diag.format_lines())
+        self.assertIn("HTTP 429 https://x.com/i/api/graphql/abc/UserOriginalsTimeline", joined)
+        self.assertIn("main.js", joined)
+        self.assertNotIn("profile_images", joined)
+        self.assertNotIn("fonts/x.woff2", joined)
+
 
 if __name__ == "__main__":
     unittest.main()

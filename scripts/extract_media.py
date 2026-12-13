@@ -30,6 +30,7 @@ BLOCKED_RESOURCE_TYPES = frozenset({"image", "media", "font"})
 CORE_X_RATE_LIMIT_ENDPOINTS = (
     "/usertweets",
     "/usertweetsandreplies",
+    "/useroriginalstimeline",
     "/usermedia",
     "/userbyscreenname",
     "/tweetdetail",
@@ -981,6 +982,7 @@ class GraphQLTimelineTracker:
             f"has_bottom_cursor={'yes' if self.last_bottom_cursor else 'no'}, "
             f"inflight={self.inflight_requests}, "
             f"gql_errors={self.http_error_count}, "
+            f"last_status={self.last_http_status if self.last_http_status is not None else 'none'}, "
             f"empty_pages={self.consecutive_empty_pages}"
         )
 
@@ -1291,11 +1293,14 @@ class NetworkDiagnostics:
             if len(self.recent_errors) > self.max_errors:
                 self.recent_errors = self.recent_errors[-self.max_errors:]
 
-    def record_request_failed(self, url, failure_text):
+    def record_request_failed(self, url, failure_text, resource_type=None):
         if not self._is_tracked_url(url):
             return
+        # enable_fast_resource_blocking が意図的に route.abort() で遮断したリソース (image/media/font) は除外
+        if resource_type and str(resource_type).lower() in BLOCKED_RESOURCE_TYPES:
+            return
         fail = str(failure_text or "").strip()
-        # enable_fast_resource_blocking による意図的な遮断 (ERR_ABORTED) は除外
+        # キャンセル系 (ERR_ABORTED) は除外
         if not fail or "ERR_ABORTED" in fail:
             return
         entry = f"FAIL({fail}) {self._short_url(url)}"
@@ -1524,7 +1529,11 @@ async def run():
                 failure_text = failure_obj.get("errorText") if isinstance(failure_obj, dict) else failure_obj
             except Exception:
                 failure_text = None
-            net_diag.record_request_failed(request.url, failure_text)
+            try:
+                res_type = request.resource_type
+            except Exception:
+                res_type = None
+            net_diag.record_request_failed(request.url, failure_text, resource_type=res_type)
 
         async def handle_user_tweets_route(route):
             nonlocal injected_resume_cursor
@@ -1546,11 +1555,12 @@ async def run():
             if response.status >= 400:
                 net_diag.record_http_error(response.status, response.url)
             if response.status == 429:
-                if is_user_tweets_graphql_url(response.url):
+                is_timeline_gql = is_user_tweets_graphql_url(response.url)
+                if is_timeline_gql:
                     gql_tracker.on_http_error(429)
-                # ツイート・プロフィール取得に必須のコア API の 429 のみを対象にする
+                # ツイート・プロフィール取得に必須のコア API（および全タイムライン GraphQL）の 429 を対象にする
                 # ViewerBadgeCounts 等の通知バッジAPIやサードパーティの 429 は無視する
-                if is_core_x_rate_limit_url(response.url):
+                if is_timeline_gql or is_core_x_rate_limit_url(response.url):
                     print(f"⚠️ X API Rate limit (429) hit on: {response.url.split('?')[0]}")
                     rate_limit_hit = True
                 return
@@ -1629,7 +1639,7 @@ async def run():
         articles_ready = False
         timeline_empty = False
         status = await wait_for_timeline(
-            page, timeout=25, is_ready_fn=lambda: graphql_mode_active
+            page, timeout=25, is_ready_fn=lambda: graphql_mode_active or rate_limit_hit
         )
         if status == "ready":
             articles_ready = True
