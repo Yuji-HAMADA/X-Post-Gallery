@@ -532,10 +532,11 @@ async def run():
                     continue
                 seen_restored.add(tid)
                 new_tweets.append(item)
+            effective_limit = args.num if args.num > 0 else 20000
             target_label = "all" if args.num <= 0 else str(args.num)
             print(f"🔄 Resuming TikTok ({resume_key}): {len(new_tweets)}/{target_label} posts restored from checkpoint.")
-            if args.num > 0 and len(new_tweets) >= args.num:
-                final_tweets = new_tweets[:args.num]
+            if len(new_tweets) >= effective_limit:
+                final_tweets = new_tweets[:effective_limit]
                 write_tweets_output(final_tweets, output_file)
                 clear_resume_state(resume_key)
                 write_crawl_result(target_user or source_mode, len(final_tweets), status="ok", result_file=result_file)
@@ -669,19 +670,20 @@ async def run():
         MAX_STALLS = 6
         start_time = time.time()
 
-        while (args.num <= 0 or len(new_tweets) < args.num) and not hit_existing and not rate_limit_hit:
+        effective_limit = args.num if args.num > 0 else 20000
+        while len(new_tweets) < effective_limit and not hit_existing and not rate_limit_hit:
             prev_new = len(new_tweets)
             prev_seen = len(seen_ids)
             saw_resumed = False
             saw_skipped_known_in_scroll = False
 
-            while api_posts_queue and (args.num <= 0 or len(new_tweets) < args.num) and not hit_existing:
+            while api_posts_queue and len(new_tweets) < effective_limit and not hit_existing:
                 post = api_posts_queue.pop(0)
                 if str(post.get("id") or "") in resumed_ids:
                     saw_resumed = True
                 process_incoming_post(post)
 
-            if (args.num > 0 and len(new_tweets) >= args.num) or hit_existing or rate_limit_hit:
+            if len(new_tweets) >= effective_limit or hit_existing or rate_limit_hit:
                 break
 
             if not has_more and not api_posts_queue:
@@ -741,7 +743,7 @@ async def run():
             await browser.close()
             sys.exit(42)
 
-        final_tweets = new_tweets[:args.num] if args.num > 0 else new_tweets
+        final_tweets = new_tweets[:effective_limit]
         write_tweets_output(final_tweets, output_file)
         clear_resume_state(resume_key)
         reported_pinned = (

@@ -974,5 +974,43 @@ class TestAppendToGistQueueDefense(unittest.TestCase):
             self.assertNotIn("alice", remaining["entries"])
             self.assertIn("carol", remaining["entries"])
 
+    def test_trim_child_gist_payload_and_flush_child_gist_error_handling(self):
+        """子Gistがバイト上限超過時は古い投稿からトリミングされ、gh gist edit 失敗時は409リトライ・非一時エラーで例外送出すること"""
+        tweets = [
+            {
+                "id_str": str(1000 - i),
+                "full_text": f"@alice: {'x' * 200}",
+                "media_urls": [f"https://pbs.twimg.com/media/{i}.jpg"],
+            }
+            for i in range(50)
+        ]
+        payload = {"users": {"alice": {"tweets": tweets}}}
+        trimmed, json_str, trimmed_cnt = append_to_gist.trim_child_gist_payload_to_byte_limit(
+            payload, max_bytes=3000
+        )
+        self.assertGreater(trimmed_cnt, 0)
+        self.assertLessEqual(len(json_str.encode("utf-8")), 3000)
+        kept = trimmed["users"]["alice"]["tweets"]
+        self.assertEqual(kept[0]["id_str"], "1000")
+        self.assertEqual(len(kept), 50 - trimmed_cnt)
+
+        calls = {"n": 0}
+        def fake_run_409(cmd, capture_output=True, text=True):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return MagicMock(returncode=1, stderr="HTTP 409: Gist cannot be updated.", stdout="")
+            return MagicMock(returncode=0, stderr="", stdout="")
+
+        updates = {"child_1": {"filename": "data.json", "data": trimmed, "is_modified": True}}
+        with patch("append_to_gist.subprocess.run", side_effect=fake_run_409):
+            append_to_gist.flush_child_gist_updates(updates, max_attempts=3, base_delay=0.0)
+        self.assertEqual(calls["n"], 2)
+
+        fail_res = MagicMock(returncode=1, stderr="HTTP 422: Validation Failed", stdout="")
+        with patch("append_to_gist.subprocess.run", return_value=fail_res):
+            with self.assertRaises(RuntimeError) as ctx:
+                append_to_gist.flush_child_gist_updates(updates, max_attempts=3, base_delay=0.0)
+        self.assertIn("422", str(ctx.exception))
+
 if __name__ == "__main__":
     unittest.main()

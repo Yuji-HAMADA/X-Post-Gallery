@@ -3,6 +3,7 @@ import json
 import os
 import random
 import re
+import signal
 import sys
 import time
 import argparse
@@ -597,9 +598,17 @@ def select_resume_cursor(last_non_pinned_id, tweet_page_cursor, fallback_cursor=
         return tweet_page_cursor[last_non_pinned_id]
     return fallback_cursor
 
+MAX_FETCH_ALL_TWEETS = 20000
+
+
+def effective_target_limit(target_num):
+    """実効取得件数上限を返す（target_num <= 0 の全件取得でも保存上限 MAX_FETCH_ALL_TWEETS で停止）。"""
+    return target_num if target_num > 0 else MAX_FETCH_ALL_TWEETS
+
+
 def has_reached_target(collected_count, target_num):
-    """取得件数が上限に達したか判定する（target_num <= 0 は上限なしの全件取得）。"""
-    return target_num > 0 and collected_count >= target_num
+    """取得件数が上限に達したか判定する（target_num <= 0 は全件取得上限 MAX_FETCH_ALL_TWEETS を適用）。"""
+    return collected_count >= effective_target_limit(target_num)
 
 
 def format_target_num(target_num):
@@ -1645,9 +1654,9 @@ async def run():
                 f"🔄 Resuming {target_label}: {len(new_tweets)}/{format_target_num(args.num)} tweets restored from checkpoint "
                 f"(cursor={'yes' if active_resume_cursor else 'no'})."
             )
-            # 復元時点で既に目標件数に達している場合はブラウザ起動せず即完了（全件取得時は到達扱いしない）
+            # 復元時点で既に目標件数（または全件取得の保存上限）に達している場合はブラウザ起動せず即完了
             if has_reached_target(len(new_tweets), args.num):
-                final_tweets = new_tweets[:args.num]
+                final_tweets = new_tweets[:effective_target_limit(args.num)]
                 write_tweets_output(final_tweets)
                 clear_resume_state(args.user)
                 write_crawl_result(args.user, len(final_tweets), status="ok")
@@ -1982,8 +1991,29 @@ async def run():
         last_non_pinned_seen_id = None
         observed_pinned_ids = set()
         start_time = time.time()
+        interrupted = False
+        installed_loop_signals = []
+        prev_sync_handlers = {}
 
-        while not has_reached_target(len(new_tweets), args.num) and not hit_existing and not rate_limit_hit:
+        def _on_interrupt(sig_name="SIGINT"):
+            nonlocal interrupted
+            if not interrupted:
+                interrupted = True
+                print(f"\n🛑 Received {sig_name}. Stopping crawl and saving resume checkpoint...")
+
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                loop.add_signal_handler(sig, _on_interrupt, sig.name)
+                installed_loop_signals.append(sig)
+            except (NotImplementedError, RuntimeError, ValueError):
+                try:
+                    prev_sync_handlers[sig] = signal.getsignal(sig)
+                    signal.signal(sig, lambda _s, _f, _name=sig.name: _on_interrupt(_name))
+                except (ValueError, OSError):
+                    pass
+
+        while not has_reached_target(len(new_tweets), args.num) and not hit_existing and not rate_limit_hit and not interrupted:
             prev_new_count = len(new_tweets)
             saw_resumed_in_scroll = False
             saw_skipped_known_in_scroll = False
@@ -1991,7 +2021,7 @@ async def run():
 
             if graphql_mode_active:
                 # --- 高速経路: GraphQL レスポンス直接抽出（DOM評価 & Syndication API 不要） ---
-                while graphql_records_queue and not has_reached_target(len(new_tweets), args.num) and not hit_existing:
+                while graphql_records_queue and not has_reached_target(len(new_tweets), args.num) and not hit_existing and not interrupted:
                     tid, is_pinned, data = graphql_records_queue.pop(0)
                     total_articles_detected += 1
                     if is_pinned and tid:
@@ -2092,7 +2122,12 @@ async def run():
                     if has_reached_target(len(new_tweets), args.num):
                         break
 
-            if has_reached_target(len(new_tweets), args.num) or hit_existing or rate_limit_hit: break
+            if has_reached_target(len(new_tweets), args.num):
+                if args.num <= 0:
+                    print(f"\n🛑 Reached max storage cap ({MAX_FETCH_ALL_TWEETS} tweets) in fetch-all mode. Stopping.")
+                break
+            if hit_existing or rate_limit_hit or interrupted:
+                break
 
             # スキップモードで既知投稿を大量に通過中の進捗を100件ごとに表示
             if not args.stop_on_existing and skipped_count >= last_skipped_progress_milestone + 100:
@@ -2149,9 +2184,9 @@ async def run():
                 break
 
             scroll_count += 1
-            if graphql_mode_active and stall_count == 0 and not rate_limit_hit:
-                await rate_pacer.sleep_if_needed(is_rate_limited_fn=lambda: rate_limit_hit)
-                if rate_limit_hit:
+            if graphql_mode_active and stall_count == 0 and not rate_limit_hit and not interrupted:
+                await rate_pacer.sleep_if_needed(is_rate_limited_fn=lambda: rate_limit_hit or interrupted)
+                if rate_limit_hit or interrupted:
                     break
             prev_responses = gql_tracker.responses_count
             await perform_timeline_scroll(page, stall_count, graphql_mode_active)
@@ -2162,11 +2197,47 @@ async def run():
                 gql_tracker,
                 prev_responses,
                 has_queued_records_fn=lambda: bool(graphql_records_queue),
-                is_rate_limited_fn=lambda: rate_limit_hit,
+                is_rate_limited_fn=lambda: rate_limit_hit or interrupted,
             )
+
+        for sig in installed_loop_signals:
+            try:
+                loop.remove_signal_handler(sig)
+            except (NotImplementedError, RuntimeError, ValueError):
+                pass
+        for sig, prev_h in prev_sync_handlers.items():
+            try:
+                signal.signal(sig, prev_h)
+            except (ValueError, OSError):
+                pass
 
         if skipped_count:
             print(f"⏭️ Skipped {skipped_count} already-known posts.")
+
+        # Ctrl-C (SIGINT/SIGTERM) 中断時: 取得済みデータ・カーソルをチェックポイント保存して exit 130
+        if interrupted and not rate_limit_hit:
+            checkpoint_cursor = select_resume_cursor(
+                last_non_pinned_seen_id,
+                tweet_page_cursor,
+                fallback_cursor=active_resume_cursor,
+            )
+            all_seen_ids = resumed_ids | seen_ids
+            if new_tweets or checkpoint_cursor:
+                save_resume_state(
+                    args.user,
+                    new_tweets,
+                    all_seen_ids,
+                    cursor=checkpoint_cursor,
+                    target_num=args.num,
+                )
+                print(
+                    f"💾 Saved resume checkpoint on interrupt for {target_label}: "
+                    f"{len(new_tweets)}/{format_target_num(args.num)} tweets "
+                    f"(cursor={'yes' if checkpoint_cursor else 'no'})."
+                )
+            write_crawl_result(args.user, len(new_tweets), status="interrupted")
+            await browser.close()
+            sys.exit(130)
 
         # レート制限検知時: 取得済みデータ・カーソルをチェックポイント保存して exit 42
         if rate_limit_hit:

@@ -762,6 +762,15 @@ class TestExtractMediaGuards(unittest.TestCase):
         with patch.object(sys, "argv", ["extract_media.py", "-u", "alice", "--min-page-interval", "2.5"]):
             self.assertAlmostEqual(extract_media.parse_args().min_page_interval, 2.5, places=2)
 
+    def test_fetch_all_stops_at_max_storage_cap_20000(self):
+        """全件取得 (target_num=0) でも保存上限 MAX_FETCH_ALL_TWEETS (20,000件) で停止判定になること"""
+        self.assertEqual(extract_media.MAX_FETCH_ALL_TWEETS, 20000)
+        self.assertEqual(extract_media.effective_target_limit(0), 20000)
+        self.assertEqual(extract_media.effective_target_limit(500), 500)
+        self.assertFalse(extract_media.has_reached_target(19999, 0))
+        self.assertTrue(extract_media.has_reached_target(20000, 0))
+        self.assertTrue(extract_media.has_reached_target(20500, 0))
+
 
 if __name__ == "__main__":
     unittest.main()

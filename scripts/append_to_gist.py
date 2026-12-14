@@ -28,6 +28,7 @@ IG_RESULT_FILE = os.path.join(DATA_DIR, ".last_fetch_result_instagram.json")
 TIKTOK_RESULT_FILE = os.path.join(DATA_DIR, ".last_fetch_result_tiktok.json")
 GIST_MAX_TWEETS = 2000   # 複数ユーザー相乗り時の分割閾値 & 1回の最大取得件数上限
 USER_MAX_TWEETS = 20000  # 1ユーザー単独Gistでの累計保持上限（コンパクトJSONで ~6〜7MB < GitHub 10MB制限）
+CHILD_GIST_MAX_BYTES = int(9.5 * 1024 * 1024)  # GitHub Gist 10MB制限に対する安全上限 (9.5MB)
 IG_URL_REFRESH_BUFFER_SECONDS = 24 * 3600        # Instagram画像署名URL (寿命~4日) の事前リフレッシュ閾値（残り24時間）
 IG_VIDEO_URL_REFRESH_BUFFER_SECONDS = 6 * 3600   # Instagram動画署名URL (寿命~24時間) の事前リフレッシュ閾値（残り6時間）
 TIKTOK_URL_REFRESH_BUFFER_SECONDS = 12 * 3600    # TikTokサムネイル/画像URL (寿命~48時間) の事前リフレッシュ閾値（残り12時間）
@@ -1134,20 +1135,104 @@ def update_or_migrate_user_gist_in_memory(
 # メイン
 # ---------------------------------------------------------------------------
 
-def flush_child_gist_updates(child_gist_updates):
-    """変更された子Gist群を gh gist edit で一括反映する。"""
+def trim_child_gist_payload_to_byte_limit(payload, max_bytes=CHILD_GIST_MAX_BYTES):
+    """
+    子 Gist ペイロードのコンパクト JSON バイト数が max_bytes (既定 9.5MB < GitHub 10MB 制限) を
+    超える場合、最大ユーザーバケットの古い投稿（末尾側）から必要分だけトリミングして収める。
+    戻り値: (payload_dict, json_str, trimmed_count)
+    """
+    json_str = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    raw_len = len(json_str.encode("utf-8"))
+    if raw_len <= max_bytes or not isinstance(payload, dict) or not isinstance(payload.get("users"), dict):
+        return payload, json_str, 0
+
+    trimmed_total = 0
+    working = dict(payload)
+    working_users = {
+        u: (dict(ud) if isinstance(ud, dict) else ud)
+        for u, ud in working["users"].items()
+    }
+    working["users"] = working_users
+
+    # 最もツイート数の多いユーザーの末尾（古い投稿）から二分探索で一括トリミング
+    while raw_len > max_bytes:
+        candidates = [
+            (u, ud)
+            for u, ud in working_users.items()
+            if isinstance(ud, dict) and isinstance(ud.get("tweets"), list) and len(ud["tweets"]) > 1
+        ]
+        if not candidates:
+            break
+        target_u, target_ud = max(candidates, key=lambda kv: len(kv[1]["tweets"]))
+        tweets = list(target_ud["tweets"])
+        lo, hi = 1, len(tweets) - 1
+        best_keep = 1
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            target_ud["tweets"] = tweets[:mid]
+            cand_str = json.dumps(working, ensure_ascii=False, separators=(",", ":"))
+            if len(cand_str.encode("utf-8")) <= max_bytes:
+                best_keep = mid
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        removed = len(tweets) - best_keep
+        target_ud["tweets"] = tweets[:best_keep]
+        trimmed_total += removed
+        json_str = json.dumps(working, ensure_ascii=False, separators=(",", ":"))
+        raw_len = len(json_str.encode("utf-8"))
+        if removed == 0:
+            break
+
+    if trimmed_total > 0:
+        mb = raw_len / (1024 * 1024)
+        print(
+            f"⚠️  Child Gist payload exceeded {max_bytes / (1024 * 1024):.1f}MB limit. "
+            f"Trimmed {trimmed_total} oldest tweet(s) (final size: {mb:.2f}MB)."
+        )
+    return working, json_str, trimmed_total
+
+
+def flush_child_gist_updates(child_gist_updates, max_attempts=3, base_delay=2.0):
+    """変更された子Gist群を gh gist edit で一括反映する（9.5MB上限トリミング・一時エラーリトライ・失敗検知付き）。"""
+    attempts = max(1, int(max_attempts))
     for g_id, cache_info in (child_gist_updates or {}).items():
         if not cache_info.get("is_modified"):
             continue
         print(f"☁️ Batch Updating Gist ({g_id})...")
-        fd, tmp = tempfile.mkstemp(suffix=".json")
-        try:
-            with os.fdopen(fd, 'w', encoding='utf-8') as f:
-                json.dump(cache_info["data"], f, ensure_ascii=False, separators=(",", ":"))
-            subprocess.run(["gh", "gist", "edit", g_id, "-f", cache_info["filename"], tmp])
-        finally:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
+        trimmed_data, payload_str, trimmed_cnt = trim_child_gist_payload_to_byte_limit(cache_info["data"])
+        if trimmed_cnt > 0:
+            cache_info["data"] = trimmed_data
+        for attempt in range(1, attempts + 1):
+            fd, tmp = tempfile.mkstemp(suffix=".json")
+            try:
+                with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                    f.write(payload_str)
+                res = subprocess.run(
+                    ["gh", "gist", "edit", g_id, "-f", cache_info["filename"], tmp],
+                    capture_output=True,
+                    text=True,
+                )
+            finally:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+            rc = getattr(res, "returncode", 0)
+            if not (isinstance(rc, int) and rc != 0):
+                break
+            err_detail = (getattr(res, "stderr", None) or getattr(res, "stdout", None) or "").strip()
+            if attempt < attempts and _is_retryable_gist_edit_error(err_detail):
+                sleep_sec = base_delay * (2 ** (attempt - 1)) if base_delay > 0 else 0.0
+                print(
+                    f"⚠️ gh gist edit transient error for child Gist {g_id} "
+                    f"(attempt {attempt}/{attempts}): {err_detail}. Retrying in {sleep_sec:.1f}s...",
+                    file=sys.stderr,
+                )
+                if sleep_sec > 0:
+                    time.sleep(sleep_sec)
+                continue
+            raise RuntimeError(
+                f"gh gist edit failed for child Gist {g_id} (rc={res.returncode}): {err_detail}"
+            )
 
 
 def process_multi_user_append(
@@ -1371,6 +1456,9 @@ def process_multi_user_append(
                 gist_cache,
                 extra_deleted_ids=pruned_other_ids or None,
             )
+            # USER_MAX_TWEETS トリミング後の実件数に merged を同期（Master の post_count / media_count 整合性維持）
+            if len(merged) > USER_MAX_TWEETS:
+                merged = merged[:USER_MAX_TWEETS]
 
             # キャッシュを更新し、変更フラグを立てる
             if final_id not in gist_cache:

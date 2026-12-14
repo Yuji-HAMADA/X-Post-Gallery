@@ -492,6 +492,80 @@ class TestExtractMediaResumeFlow(unittest.TestCase):
             out = json.loads(f.read().replace("window.YTD.tweets.part0 = ", ""))
         self.assertEqual([t["tweet"]["id_str"] for t in out], ["10", "11", "12"])
 
+    def test_sigint_saves_resume_checkpoint_and_exits_130(self):
+        """クロール中に SIGINT (Ctrl-C) を受信した場合、取得済みツイートをチェックポイント保存して exit 130 すること"""
+        import signal
+
+        page = MagicMock()
+        page.add_init_script = AsyncMock()
+        page.goto = AsyncMock()
+        page.evaluate = AsyncMock()
+        page.query_selector = AsyncMock(return_value=None)
+        page.inner_text = AsyncMock(return_value="normal")
+        page.mouse = MagicMock()
+        page.mouse.wheel = AsyncMock()
+        page.on = MagicMock()
+        page.route = AsyncMock()
+        page.unroute = AsyncMock()
+
+        # 1バッチ目で2件取得し、スクロール待機中に SIGINT が届くシナリオ
+        articles_batch = [_make_raw_article("501"), _make_raw_article("502")]
+        call_num = {"n": 0}
+
+        async def mock_qsa(sel):
+            if sel != "article":
+                return []
+            call_num["n"] += 1
+            return articles_batch if call_num["n"] == 1 else []
+
+        page.query_selector_all = AsyncMock(side_effect=mock_qsa)
+        cm, _ = self._build_mock_playwright(page)
+
+        registered = {}
+
+        async def fake_wait_after_scroll(*args, **kwargs):
+            # SIGINT ハンドラを模擬発火
+            if signal.SIGINT in registered:
+                cb, cb_args = registered[signal.SIGINT]
+                cb(*cb_args)
+
+        async def _run_with_fake_signals():
+            loop = asyncio.get_running_loop()
+            orig_add = loop.add_signal_handler
+            orig_rem = loop.remove_signal_handler
+
+            def fake_add(sig, cb, *cb_args):
+                registered[sig] = (cb, cb_args)
+
+            def fake_rem(sig):
+                registered.pop(sig, None)
+
+            loop.add_signal_handler = fake_add
+            loop.remove_signal_handler = fake_rem
+            try:
+                await extract_media.run()
+            finally:
+                loop.add_signal_handler = orig_add
+                loop.remove_signal_handler = orig_rem
+
+        with patch.object(sys, "argv", ["extract_media.py", "-u", "alice", "-n", "0"]), \
+             patch.object(extract_media, "async_playwright", return_value=cm), \
+             patch.object(extract_media, "dismiss_modals", new=AsyncMock()), \
+             patch.object(extract_media, "check_account_status", new=AsyncMock(return_value=None)), \
+             patch.object(extract_media, "wait_for_timeline", new=AsyncMock(return_value="ready")), \
+             patch.object(extract_media, "wait_after_scroll", side_effect=fake_wait_after_scroll), \
+             patch.object(extract_media.asyncio, "sleep", new=AsyncMock()):
+            with self.assertRaises(SystemExit) as cm_exit:
+                asyncio.run(_run_with_fake_signals())
+
+        self.assertEqual(cm_exit.exception.code, 130)
+        resume_state = extract_media.load_resume_state("alice")
+        self.assertIsNotNone(resume_state)
+        self.assertEqual(
+            [t["tweet"]["id_str"] for t in resume_state["tweets"]],
+            ["501", "502"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
