@@ -233,13 +233,12 @@ void main() {
         await tester.pumpWidget(_wrapApp(vm));
         await tester.pumpAndSettle();
 
-        // 初期状態はピン留め
+        // 初期状態はピン留め（取得不可はデフォルト非表示のため、右スワイプで候補へ循環する）
         expect(find.text('ピン留め'), findsOneWidget);
 
-        // 右スワイプすると取得不可へ循環する
         await tester.fling(find.byType(PageView), const Offset(500, 0), 1000);
         await tester.pumpAndSettle();
-        expect(find.text('取得不可'), findsOneWidget);
+        expect(find.text('候補'), findsOneWidget);
 
         // ハンバーガーメニューから「表示するギャラリー」を開く
         await tester.tap(find.byIcon(Icons.menu));
@@ -261,9 +260,15 @@ void main() {
         expect(favTile.onChanged, isNull);
         expect(find.text('常に表示'), findsNWidgets(2));
 
-        // 表示中の「取得不可」をオフにする → 現在タブが非表示になりピン留めへ戻る
-        await tester.tap(
+        // 取得不可はデフォルトで OFF であること
+        final unavailableTile = tester.widget<CheckboxListTile>(
           find.byKey(const ValueKey('visible_tab_checkbox_unavailable')),
+        );
+        expect(unavailableTile.value, isFalse);
+
+        // 表示中の「候補」をオフにする → 現在タブが非表示になりピン留めへ戻る
+        await tester.tap(
+          find.byKey(const ValueKey('visible_tab_checkbox_candidates')),
         );
         await tester.pumpAndSettle();
 
@@ -272,10 +277,10 @@ void main() {
 
         expect(find.text('ピン留め'), findsOneWidget);
 
-        // 右スワイプすると取得不可を飛ばして候補になる
+        // 右スワイプすると候補を飛ばしてユーザーになる
         await tester.fling(find.byType(PageView), const Offset(500, 0), 1000);
         await tester.pumpAndSettle();
-        expect(find.text('候補'), findsOneWidget);
+        expect(find.text('ユーザー'), findsOneWidget);
       },
     );
 
@@ -300,7 +305,7 @@ void main() {
         await tester.tap(find.text('表示するギャラリー'));
         await tester.pumpAndSettle();
 
-        for (final key in ['others', 'users', 'candidates', 'unavailable']) {
+        for (final key in ['others', 'users', 'candidates']) {
           await tester.tap(find.byKey(ValueKey('visible_tab_checkbox_$key')));
           await tester.pumpAndSettle();
         }

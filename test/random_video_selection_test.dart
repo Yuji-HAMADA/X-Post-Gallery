@@ -7,7 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:x_post_gallery/l10n/app_localizations.dart';
 import 'package:x_post_gallery/models/tweet_item.dart';
 import 'package:x_post_gallery/models/user_gist_entry.dart';
-import 'package:x_post_gallery/screens/detail/detail_image_item.dart';
+import 'package:x_post_gallery/screens/gallery/components/tweet_grid_view.dart';
 import 'package:x_post_gallery/screens/gallery/random_gallery_swipe_page.dart';
 import 'package:x_post_gallery/screens/gallery/user_gallery_swipe_page.dart';
 import 'package:x_post_gallery/services/gallery_repository.dart';
@@ -122,6 +122,7 @@ void main() {
       githubService: _FakeRandomGitHub(),
     );
     await vm.loadGallery('master_123');
+    await vm.setRandomViewMode(GalleryRepository.randomViewModeHorizontal);
 
     await tester.pumpWidget(
       _wrapApp(
@@ -207,7 +208,13 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
 
     expect(find.byType(RandomGallerySwipePage), findsOneWidget);
-    expect(find.byType(DetailImageItem), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(RandomGallerySwipePage),
+        matching: find.byType(TweetGridItem),
+      ),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
   });
 }

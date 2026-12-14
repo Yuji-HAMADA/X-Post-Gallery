@@ -154,24 +154,24 @@ void main() {
     dotenv.loadFromString(envString: 'MASTER_GIST_ID=master_1');
   });
 
-  test('GalleryViewModel persists and restores randomViewMode (default horizontal)', () async {
+  test('GalleryViewModel persists and restores randomViewMode (default vertical)', () async {
     final vm = GalleryViewModel(
       repository: _StubRepo(),
       githubService: _StubGitHubService(),
     );
-    expect(vm.randomViewMode, GalleryRepository.randomViewModeHorizontal);
-    expect(vm.isRandomVerticalScroll, isFalse);
-
-    await vm.setRandomViewMode(GalleryRepository.randomViewModeVertical);
+    expect(vm.randomViewMode, GalleryRepository.randomViewModeVertical);
     expect(vm.isRandomVerticalScroll, isTrue);
+
+    await vm.setRandomViewMode(GalleryRepository.randomViewModeHorizontal);
+    expect(vm.isRandomVerticalScroll, isFalse);
 
     final vm2 = GalleryViewModel(
       repository: _StubRepo(),
       githubService: _StubGitHubService(),
     );
     await vm2.loadRandomViewMode();
-    expect(vm2.randomViewMode, GalleryRepository.randomViewModeVertical);
-    expect(vm2.isRandomVerticalScroll, isTrue);
+    expect(vm2.randomViewMode, GalleryRepository.randomViewModeHorizontal);
+    expect(vm2.isRandomVerticalScroll, isFalse);
   });
 
   testWidgets('GalleryPage & UserGallerySwipePage hamburger menus can switch randomViewMode', (tester) async {
@@ -180,8 +180,9 @@ void main() {
       githubService: _StubGitHubService(),
     );
     await vm.loadGallery('master_1');
+    expect(vm.isRandomVerticalScroll, isTrue);
 
-    // メイン画面ハンバーガーメニューから縦スクロールへ切替
+    // メイン画面ハンバーガーメニューから横スワイプへ切替
     await tester.pumpWidget(_wrapApp(const GalleryPage(), vm));
     await tester.pumpAndSettle();
 
@@ -194,11 +195,11 @@ void main() {
     expect(find.text('横スワイプ（従来）'), findsOneWidget);
     expect(find.text('縦スクロール（1列）'), findsOneWidget);
 
-    await tester.tap(find.text('縦スクロール（1列）'));
+    await tester.tap(find.text('横スワイプ（従来）'));
     await tester.pumpAndSettle();
-    expect(vm.isRandomVerticalScroll, isTrue);
+    expect(vm.isRandomVerticalScroll, isFalse);
 
-    // アカウント画面ハンバーガーメニューから横スワイプへ戻す
+    // アカウント画面ハンバーガーメニューから縦スクロールへ戻す
     await tester.pumpWidget(
       _wrapApp(
         const UserGallerySwipePage(
@@ -215,9 +216,9 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('ランダム表示形式'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('横スワイプ（従来）'));
+    await tester.tap(find.text('縦スクロール（1列）'));
     await tester.pumpAndSettle();
-    expect(vm.isRandomVerticalScroll, isFalse);
+    expect(vm.isRandomVerticalScroll, isTrue);
   });
 
   testWidgets('RandomGallerySwipePage renders 1-column vertical scroll with horizontal multi-image swipe and AppBar toggle', (tester) async {

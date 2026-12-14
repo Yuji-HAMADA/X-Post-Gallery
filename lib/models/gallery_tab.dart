@@ -21,9 +21,10 @@ enum GalleryTab {
   bool get isAlwaysVisible =>
       this == GalleryTab.pinned || this == GalleryTab.favorites;
 
-  /// [JA] 初期状態で非表示とするタブ（画像分類ギャラリー 3 種）
+  /// [JA] 初期状態で非表示とするタブ（取得不可タブ＋画像分類ギャラリー 3 種）
   /// [EN] Whether this tab is hidden by default until explicitly enabled
   bool get isDefaultHidden =>
+      this == GalleryTab.unavailable ||
       this == GalleryTab.catReal ||
       this == GalleryTab.catAnime ||
       this == GalleryTab.catOther;

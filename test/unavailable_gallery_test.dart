@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:x_post_gallery/l10n/app_localizations.dart';
+import 'package:x_post_gallery/models/gallery_tab.dart';
 import 'package:x_post_gallery/models/tweet_item.dart';
 import 'package:x_post_gallery/models/user_gist_entry.dart';
 import 'package:x_post_gallery/screens/gallery/gallery_page.dart';
@@ -245,7 +246,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('候補'), findsWidgets);
 
-    // 5. 取得不可タブ: dead_fav と dead_other のみ表示
+    // 5. 取得不可タブはデフォルト非表示のため、明示的に表示ONにして遷移確認する
+    expect(vm.isGalleryTabVisible(GalleryTab.unavailable), isFalse);
+    await vm.setGalleryTabVisible(GalleryTab.unavailable, true);
+    await tester.pumpAndSettle();
+
     await tester.fling(pageView, const Offset(-400, 0), 1000);
     await tester.pumpAndSettle();
     expect(find.text('取得不可'), findsWidgets);

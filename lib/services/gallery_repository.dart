@@ -53,7 +53,7 @@ class GalleryRepository {
   static const String _keyRandomViewMode = 'gallery_random_view_mode';
   static const String randomViewModeHorizontal = 'horizontal';
   static const String randomViewModeVertical = 'vertical';
-  static const String defaultRandomViewMode = randomViewModeHorizontal;
+  static const String defaultRandomViewMode = randomViewModeVertical;
   static const String _keyRandomDateFilter = 'gallery_random_date_filter';
   static const String _keyHiddenGalleryTabs = 'gallery_hidden_tabs';
   static const String _keyShownDefaultHiddenTabs =

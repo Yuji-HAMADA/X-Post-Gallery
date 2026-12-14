@@ -188,27 +188,22 @@ void main() {
     final pageView = find.byType(PageView);
     expect(pageView, findsOneWidget);
 
-    // 2. 「ピン留め」で右スワイプ -> 「取得不可」へサイクリック遷移
-    await tester.fling(pageView, const Offset(400, 0), 1000);
-    await tester.pumpAndSettle();
-    expect(find.text('取得不可'), findsWidgets);
-
-    // 3. 「取得不可」でさらに右スワイプ -> 「候補」へ遷移
+    // 2. 「ピン留め」で右スワイプ -> 取得不可はデフォルト非表示のため「候補」へサイクリック遷移
     await tester.fling(pageView, const Offset(400, 0), 1000);
     await tester.pumpAndSettle();
     expect(find.text('候補'), findsWidgets);
 
-    // 4. 「候補」でさらに右スワイプ -> 「ユーザー」へ遷移
+    // 3. 「候補」でさらに右スワイプ -> 「ユーザー」へ遷移
     await tester.fling(pageView, const Offset(400, 0), 1000);
     await tester.pumpAndSettle();
     expect(find.text('ユーザー'), findsWidgets);
 
-    // 5. 「ユーザー」でさらに右スワイプ -> 「その他」へ遷移
+    // 4. 「ユーザー」でさらに右スワイプ -> 「その他」へ遷移
     await tester.fling(pageView, const Offset(400, 0), 1000);
     await tester.pumpAndSettle();
     expect(find.text('その他'), findsWidgets);
 
-    // 6. 「その他」でさらに右スワイプ -> 「お気に入り」へ遷移
+    // 5. 「その他」でさらに右スワイプ -> 「お気に入り」へ遷移
     await tester.fling(pageView, const Offset(400, 0), 1000);
     await tester.pumpAndSettle();
     expect(find.text('お気に入り'), findsWidgets);
@@ -238,12 +233,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('候補'), findsWidgets);
 
-    // 12. 「候補」で左スワイプ -> 「取得不可」へ遷移
-    await tester.fling(pageView, const Offset(-400, 0), 1000);
-    await tester.pumpAndSettle();
-    expect(find.text('取得不可'), findsWidgets);
-
-    // 13. 「取得不可」で左スワイプ -> 「ピン留め」へサイクリック遷移
+    // 11. 「候補」で左スワイプ -> 取得不可はデフォルト非表示のため「ピン留め」へサイクリック遷移
     await tester.fling(pageView, const Offset(-400, 0), 1000);
     await tester.pumpAndSettle();
     expect(find.text('ピン留め'), findsWidgets);

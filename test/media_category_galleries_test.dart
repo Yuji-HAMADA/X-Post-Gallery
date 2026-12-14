@@ -356,6 +356,7 @@ void main() {
       );
       await vm.loadHiddenGalleryTabs();
       await vm.loadGallery('dummy_master');
+      await vm.setRandomViewMode(GalleryRepository.randomViewModeHorizontal);
 
       await tester.pumpWidget(_wrapApp(vm, const GalleryPage()));
       await tester.pumpAndSettle();
@@ -414,6 +415,7 @@ void main() {
         githubService: _StubGitHubService(),
       );
       await vm.loadGallery('dummy_master');
+      await vm.setRandomViewMode(GalleryRepository.randomViewModeHorizontal);
 
       await tester.pumpWidget(
         _wrapApp(
@@ -470,6 +472,7 @@ void main() {
         githubService: _StubGitHubService(),
       );
       await vm.loadGallery('dummy_master');
+      await vm.setRandomViewMode(GalleryRepository.randomViewModeHorizontal);
 
       await tester.pumpWidget(
         _wrapApp(
