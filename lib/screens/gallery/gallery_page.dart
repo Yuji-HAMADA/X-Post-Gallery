@@ -373,12 +373,6 @@ class _GalleryPageState extends State<GalleryPage> {
     }
   }
 
-  /// ピン留め短押し時: アカウントの優先順位を最上位に更新しトースト通知を表示
-  Future<void> _handlePriorityTap(String username) async {
-    final vm = context.read<GalleryViewModel>();
-    await pinAccountToTop(context, vm, username);
-  }
-
   // --- 外部連携 ---
   Future<void> _launchX(String username) {
     final source = context.read<GalleryViewModel>().currentSource;
@@ -840,29 +834,57 @@ class _GalleryPageState extends State<GalleryPage> {
             if (widget.userGistUsername != null) ...[
               Consumer<GalleryViewModel>(
                 builder: (context, vm, _) {
-                  final isPinned = vm.isPinned(widget.userGistUsername!);
-                  final isFav = vm.isFavorite(widget.userGistUsername!);
+                  final u = widget.userGistUsername!;
+                  final isFav = vm.isFavorite(u);
+                  final isPinned = isFav && vm.isPinned(u);
+                  final isFullFetched =
+                      vm.getUserGistEntry(u)?.isFullFetched ?? false;
                   return Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      IconButton(
-                        icon: Icon(
-                          isPinned ? Icons.push_pin : Icons.push_pin_outlined,
-                          color: isPinned ? Colors.amber : null,
+                      if (isFullFetched)
+                        Tooltip(
+                          message: l10n.tooltipFullFetchedBadge,
+                          triggerMode: TooltipTriggerMode.tap,
+                          child: Padding(
+                            key: ValueKey('account_full_fetched_badge_$u'),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 8,
+                            ),
+                            child: const Icon(
+                              Icons.verified,
+                              color: Colors.greenAccent,
+                              size: 20,
+                            ),
+                          ),
                         ),
-                        tooltip: isPinned
-                            ? l10n.tooltipUnpin
-                            : l10n.tooltipPinToTop,
-                        onPressed: () =>
-                            _handlePriorityTap(widget.userGistUsername!),
-                      ),
-                      IconButton(
-                        icon: Icon(
-                          isFav ? Icons.favorite : Icons.favorite_border,
-                          color: isFav ? Colors.redAccent : null,
+                      Tooltip(
+                        message: isPinned
+                            ? l10n.tooltipStatusPinned
+                            : (isFav
+                                ? l10n.tooltipStatusFavorite
+                                : l10n.tooltipStatusNotFavorite),
+                        child: InkResponse(
+                          key: ValueKey('account_status_action_$u'),
+                          radius: 20,
+                          onTap: () => vm.toggleFavorite(u),
+                          onLongPress: () =>
+                              togglePinAccountWithFavorite(context, vm, u),
+                          child: Padding(
+                            padding: const EdgeInsets.all(10),
+                            child: Icon(
+                              isPinned
+                                  ? Icons.push_pin
+                                  : (isFav
+                                      ? Icons.favorite
+                                      : Icons.favorite_border),
+                              color: isPinned
+                                  ? Colors.amber
+                                  : (isFav ? Colors.redAccent : null),
+                            ),
+                          ),
                         ),
-                        onPressed: () =>
-                            vm.toggleFavorite(widget.userGistUsername!),
                       ),
                     ],
                   );

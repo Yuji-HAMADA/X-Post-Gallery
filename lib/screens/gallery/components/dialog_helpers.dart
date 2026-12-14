@@ -222,6 +222,37 @@ Future<void> pinAccountToTop(
 ) =>
     togglePinAccount(context, vm, username);
 
+/// [JA] お気に入り排他ルールを踏襲しつつピン留め状態をトグルする共通アクション
+///      （非お気に入りからピン留めする場合は自動でお気に入りにも追加する）
+/// [EN] Toggles pin state while respecting the favorite-exclusive pin rule
+///      (auto-adds to favorites when pinning a non-favorite account)
+Future<void> togglePinAccountWithFavorite(
+  BuildContext context,
+  GalleryViewModel vm,
+  String username,
+) async {
+  final isFav = vm.isFavorite(username);
+  final effectivePinned = isFav && vm.isPinned(username);
+  if (effectivePinned) {
+    await togglePinAccount(context, vm, username);
+    return;
+  }
+  if (!isFav) {
+    await vm.toggleFavorite(username);
+  }
+  if (!context.mounted) return;
+  if (!vm.isPinned(username)) {
+    await togglePinAccount(context, vm, username);
+  } else {
+    final l10n = AppLocalizations.of(context);
+    showToastNotification(
+      context,
+      l10n.pinnedToTop(username),
+      icon: Icons.push_pin,
+    );
+  }
+}
+
 /// [JA] 外部URLをブラウザ/外部アプリで開く共通ヘルパー（http/https のみ許可）
 /// [EN] Shared helper to launch an external http/https URL and report errors via SnackBar
 Future<void> launchExternalUrl(BuildContext context, String urlStr) async {

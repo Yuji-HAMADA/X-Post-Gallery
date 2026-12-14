@@ -46,6 +46,19 @@ void main() {
       expect(l10n.tooltipToggleGap, '画像の隙間を切り替え');
       expect(l10n.tooltipPinToTop, '一番上に移動');
       expect(l10n.tooltipUnpin, 'ピン留めを解除');
+      expect(l10n.tooltipFullFetchedBadge, '全件取得済み');
+      expect(
+        l10n.tooltipStatusPinned,
+        'ピン留め中（タップでお気に入り解除・長押しでピン解除）',
+      );
+      expect(
+        l10n.tooltipStatusFavorite,
+        'お気に入り（タップで解除・長押しでピン留め）',
+      );
+      expect(
+        l10n.tooltipStatusNotFavorite,
+        'お気に入りに追加（長押しでピン留め）',
+      );
       expect(l10n.selectedCount(3), '3 件選択中');
       expect(l10n.pinnedToTop('user1'), '@user1 を一番上に移動しました');
       expect(l10n.unpinnedFromTop('user1'), '@user1 のピン留めを解除しました');
@@ -247,6 +260,19 @@ void main() {
       expect(l10n.tooltipToggleGap, 'Toggle image gap');
       expect(l10n.tooltipPinToTop, 'Pin to top');
       expect(l10n.tooltipUnpin, 'Unpin from top');
+      expect(l10n.tooltipFullFetchedBadge, 'All posts fetched');
+      expect(
+        l10n.tooltipStatusPinned,
+        'Pinned (tap to unfavorite, long-press to unpin)',
+      );
+      expect(
+        l10n.tooltipStatusFavorite,
+        'Favorite (tap to remove, long-press to pin)',
+      );
+      expect(
+        l10n.tooltipStatusNotFavorite,
+        'Add to favorites (long-press to pin)',
+      );
       expect(l10n.selectedCount(3), '3 selected');
       expect(l10n.pinnedToTop('user1'), 'Pinned @user1 to top');
       expect(l10n.unpinnedFromTop('user1'), 'Unpinned @user1');

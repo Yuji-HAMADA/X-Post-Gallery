@@ -7,17 +7,40 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:x_post_gallery/l10n/app_localizations.dart';
 import 'package:x_post_gallery/models/data_source.dart';
 import 'package:x_post_gallery/models/tweet_item.dart';
+import 'package:x_post_gallery/models/user_gist_entry.dart';
 import 'package:x_post_gallery/screens/gallery/user_gallery_swipe_page.dart';
 import 'package:x_post_gallery/services/gallery_repository.dart';
 import 'package:x_post_gallery/services/github_service.dart';
 import 'package:x_post_gallery/viewmodels/gallery_viewmodel.dart';
 
 class MockGalleryRepoForSwipe extends GalleryRepository {
+  final GalleryData? masterData;
+
+  MockGalleryRepoForSwipe({this.masterData});
+
+  @override
+  Future<GalleryData> fetchGalleryData(
+    String gistId, {
+    String? remoteUpdatedAt,
+  }) async =>
+      masterData ??
+      GalleryData(
+        userName: 'Master',
+        items: const [],
+        userGists: const {},
+      );
+
   @override
   Future<List<TweetItem>> fetchUserGist(String gistId, String username) async => [];
 }
 
-class MockGitHubServiceForSwipe extends GitHubService {}
+class MockGitHubServiceForSwipe extends GitHubService {
+  @override
+  Future<Map<String, dynamic>> fetchGistMetadata(String gistId) async => {
+        'exists': true,
+        'updatedAt': '2026-12-14T00:00:00Z',
+      };
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -142,4 +165,133 @@ void main() {
     expect(fetchIcon.color, disabledColor);
     expect(fetchText.style?.color, disabledColor);
   });
+
+  testWidgets(
+    'AppBar に排他ピン/お気に入りボタンと全件取得済み(isFullFetched)バッジが表示され、短押し・長押し・メニューで切替できる',
+    (tester) async {
+      final repo = MockGalleryRepoForSwipe(
+        masterData: GalleryData(
+          userName: 'Master',
+          items: const [],
+          userGists: const {
+            'verified_user': 'gist_v',
+            'plain_user': 'gist_p',
+          },
+          userGistEntries: {
+            'verified_user': UserGistEntry(
+              gistId: 'gist_v',
+              isFullFetched: true,
+              isFullClassified: true,
+            ),
+            'plain_user': UserGistEntry(
+              gistId: 'gist_p',
+              isFullFetched: false,
+            ),
+          },
+        ),
+      );
+      final vm = GalleryViewModel(
+        repository: repo,
+        githubService: MockGitHubServiceForSwipe(),
+      );
+      await vm.loadGallery('master_123');
+
+      Future<void> pumpForUser(String user, String gist) async {
+        await tester.pumpWidget(
+          ChangeNotifierProvider<GalleryViewModel>.value(
+            value: vm,
+            child: MaterialApp(
+              locale: const Locale('ja'),
+              localizationsDelegates: const [
+                AppLocalizations.delegate,
+                GlobalMaterialLocalizations.delegate,
+                GlobalWidgetsLocalizations.delegate,
+                GlobalCupertinoLocalizations.delegate,
+              ],
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: UserGallerySwipePage(
+                key: ValueKey(user),
+                usernames: [user],
+                userGistIds: [gist],
+                initialIndex: 0,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      // 1. 全件取得済みアカウント: 緑の verified バッジが排他ステータスボタンの左側に表示される
+      await pumpForUser('verified_user', 'gist_v');
+      final badgeFinder = find.byKey(
+        const ValueKey('account_full_fetched_badge_verified_user'),
+      );
+      final statusFinder = find.byKey(
+        const ValueKey('account_status_action_verified_user'),
+      );
+      expect(badgeFinder, findsOneWidget);
+      expect(statusFinder, findsOneWidget);
+      expect(
+        tester.getCenter(badgeFinder).dx < tester.getCenter(statusFinder).dx,
+        isTrue,
+      );
+      final badgeIcon = tester.widget<Icon>(
+        find.descendant(of: badgeFinder, matching: find.byType(Icon)),
+      );
+      expect(badgeIcon.icon, Icons.verified);
+      expect(badgeIcon.color, Colors.greenAccent);
+
+      // 初期状態（非お気に入り）: favorite_border で、独立した push_pin_outlined ボタンは AppBar にない
+      expect(find.byIcon(Icons.push_pin_outlined), findsNothing);
+      Icon currentStatusIcon() => tester.widget<Icon>(
+        find.descendant(of: statusFinder, matching: find.byType(Icon)),
+      );
+      expect(currentStatusIcon().icon, Icons.favorite_border);
+
+      // 短押し -> お気に入りON (赤ハート)
+      await tester.tap(statusFinder);
+      await tester.pumpAndSettle();
+      expect(vm.isFavorite('verified_user'), isTrue);
+      expect(currentStatusIcon().icon, Icons.favorite);
+      expect(currentStatusIcon().color, Colors.redAccent);
+
+      // 長押し -> ピン留めON (琥珀ピン、排他表示でハートは消える)
+      await tester.longPress(statusFinder);
+      await tester.pumpAndSettle();
+      expect(vm.isPinned('verified_user'), isTrue);
+      expect(currentStatusIcon().icon, Icons.push_pin);
+      expect(currentStatusIcon().color, Colors.amber);
+
+      // ハンバーガーメニューからピン留め解除 -> お気に入り状態 (赤ハート) に戻る
+      await tester.tap(find.byIcon(Icons.menu));
+      await tester.pumpAndSettle();
+      expect(find.text('ピン留めを解除'), findsOneWidget);
+      await tester.tap(find.text('ピン留めを解除'));
+      await tester.pumpAndSettle();
+      expect(vm.isPinned('verified_user'), isFalse);
+      expect(vm.isFavorite('verified_user'), isTrue);
+      expect(currentStatusIcon().icon, Icons.favorite);
+
+      // 短押し -> お気に入り解除 (空ハート)
+      await tester.tap(statusFinder);
+      await tester.pumpAndSettle();
+      expect(vm.isFavorite('verified_user'), isFalse);
+      expect(currentStatusIcon().icon, Icons.favorite_border);
+
+      // 非お気に入りから長押し -> 自動でお気に入り＋ピン留めON (琥珀ピン)
+      await tester.longPress(statusFinder);
+      await tester.pumpAndSettle();
+      expect(vm.isFavorite('verified_user'), isTrue);
+      expect(vm.isPinned('verified_user'), isTrue);
+      expect(currentStatusIcon().icon, Icons.push_pin);
+
+      // 2. 未取得完了アカウント: verified バッジは非表示
+      await pumpForUser('plain_user', 'gist_p');
+      expect(
+        find.byKey(const ValueKey('account_full_fetched_badge_plain_user')),
+        findsNothing,
+      );
+      expect(find.byIcon(Icons.verified), findsNothing);
+    },
+  );
 }

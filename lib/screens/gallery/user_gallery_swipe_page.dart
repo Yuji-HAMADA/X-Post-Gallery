@@ -405,26 +405,66 @@ class _UserGallerySwipePageState extends State<UserGallerySwipePage> {
                   onPressed: () => _showDeleteConfirmDialog(username),
                 ),
               ] else ...[
-                IconButton(
-                  icon: Icon(
-                    vm.isPinned(username)
-                        ? Icons.push_pin
-                        : Icons.push_pin_outlined,
-                    color: vm.isPinned(username) ? Colors.amber : null,
-                  ),
-                  tooltip: vm.isPinned(username)
-                      ? l10n.tooltipUnpin
-                      : l10n.tooltipPinToTop,
-                  onPressed: () => togglePinAccount(context, vm, username),
-                ),
-                IconButton(
-                  icon: Icon(
-                    vm.isFavorite(username)
-                        ? Icons.favorite
-                        : Icons.favorite_border,
-                    color: vm.isFavorite(username) ? Colors.redAccent : null,
-                  ),
-                  onPressed: () => vm.toggleFavorite(username),
+                Builder(
+                  builder: (context) {
+                    final entry = vm.getUserGistEntry(username);
+                    final isFullFetched = entry?.isFullFetched ?? false;
+                    final isFav = vm.isFavorite(username);
+                    // UserCard と統一: ピン留めはお気に入りアカウントのみ排他表示
+                    final isPinned = isFav && vm.isPinned(username);
+                    return Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (isFullFetched)
+                          Tooltip(
+                            message: l10n.tooltipFullFetchedBadge,
+                            triggerMode: TooltipTriggerMode.tap,
+                            child: Padding(
+                              key: ValueKey('account_full_fetched_badge_$username'),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 8,
+                              ),
+                              child: const Icon(
+                                Icons.verified,
+                                color: Colors.greenAccent,
+                                size: 20,
+                              ),
+                            ),
+                          ),
+                        Tooltip(
+                          message: isPinned
+                              ? l10n.tooltipStatusPinned
+                              : (isFav
+                                  ? l10n.tooltipStatusFavorite
+                                  : l10n.tooltipStatusNotFavorite),
+                          child: InkResponse(
+                            key: ValueKey('account_status_action_$username'),
+                            radius: 20,
+                            onTap: () => vm.toggleFavorite(username),
+                            onLongPress: () => togglePinAccountWithFavorite(
+                              context,
+                              vm,
+                              username,
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.all(10),
+                              child: Icon(
+                                isPinned
+                                    ? Icons.push_pin
+                                    : (isFav
+                                        ? Icons.favorite
+                                        : Icons.favorite_border),
+                                color: isPinned
+                                    ? Colors.amber
+                                    : (isFav ? Colors.redAccent : null),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    );
+                  },
                 ),
                 PopupMenuButton<String>(
                   icon: const Icon(Icons.menu),
@@ -434,6 +474,9 @@ class _UserGallerySwipePageState extends State<UserGallerySwipePage> {
                         if (canFetchUser) {
                           _handleAppend(username);
                         }
+                        break;
+                      case 'toggle_pin':
+                        togglePinAccountWithFavorite(context, vm, username);
                         break;
                       case 'refresh_urls':
                         if (canRefreshUrls) {
@@ -502,6 +545,34 @@ class _UserGallerySwipePageState extends State<UserGallerySwipePage> {
                                 : TextStyle(color: disabledColor),
                           ),
                         ],
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: 'toggle_pin',
+                      child: Builder(
+                        builder: (context) {
+                          final isPinned = vm.isFavorite(username) &&
+                              vm.isPinned(username);
+                          return Row(
+                            children: [
+                              Icon(
+                                isPinned
+                                    ? Icons.push_pin
+                                    : Icons.push_pin_outlined,
+                                color: isPinned ? Colors.amber : null,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  isPinned
+                                      ? l10n.tooltipUnpin
+                                      : l10n.tooltipPinToTop,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          );
+                        },
                       ),
                     ),
                     if (canRefreshUrls)

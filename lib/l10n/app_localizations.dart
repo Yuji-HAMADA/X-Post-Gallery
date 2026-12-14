@@ -110,6 +110,17 @@ class AppLocalizations {
       isJapanese ? '画像の隙間を切り替え' : 'Toggle image gap';
   String get tooltipPinToTop => isJapanese ? '一番上に移動' : 'Pin to top';
   String get tooltipUnpin => isJapanese ? 'ピン留めを解除' : 'Unpin from top';
+  String get tooltipFullFetchedBadge =>
+      isJapanese ? '全件取得済み' : 'All posts fetched';
+  String get tooltipStatusPinned => isJapanese
+      ? 'ピン留め中（タップでお気に入り解除・長押しでピン解除）'
+      : 'Pinned (tap to unfavorite, long-press to unpin)';
+  String get tooltipStatusFavorite => isJapanese
+      ? 'お気に入り（タップで解除・長押しでピン留め）'
+      : 'Favorite (tap to remove, long-press to pin)';
+  String get tooltipStatusNotFavorite => isJapanese
+      ? 'お気に入りに追加（長押しでピン留め）'
+      : 'Add to favorites (long-press to pin)';
   String get tooltipSaveToGist => isJapanese ? 'Gistに保存' : 'Save to Gist';
   String get tooltipLoadFromGist => isJapanese ? 'Gistから読込' : 'Load from Gist';
   String get tooltipDeleteUser => isJapanese ? 'ユーザーを削除' : 'Delete user';
