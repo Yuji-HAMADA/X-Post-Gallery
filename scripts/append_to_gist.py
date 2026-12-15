@@ -657,6 +657,18 @@ def find_user_gist_entry(user_gists, user):
             return k, v
     return user, None
 
+def should_skip_redundant_fetch_all(user_entry, fetch_all, classify_and_prune, from_scratch):
+    """
+    すでに全件取得済み (full_fetched / full_classified) のアカウントに対し、
+    --classify-and-prune なし・--from-scratch なしで --fetch-all が指定された場合、
+    再クロールしても分類・prune されず無意味なためスキップ対象と判定する。
+    """
+    if not fetch_all or classify_and_prune or from_scratch:
+        return False
+    if not isinstance(user_entry, dict):
+        return False
+    return bool(user_entry.get("full_fetched") or user_entry.get("full_classified"))
+
 def get_user_tweets(data, user):
     """データからユーザのツイートを取得"""
     if is_master_gist_format(data):
@@ -2168,6 +2180,23 @@ def main():
         elif args.user:
             canonical_user, user_entry = find_user_gist_entry(full_data.get("user_gists", {}), args.user)
             prefetched_user_entry = user_entry
+            if should_skip_redundant_fetch_all(
+                user_entry,
+                fetch_all=getattr(args, "fetch_all", False) is True,
+                classify_and_prune=getattr(args, "classify_and_prune", False) is True,
+                from_scratch=args.from_scratch,
+            ):
+                print(
+                    f"⏭️ Skipping @{args.user}: already full_fetched and --classify-and-prune is not enabled "
+                    f"(no-op for --fetch-all; leaving queued if invoked from Slot 1)."
+                )
+                write_fetch_result(
+                    args.user,
+                    0,
+                    status="skipped_already_full_fetched",
+                    platform=platform,
+                )
+                sys.exit(0)
             ug_id = get_gist_id_from_entry(user_entry)
             if ug_id:
                 p_filename, p_data = fetch_gist_data(ug_id)

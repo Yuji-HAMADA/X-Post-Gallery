@@ -500,6 +500,55 @@ class TestClassifyAndPrune(unittest.TestCase):
             self.assertIn("--is-candidate", cmd_new)
             self.assertNotIn("--classify-and-prune", cmd_new)
 
+    def test_should_skip_redundant_fetch_all_matrix(self):
+        """full_fetched/full_classified 済みアカウントに対する --classify-and-prune なしの --fetch-all のみスキップ判定すること"""
+        fetched_only = {"gist_id": "g1", "full_fetched": True}
+        classified = {"gist_id": "g2", "full_fetched": True, "full_classified": True}
+        plain = {"gist_id": "g3"}
+
+        # スキップすべきケース: full_fetched/full_classified かつ fetch_all かつ classify_and_prune なし かつ from_scratch なし
+        self.assertTrue(append_to_gist.should_skip_redundant_fetch_all(fetched_only, True, False, False))
+        self.assertTrue(append_to_gist.should_skip_redundant_fetch_all(classified, True, False, False))
+
+        # 実行すべきケース
+        self.assertFalse(append_to_gist.should_skip_redundant_fetch_all(fetched_only, True, True, False))
+        self.assertFalse(append_to_gist.should_skip_redundant_fetch_all(plain, True, False, False))
+        self.assertFalse(append_to_gist.should_skip_redundant_fetch_all(fetched_only, False, False, False))
+        self.assertFalse(append_to_gist.should_skip_redundant_fetch_all(fetched_only, True, False, True))
+        self.assertFalse(append_to_gist.should_skip_redundant_fetch_all(None, True, False, False))
+
+    def test_main_skips_extraction_before_browser_when_already_full_fetched_without_classify(self):
+        """main() は full_fetched 済み + --fetch-all + --classify-and-prune なしで run_extraction 前に終了し status=skipped_already_full_fetched を記録すること"""
+        master_data = {
+            "user_gists": {
+                "alice": {"gist_id": "child_alice", "full_fetched": True},
+            },
+            "tweets": [],
+        }
+        with patch.object(
+            sys,
+            "argv",
+            ["append_to_gist.py", "-g", "master_1", "-u", "alice", "--fetch-all"],
+        ), patch.object(
+            append_to_gist, "fetch_gist_data", return_value=("data.json", master_data)
+        ) as mock_fetch, patch.object(
+            append_to_gist, "run_extraction"
+        ) as mock_extract, patch.object(
+            append_to_gist, "write_fetch_result"
+        ) as mock_write_result:
+            with self.assertRaises(SystemExit) as cm:
+                append_to_gist.main()
+            self.assertEqual(cm.exception.code, 0)
+            # マスターGistの1回のみフェッチし、子Gistやブラウザ抽出は呼ばれないこと
+            self.assertEqual(mock_fetch.call_count, 1)
+            mock_extract.assert_not_called()
+            mock_write_result.assert_called_once_with(
+                "alice",
+                0,
+                status="skipped_already_full_fetched",
+                platform="x",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

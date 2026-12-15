@@ -338,6 +338,8 @@ reset_all_slots() {
 }
 
 # 中断シグナル受信時の安全停止ハンドラ
+DEFERRED_SLOT1_USERS_FILE=$(mktemp /tmp/deferred_slot1_users_XXXXXX.txt)
+trap 'rm -f "${DEFERRED_SLOT1_USERS_FILE:-}"' EXIT
 trap 'echo ""; echo "🛑 [$(date "+%Y-%m-%d %H:%M:%S")] Process interrupted by signal. Resetting status..."; reset_all_slots; exit 130' INT TERM
 
 # 起動時に取得済みの SLOT0_JSON を1回目の process_slot で再利用するフラグ
@@ -433,6 +435,7 @@ process_slot() {
     : > "$BATCH_SKIPS_FILE"
   }
 
+  local DEFERRED_COUNT=0
   for i in "${!ENTRIES[@]}"; do
     local entry="${ENTRIES[$i]}"
     local USER COUNT STOP FROM_SCRATCH FETCH_ALL ACTION EXIT_CODE=0
@@ -459,6 +462,12 @@ process_slot() {
     fi
     if ! [[ "$USER" =~ ^[A-Za-z0-9_.-]+$ ]] || [[ "$USER" == -* ]]; then
       echo "⚠️ Warning: Skipping entry with invalid username format: $USER"
+      continue
+    fi
+
+    # 同一実行セッション内で既に保留スキップ済み（full_fetched かつ --classify-and-prune なし）の Slot 1 ユーザーは再実行しない
+    if [ "$slot_num" -eq 1 ] && [ -n "${DEFERRED_SLOT1_USERS_FILE:-}" ] && [ -s "$DEFERRED_SLOT1_USERS_FILE" ] && grep -Fxqi -- "$USER" "$DEFERRED_SLOT1_USERS_FILE"; then
+      DEFERRED_COUNT=$((DEFERRED_COUNT + 1))
       continue
     fi
 
@@ -676,6 +685,28 @@ process_slot() {
       continue
     fi
 
+    # すでに full_fetched 済みで --classify-and-prune なしのためスキップされた場合:
+    # Slot 1 はキューに残して後続の --classify-and-prune 付き実行へ引き継ぎ、同一実行内では再ループしない
+    if [ "$FETCH_STATUS" = "skipped_already_full_fetched" ]; then
+      if [ "$TOTAL_PROCESSED_ACCOUNTS" -gt 0 ]; then
+        TOTAL_PROCESSED_ACCOUNTS=$((TOTAL_PROCESSED_ACCOUNTS - 1))
+      fi
+      if [ "$slot_num" -eq 1 ]; then
+        echo "⏭️ [Deferred] Slot 1: Keeping @$USER in queue (already full_fetched; run with --classify-and-prune to classify & prune)."
+        if [ -n "${DEFERRED_SLOT1_USERS_FILE:-}" ]; then
+          printf '%s\n' "$USER" >> "$DEFERRED_SLOT1_USERS_FILE"
+        fi
+        DEFERRED_COUNT=$((DEFERRED_COUNT + 1))
+      else
+        echo "⏭️ [Skipped] Slot $slot_num: Marking @$USER done for this cycle (already full_fetched without --classify-and-prune)."
+        jq -nc --arg user "$USER" '{"user":$user,"skip_count":null,"skip_remaining":null}' >> "$BATCH_SKIPS_FILE"
+        if [ "$(wc -l < "$BATCH_SKIPS_FILE")" -ge 25 ]; then
+          flush_pending_skips
+        fi
+      fi
+      continue
+    fi
+
     # --- 長期無更新アカウントの Favorites 自動解除（0件確認後のみ実行） ---
     if [ "$slot_num" -eq 0 ] && [ "$SAVED_COUNT" -eq 0 ] && [ "$FROM_SCRATCH" != "true" ] && [ -n "$UNFAVORITE_STALE_DAYS" ] && [ -n "$MASTER_TIMESTAMPS_FILE" ]; then
       local UNFAV_CHECK_OUTPUT
@@ -736,6 +767,11 @@ process_slot() {
 
   # スロット終了時に status を idle に戻す
   update_queue_gist_jq "$slot_id" "false" '.status = "idle"' || true
+
+  # Slot 1 で全エントリが保留スキップ（--classify-and-prune 待ち）だった場合は未処理扱いにして不要な再ループを防ぐ
+  if [ "$slot_num" -eq 1 ] && [ "$DEFERRED_COUNT" -ge "$entry_count" ]; then
+    return 1
+  fi
 
   return 0
 }
