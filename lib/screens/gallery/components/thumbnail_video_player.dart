@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:video_player/video_player.dart';
 import '../../../utils/video_http_headers.dart';
 import '../../../utils/video_wakelock_manager.dart';
@@ -13,6 +14,8 @@ class ThumbnailVideoPlayer extends StatefulWidget {
   final double progressBarBottomOffset;
   final bool enableAutoplay;
   final ValueListenable<bool>? muteNotifier;
+  final void Function(String failedUrl)? onMediaLoadError;
+  final bool hideBrokenImages;
 
   const ThumbnailVideoPlayer({
     super.key,
@@ -22,6 +25,8 @@ class ThumbnailVideoPlayer extends StatefulWidget {
     this.progressBarBottomOffset = 0.0,
     this.enableAutoplay = true,
     this.muteNotifier,
+    this.onMediaLoadError,
+    this.hideBrokenImages = false,
   });
 
   @override
@@ -37,6 +42,17 @@ class _ThumbnailVideoPlayerState extends State<ThumbnailVideoPlayer> {
   bool _wasPlaying = false;
   int _initGeneration = 0;
   final List<ScrollPosition> _attachedPositions = [];
+  final Set<String> _reportedErrorUrls = {};
+
+  void _notifyMediaLoadError(String url) {
+    final callback = widget.onMediaLoadError;
+    if (callback == null || url.isEmpty || !_reportedErrorUrls.add(url)) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_isDisposed) {
+        callback(url);
+      }
+    });
+  }
 
   @override
   void initState() {
@@ -203,6 +219,9 @@ class _ThumbnailVideoPlayerState extends State<ThumbnailVideoPlayer> {
       }
     } catch (e) {
       debugPrint('[ThumbnailVideoPlayer] Init error: $e');
+      if (e is! UnimplementedError && e is! MissingPluginException) {
+        _notifyMediaLoadError(widget.videoUrl);
+      }
       if (_isDisposed || gen != _initGeneration) {
         await controller.dispose();
       } else if (_controller == controller) {
@@ -241,13 +260,21 @@ class _ThumbnailVideoPlayerState extends State<ThumbnailVideoPlayer> {
                 widget.thumbnailUrl,
                 fit: BoxFit.cover,
                 alignment: Alignment.topCenter,
-                errorBuilder: (c, e, s) => const Center(
-                  child: Icon(Icons.broken_image, color: Colors.grey),
-                ),
+                errorBuilder: (c, e, s) {
+                  _notifyMediaLoadError(widget.thumbnailUrl);
+                  if (widget.hideBrokenImages) {
+                    return const SizedBox.shrink();
+                  }
+                  return const Center(
+                    child: Icon(Icons.broken_image, color: Colors.grey),
+                  );
+                },
               )
-            : const Center(
-                child: Icon(Icons.broken_image, color: Colors.grey),
-              ),
+            : (widget.hideBrokenImages
+                ? const SizedBox.shrink()
+                : const Center(
+                    child: Icon(Icons.broken_image, color: Colors.grey),
+                  )),
 
         // 動画プレイヤー（初期化完了時に表示）
         if (_isInitialized && _controller != null)

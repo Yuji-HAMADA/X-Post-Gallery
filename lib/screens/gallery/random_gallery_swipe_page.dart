@@ -41,12 +41,14 @@ class RandomGallerySwipePage extends StatefulWidget {
 
 class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
   static const int _verticalBatchSize = 5;
+  static const int _maxRandomFetchAttempts = 30;
 
   late final PageController _pageController;
   late final ScrollController _verticalScrollController;
   final List<TweetItem> _historyItems = [];
   final Set<String> _shownItemKeys = {};
   final Set<String> _emptyUsers = {};
+  final Set<String> _brokenImageUrls = {};
   final ValueNotifier<bool> _firstVideoMutedNotifier = ValueNotifier<bool>(true);
   List<TweetItem>? _preloadedPool;
   int _historyIndex = 0;
@@ -223,6 +225,230 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
     }
   }
 
+  /// [JA] 動画ポストで動画本体またはサムネイル URL が既知リンク切れか判定する
+  /// [EN] Returns true if a video post's video or thumbnail URL is known broken
+  bool _isVideoMediaKnownBroken(TweetItem item) {
+    if (item.videoUrls.any(_brokenImageUrls.contains)) return true;
+    final thumb = item.thumbnailUrl;
+    if (thumb.isNotEmpty && _brokenImageUrls.contains(thumb)) return true;
+    final videoThumb = item.videoThumbnailUrl;
+    if (videoThumb != null &&
+        videoThumb.isNotEmpty &&
+        _brokenImageUrls.contains(videoThumb)) {
+      return true;
+    }
+    if (item.mediaUrls.isNotEmpty) {
+      final firstRaw = item.mediaUrls.first;
+      final firstOrig = item.origUrls.isNotEmpty ? item.origUrls.first : firstRaw;
+      if (_brokenImageUrls.contains(firstRaw) ||
+          _brokenImageUrls.contains(firstOrig)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// [JA] 既知のリンク切れメディアURLを投稿から除外する（全メディア切れ・動画リンク切れなら null）
+  /// [EN] Strips known-broken media URLs from a post (returns null if video or all images are broken)
+  TweetItem? _stripKnownBrokenUrls(TweetItem item) {
+    if (item.isVideo) {
+      return _isVideoMediaKnownBroken(item) ? null : item;
+    }
+    final rawUrls = item.mediaUrls;
+    final origUrls = item.origUrls;
+    if (rawUrls.isEmpty) return null;
+
+    final validRawUrls = <String>[];
+    for (int i = 0; i < rawUrls.length; i++) {
+      final raw = rawUrls[i];
+      final orig = i < origUrls.length ? origUrls[i] : raw;
+      if (!_brokenImageUrls.contains(raw) && !_brokenImageUrls.contains(orig)) {
+        validRawUrls.add(raw);
+      }
+    }
+    if (validRawUrls.isEmpty) return null;
+    if (validRawUrls.length == rawUrls.length) return item;
+    return item.copyWith(mediaUrls: validRawUrls);
+  }
+
+  /// [JA] 投稿内の静止画／動画サムネイルを非同期プリキャッシュし、リンク切れ検知時は即座に除外・再抽選する
+  /// [EN] Precaches images/video thumbnails asynchronously and removes/replaces on load error
+  void _precacheAndWatchItemImages(TweetItem item) {
+    if (!mounted) return;
+    final itemKey = _itemKey(item);
+    if (item.isVideo) {
+      final thumb = item.thumbnailUrl;
+      if (thumb.isNotEmpty) {
+        precacheImage(
+          NetworkImage(thumb),
+          context,
+          onError: (_, _) {
+            if (mounted) {
+              _handleBrokenImageUrl(itemKey, thumb);
+            }
+          },
+        );
+      }
+      return;
+    }
+    for (final origUrl in item.origUrls) {
+      if (origUrl.isEmpty) continue;
+      precacheImage(
+        NetworkImage(origUrl),
+        context,
+        onError: (_, _) {
+          if (mounted) {
+            _handleBrokenImageUrl(itemKey, origUrl);
+          }
+        },
+      );
+    }
+  }
+
+  /// [JA] 動画ポストで動画本体または代表サムネイルがリンク切れかを判定する
+  /// [EN] Returns true if the failed URL belongs to the video itself or its thumbnail
+  bool _isVideoPrimaryMediaUrl(TweetItem item, String failedUrl) {
+    if (item.videoUrls.contains(failedUrl)) return true;
+    if (item.thumbnailUrl.isNotEmpty && failedUrl == item.thumbnailUrl) {
+      return true;
+    }
+    if (item.videoThumbnailUrl != null &&
+        item.videoThumbnailUrl!.isNotEmpty &&
+        failedUrl == item.videoThumbnailUrl) {
+      return true;
+    }
+    if (failedUrl.contains('video_thumb')) return true;
+    if (item.mediaUrls.isNotEmpty) {
+      final firstRaw = item.mediaUrls.first;
+      final firstOrig = item.origUrls.isNotEmpty ? item.origUrls.first : firstRaw;
+      if (failedUrl == firstRaw || failedUrl == firstOrig) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// [JA] 画像・動画読み込み失敗時にリンク切れメディア（または投稿自体）をランダム表示一覧から除外し、必要なら補充する
+  /// [EN] Removes a broken image/video (or entire post if none remain) from Random Gallery and backfills
+  void _handleBrokenImageUrl(String itemKey, String failedUrl) {
+    if (!mounted || failedUrl.isEmpty) return;
+    _brokenImageUrls.add(failedUrl);
+
+    final index = _historyItems.indexWhere((e) => _itemKey(e) == itemKey);
+    if (index < 0) return;
+
+    final item = _historyItems[index];
+    bool removeWholePost = false;
+
+    if (item.isVideo) {
+      if (_isVideoPrimaryMediaUrl(item, failedUrl)) {
+        if (item.thumbnailUrl.isNotEmpty) {
+          _brokenImageUrls.add(item.thumbnailUrl);
+        }
+        for (final v in item.videoUrls) {
+          if (v.isNotEmpty) _brokenImageUrls.add(v);
+        }
+        removeWholePost = true;
+      } else {
+        // 混在メディアで添付静止画のみリンク切れの場合は該当画像だけ除外
+        final rawUrls = item.mediaUrls;
+        final origUrls = item.origUrls;
+        final remainingRawUrls = <String>[];
+        for (int i = 0; i < rawUrls.length; i++) {
+          final raw = rawUrls[i];
+          final orig = i < origUrls.length ? origUrls[i] : raw;
+          if (raw == failedUrl ||
+              orig == failedUrl ||
+              _brokenImageUrls.contains(raw) ||
+              _brokenImageUrls.contains(orig)) {
+            _brokenImageUrls.add(raw);
+            _brokenImageUrls.add(orig);
+            continue;
+          }
+          remainingRawUrls.add(raw);
+        }
+        if (remainingRawUrls.length != rawUrls.length) {
+          setState(() {
+            _historyItems[index] = item.copyWith(mediaUrls: remainingRawUrls);
+          });
+        }
+        return;
+      }
+    } else {
+      final rawUrls = item.mediaUrls;
+      final origUrls = item.origUrls;
+      final remainingRawUrls = <String>[];
+      for (int i = 0; i < rawUrls.length; i++) {
+        final raw = rawUrls[i];
+        final orig = i < origUrls.length ? origUrls[i] : raw;
+        if (raw == failedUrl ||
+            orig == failedUrl ||
+            _brokenImageUrls.contains(raw) ||
+            _brokenImageUrls.contains(orig)) {
+          _brokenImageUrls.add(raw);
+          _brokenImageUrls.add(orig);
+          continue;
+        }
+        remainingRawUrls.add(raw);
+      }
+
+      if (remainingRawUrls.isNotEmpty) {
+        // 複数画像ポストで他画像が生きている場合はリンク切れ画像のみ除外
+        if (remainingRawUrls.length != rawUrls.length) {
+          setState(() {
+            _historyItems[index] = item.copyWith(mediaUrls: remainingRawUrls);
+          });
+        }
+        return;
+      }
+      removeWholePost = true;
+    }
+
+    if (!removeWholePost) return;
+
+    // 投稿内の全メディアがリンク切れの場合は投稿自体を一覧から除去して次候補を補充
+    final isVertical = context.read<GalleryViewModel>().isRandomVerticalScroll;
+    final removedAtOrBeforeCurrent = index <= _historyIndex;
+    _historyItems.removeAt(index);
+    _deleteGeneration++;
+
+    final nextIndex = _historyItems.isEmpty
+        ? 0
+        : (index < _historyIndex
+              ? (_historyIndex - 1).clamp(0, _historyItems.length - 1)
+              : _historyIndex.clamp(0, _historyItems.length - 1));
+
+    setState(() {
+      _historyIndex = nextIndex;
+      if (_historyItems.isEmpty) {
+        _isZoomed = false;
+      }
+    });
+
+    if (isVertical) {
+      if (!_isExhausted) {
+        if (_historyItems.length < _verticalBatchSize) {
+          _loadVerticalBatch(1);
+        } else {
+          _loadNextRandomItem();
+        }
+      }
+    } else {
+      if (removedAtOrBeforeCurrent && _historyItems.isNotEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _pageController.hasClients) {
+            _pageController.jumpToPage(
+              _historyIndex.clamp(0, _historyItems.length - 1),
+            );
+          }
+        });
+      }
+      if (!_isExhausted) {
+        _checkAndLoadMore();
+      }
+    }
+  }
+
   Future<void> _loadNextRandomItem() async {
     if (_isLoadingNext || _isExhausted) return;
     _isLoadingNext = true;
@@ -235,37 +461,39 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
     // アカウント単位など、既に読み込み済みリストが渡されている場合は即座に抽選
     if (_preloadedPool != null) {
       final eligible = _filterEligibleItems(_preloadedPool!, dateFilter);
-      final picked = _pickUnseenRandomItem(eligible, random);
-      if (picked != null) {
+      while (mounted) {
+        final picked = _pickUnseenRandomItem(eligible, random);
+        if (picked == null) {
+          if (mounted) {
+            setState(() {
+              _isExhausted = true;
+              _isLoadingNext = false;
+            });
+          }
+          return;
+        }
         final randomItem = picked.item;
         _shownItemKeys.add(_itemKey(randomItem));
-        if (!randomItem.isVideo && randomItem.origUrls.isNotEmpty && mounted) {
-          precacheImage(
-            NetworkImage(randomItem.origUrls.first),
-            context,
-            onError: (_, _) {},
-          );
+        final candidate = _stripKnownBrokenUrls(randomItem);
+        if (candidate == null) {
+          continue;
         }
         if (mounted) {
           setState(() {
-            _historyItems.add(randomItem);
+            _historyItems.add(candidate);
             _isExhausted = !picked.hasMoreUnseen;
             _isLoadingNext = false;
           });
+          _precacheAndWatchItemImages(candidate);
         }
         return;
       }
-      if (mounted) {
-        setState(() {
-          _isExhausted = true;
-          _isLoadingNext = false;
-        });
-      }
+      _isLoadingNext = false;
       return;
     }
 
-    // 無限ループを防ぐため試行回数を制限
-    for (int retry = 0; retry < 15; retry++) {
+    // 無限ループを防ぐため試行回数を制限（既知リンク切れスキップを考慮）
+    for (int retry = 0; retry < _maxRandomFetchAttempts && mounted; retry++) {
       final candidateUsers = _resolveCandidateUsernames(vm);
       if (candidateUsers.isEmpty) {
         if (mounted) {
@@ -279,6 +507,10 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
       final username = candidateUsers[random.nextInt(candidateUsers.length)];
       try {
         final items = await vm.fetchUserItems(username);
+        if (!mounted) {
+          _isLoadingNext = false;
+          return;
+        }
         final eligible = _filterEligibleItems(items, dateFilter);
         final picked = _pickUnseenRandomItem(eligible, random);
         if (picked != null) {
@@ -287,24 +519,17 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
           if (!picked.hasMoreUnseen) {
             _emptyUsers.add(username.toLowerCase());
           }
+          final candidate = _stripKnownBrokenUrls(randomItem);
+          if (candidate == null) {
+            continue;
+          }
           final exhaustedNow = _resolveCandidateUsernames(vm).isEmpty;
-          // 次の静止画像をプリキャッシュ
-          if (!randomItem.isVideo &&
-              randomItem.origUrls.isNotEmpty &&
-              mounted) {
-            precacheImage(
-              NetworkImage(randomItem.origUrls.first),
-              context,
-              onError: (_, _) {},
-            );
-          }
-          if (mounted) {
-            setState(() {
-              _historyItems.add(randomItem);
-              _isExhausted = exhaustedNow;
-              _isLoadingNext = false;
-            });
-          }
+          setState(() {
+            _historyItems.add(candidate);
+            _isExhausted = exhaustedNow;
+            _isLoadingNext = false;
+          });
+          _precacheAndWatchItemImages(candidate);
           return;
         } else {
           _emptyUsers.add(username.toLowerCase());
@@ -321,6 +546,8 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
         }
         _isLoadingNext = false;
       });
+    } else {
+      _isLoadingNext = false;
     }
   }
 
@@ -699,6 +926,9 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
                       allowSelection: false,
                       alwaysAllowHorizontalSwipe: true,
                       pageIndicatorAtBottom: true,
+                      hideBrokenImages: true,
+                      onImageLoadError: (url) =>
+                          _handleBrokenImageUrl(_itemKey(item), url),
                       onItemDeleted: (deletedId, remaining) =>
                           _onDetailItemDeleted(
                         deletedId,
@@ -807,7 +1037,11 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    if (!_initialized) {
+    if (!_initialized ||
+        (_historyItems.isEmpty &&
+            !_initError &&
+            !_isExhausted &&
+            (_isLoadingNext || _isLoadingBatch))) {
       return Scaffold(
         backgroundColor: Colors.black,
         appBar: AppBar(
@@ -1037,12 +1271,16 @@ class _RandomGallerySwipePageState extends State<RandomGallerySwipePage> {
             itemCount: _historyItems.length + (_isExhausted ? 0 : 1), // 未表示が残る間のみ次読込枠を表示
             itemBuilder: (context, index) {
               if (index < _historyItems.length) {
+                final item = _historyItems[index];
                 return DetailImageItem(
-                  key: ValueKey('${_historyItems[index].id}_$_deleteGeneration'),
-                  item: _historyItems[index],
+                  key: ValueKey('${item.id}_$_deleteGeneration'),
+                  item: item,
                   onZoomChanged: _handleZoomChanged,
                   muteNotifier:
                       index == _historyIndex ? _firstVideoMutedNotifier : null,
+                  hideBrokenImages: true,
+                  onImageLoadError: (url) =>
+                      _handleBrokenImageUrl(_itemKey(item), url),
                 );
               } else {
                 return const Center(

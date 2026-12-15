@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:video_player/video_player.dart';
 import '../../l10n/app_localizations.dart';
 import '../../utils/video_http_headers.dart';
@@ -11,6 +12,8 @@ class VideoPlayerItem extends StatefulWidget {
   final bool autoPlay;
   final bool isFirst;
   final ValueNotifier<bool>? muteNotifier;
+  final void Function(String failedUrl)? onMediaLoadError;
+  final bool hideBrokenImages;
 
   const VideoPlayerItem({
     super.key,
@@ -19,6 +22,8 @@ class VideoPlayerItem extends StatefulWidget {
     this.autoPlay = true,
     this.isFirst = true,
     this.muteNotifier,
+    this.onMediaLoadError,
+    this.hideBrokenImages = false,
   });
 
   @override
@@ -32,6 +37,17 @@ class _VideoPlayerItemState extends State<VideoPlayerItem> {
   late bool _isMuted;
   bool _isDisposed = false;
   bool _wasPlaying = false;
+  final Set<String> _reportedErrorUrls = {};
+
+  void _notifyMediaLoadError(String url) {
+    final callback = widget.onMediaLoadError;
+    if (callback == null || url.isEmpty || !_reportedErrorUrls.add(url)) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_isDisposed) {
+        callback(url);
+      }
+    });
+  }
 
   @override
   void initState() {
@@ -91,6 +107,9 @@ class _VideoPlayerItemState extends State<VideoPlayerItem> {
       }
     } catch (e) {
       debugPrint('VideoPlayer initialization error: $e');
+      if (e is! UnimplementedError && e is! MissingPluginException) {
+        _notifyMediaLoadError(widget.videoUrl);
+      }
       if (_isDisposed) {
         await controller.dispose();
         return;
@@ -153,6 +172,9 @@ class _VideoPlayerItemState extends State<VideoPlayerItem> {
     final screenHeight = MediaQuery.of(context).size.height;
 
     if (_hasError) {
+      if (widget.hideBrokenImages) {
+        return const SizedBox.shrink();
+      }
       final l10n = AppLocalizations.of(context);
       final thumb = widget.thumbnailUrl;
       return Container(
@@ -169,7 +191,10 @@ class _VideoPlayerItemState extends State<VideoPlayerItem> {
                 child: Image.network(
                   thumb,
                   fit: BoxFit.contain,
-                  errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                  errorBuilder: (_, _, _) {
+                    _notifyMediaLoadError(thumb);
+                    return const SizedBox.shrink();
+                  },
                 ),
               ),
             Container(
@@ -211,7 +236,10 @@ class _VideoPlayerItemState extends State<VideoPlayerItem> {
               Image.network(
                 widget.thumbnailUrl!,
                 fit: BoxFit.contain,
-                errorBuilder: (c, e, s) => const SizedBox(),
+                errorBuilder: (c, e, s) {
+                  _notifyMediaLoadError(widget.thumbnailUrl!);
+                  return const SizedBox();
+                },
               ),
             const Center(
               child: CircularProgressIndicator(

@@ -88,6 +88,8 @@ class TweetGridItem extends StatefulWidget {
   final bool allowSelection;
   final bool alwaysAllowHorizontalSwipe;
   final bool pageIndicatorAtBottom;
+  final void Function(String failedUrl)? onImageLoadError;
+  final bool hideBrokenImages;
 
   const TweetGridItem({
     super.key,
@@ -108,6 +110,8 @@ class TweetGridItem extends StatefulWidget {
     this.allowSelection = true,
     this.alwaysAllowHorizontalSwipe = false,
     this.pageIndicatorAtBottom = false,
+    this.onImageLoadError,
+    this.hideBrokenImages = false,
   });
 
   @override
@@ -123,6 +127,17 @@ class _TweetGridItemState extends State<TweetGridItem> {
   double _maxOverscrollPixels = 0.0;
   bool _navigated = false;
   final Set<String> _precachedUrls = {};
+  final Set<String> _reportedErrorUrls = {};
+
+  void _notifyImageLoadError(String url) {
+    final callback = widget.onImageLoadError;
+    if (callback == null || url.isEmpty || !_reportedErrorUrls.add(url)) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        callback(url);
+      }
+    });
+  }
 
   bool _isMultiImageInOneColumn(TweetItem item) =>
       widget.columnCount == 1 && !item.isVideo && item.mediaUrls.length > 1;
@@ -148,6 +163,7 @@ class _TweetGridItemState extends State<TweetGridItem> {
         context,
         onError: (_, _) {
           _precachedUrls.remove(url);
+          _notifyImageLoadError(url);
         },
       );
     }
@@ -361,10 +377,16 @@ class _TweetGridItemState extends State<TweetGridItem> {
                           fit: BoxFit.cover,
                           alignment: Alignment.topCenter,
                           gaplessPlayback: true,
-                          errorBuilder: (c, e, s) => const Center(
-                            child:
-                                Icon(Icons.broken_image, color: Colors.grey),
-                          ),
+                          errorBuilder: (c, e, s) {
+                            _notifyImageLoadError(url);
+                            if (widget.hideBrokenImages) {
+                              return const SizedBox.shrink();
+                            }
+                            return const Center(
+                              child:
+                                  Icon(Icons.broken_image, color: Colors.grey),
+                            );
+                          },
                         );
                       },
                     ),
@@ -377,6 +399,8 @@ class _TweetGridItemState extends State<TweetGridItem> {
                         muteNotifier: widget.muteNotifier,
                         progressBarBottomOffset: 0.0,
                         enableAutoplay: widget.columnCount == 1,
+                        hideBrokenImages: widget.hideBrokenImages,
+                        onMediaLoadError: _notifyImageLoadError,
                       )
                     : () {
                         final displayUrl = item.displayImageUrl(
@@ -386,15 +410,23 @@ class _TweetGridItemState extends State<TweetGridItem> {
                                 displayUrl,
                                 fit: BoxFit.cover,
                                 alignment: Alignment.topCenter,
-                                errorBuilder: (c, e, s) => const Center(
-                                  child: Icon(Icons.broken_image,
-                                      color: Colors.grey),
-                                ),
+                                errorBuilder: (c, e, s) {
+                                  _notifyImageLoadError(displayUrl);
+                                  if (widget.hideBrokenImages) {
+                                    return const SizedBox.shrink();
+                                  }
+                                  return const Center(
+                                    child: Icon(Icons.broken_image,
+                                        color: Colors.grey),
+                                  );
+                                },
                               )
-                            : const Center(
-                                child: Icon(Icons.broken_image,
-                                    color: Colors.grey),
-                              );
+                            : (widget.hideBrokenImages
+                                ? const SizedBox.shrink()
+                                : const Center(
+                                    child: Icon(Icons.broken_image,
+                                        color: Colors.grey),
+                                  ));
                       }()),
           ),
           // 1列表示かつ複数画像の場合のインジケータ・操作ボタン

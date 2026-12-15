@@ -16,12 +16,16 @@ class DetailImageItem extends StatefulWidget {
   final TweetItem item;
   final Function(bool) onZoomChanged;
   final ValueNotifier<bool>? muteNotifier;
+  final void Function(String failedUrl)? onImageLoadError;
+  final bool hideBrokenImages;
 
   const DetailImageItem({
     super.key,
     required this.item,
     required this.onZoomChanged,
     this.muteNotifier,
+    this.onImageLoadError,
+    this.hideBrokenImages = false,
   });
 
   @override
@@ -41,6 +45,17 @@ class _DetailImageItemState extends State<DetailImageItem>
   final List<GestureRecognizer> _urlRecognizers = [];
   final List<ImageStreamListener> _streamListeners = [];
   final List<ImageStream> _imageStreams = [];
+  final Set<String> _reportedErrorUrls = {};
+
+  void _notifyImageLoadError(String url) {
+    final callback = widget.onImageLoadError;
+    if (callback == null || url.isEmpty || !_reportedErrorUrls.add(url)) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        callback(url);
+      }
+    });
+  }
 
   @override
   void initState() {
@@ -153,7 +168,7 @@ class _DetailImageItemState extends State<DetailImageItem>
         }
       },
       onError: (dynamic exception, StackTrace? stackTrace) {
-        // ignore
+        _notifyImageLoadError(url);
       },
     );
     stream.addListener(listener);
@@ -196,6 +211,8 @@ class _DetailImageItemState extends State<DetailImageItem>
                   autoPlay: vi == 0,
                   isFirst: vi == 0,
                   muteNotifier: vi == 0 ? widget.muteNotifier : null,
+                  hideBrokenImages: widget.hideBrokenImages,
+                  onMediaLoadError: _notifyImageLoadError,
                 ),
               ),
             // 静止画が含まれている場合、静止画も縦並びで表示（混在メディア対応）
@@ -248,9 +265,15 @@ class _DetailImageItemState extends State<DetailImageItem>
         url,
         fit: BoxFit.contain,
         alignment: Alignment.center,
-        errorBuilder: (context, error, stackTrace) => const Center(
-          child: Icon(Icons.broken_image, color: Colors.grey, size: 40),
-        ),
+        errorBuilder: (context, error, stackTrace) {
+          _notifyImageLoadError(url);
+          if (widget.hideBrokenImages) {
+            return const SizedBox.shrink();
+          }
+          return const Center(
+            child: Icon(Icons.broken_image, color: Colors.grey, size: 40),
+          );
+        },
       ),
     );
   }
@@ -324,6 +347,15 @@ class _DetailImageItemState extends State<DetailImageItem>
           url,
           fit: BoxFit.contain,
           alignment: Alignment.topLeft,
+          errorBuilder: (context, error, stackTrace) {
+            _notifyImageLoadError(url);
+            if (widget.hideBrokenImages) {
+              return const SizedBox.shrink();
+            }
+            return const Center(
+              child: Icon(Icons.broken_image, color: Colors.grey, size: 40),
+            );
+          },
         ),
       ),
     );
