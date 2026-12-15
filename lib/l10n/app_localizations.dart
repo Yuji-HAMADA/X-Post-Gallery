@@ -112,6 +112,9 @@ class AppLocalizations {
   String get tooltipUnpin => isJapanese ? 'ピン留めを解除' : 'Unpin from top';
   String get tooltipFullFetchedBadge =>
       isJapanese ? '全件取得済み' : 'All posts fetched';
+  String get tooltipFullClassifiedBadge => isJapanese
+      ? '全件取得・分類済み'
+      : 'All posts fetched & classified';
   String get tooltipStatusPinned => isJapanese
       ? 'ピン留め中（タップでお気に入り解除・長押しでピン解除）'
       : 'Pinned (tap to unfavorite, long-press to unpin)';
@@ -268,6 +271,9 @@ class AppLocalizations {
       isJapanese ? '初めから' : 'From Scratch';
   String get fetchAllLabel =>
       isJapanese ? '全件取得' : 'Fetch All';
+  String get fetchAllDisabledTooltip => isJapanese
+      ? '全件取得・分類済みのため選択不可'
+      : 'Disabled (already fetched & classified)';
   String get fetchAllHint => isJapanese
       ? '初回ポストまで全件取得（既存のGistデータは保持）'
       : 'Fetch all posts from the first post (keeps saved Gist posts)';

@@ -47,6 +47,7 @@ void main() {
       expect(l10n.tooltipPinToTop, '一番上に移動');
       expect(l10n.tooltipUnpin, 'ピン留めを解除');
       expect(l10n.tooltipFullFetchedBadge, '全件取得済み');
+      expect(l10n.tooltipFullClassifiedBadge, '全件取得・分類済み');
       expect(
         l10n.tooltipStatusPinned,
         'ピン留め中（タップでお気に入り解除・長押しでピン解除）',
@@ -68,6 +69,7 @@ void main() {
       expect(l10n.skipExistingLabel, 'スキップ');
       expect(l10n.fromScratchLabel, '初めから');
       expect(l10n.fetchAllLabel, '全件取得');
+      expect(l10n.fetchAllDisabledTooltip, '全件取得・分類済みのため選択不可');
       expect(l10n.fetchAllHint, '初回ポストまで全件取得（既存のGistデータは保持）');
       expect(l10n.load, '読込');
       expect(
@@ -262,6 +264,10 @@ void main() {
       expect(l10n.tooltipUnpin, 'Unpin from top');
       expect(l10n.tooltipFullFetchedBadge, 'All posts fetched');
       expect(
+        l10n.tooltipFullClassifiedBadge,
+        'All posts fetched & classified',
+      );
+      expect(
         l10n.tooltipStatusPinned,
         'Pinned (tap to unfavorite, long-press to unpin)',
       );
@@ -282,6 +288,10 @@ void main() {
       expect(l10n.skipExistingLabel, 'Skip Existing');
       expect(l10n.fromScratchLabel, 'From Scratch');
       expect(l10n.fetchAllLabel, 'Fetch All');
+      expect(
+        l10n.fetchAllDisabledTooltip,
+        'Disabled (already fetched & classified)',
+      );
       expect(
         l10n.fetchAllHint,
         'Fetch all posts from the first post (keeps saved Gist posts)',

@@ -10,6 +10,7 @@ void main() {
     required void Function(
       ({int count, bool stopOnExisting, bool fromScratch, bool fetchAll})?,
     ) onResult,
+    bool disableFetchAll = false,
   }) {
     return MaterialApp(
       locale: locale,
@@ -24,7 +25,10 @@ void main() {
         body: Builder(
           builder: (context) => ElevatedButton(
             onPressed: () async {
-              final res = await AppendConfigDialog.show(context);
+              final res = await AppendConfigDialog.show(
+                context,
+                disableFetchAll: disableFetchAll,
+              );
               onResult(res);
             },
             child: const Text('Open'),
@@ -188,5 +192,50 @@ void main() {
       expect(result!.fromScratch, isFalse);
       expect(result!.fetchAll, isTrue);
     });
+
+    testWidgets(
+      'disableFetchAll=true grays out Fetch All segment, shows disabled tooltip, and ignores tap',
+      (tester) async {
+        ({int count, bool stopOnExisting, bool fromScratch, bool fetchAll})?
+            result;
+
+        await tester.pumpWidget(
+          buildTestableWidget(
+            locale: const Locale('ja'),
+            disableFetchAll: true,
+            onResult: (res) => result = res,
+          ),
+        );
+        await tester.tap(find.text('Open'));
+        await tester.pumpAndSettle();
+
+        final segButton = tester.widget<SegmentedButton<AppendFetchMode>>(
+          find.byType(SegmentedButton<AppendFetchMode>),
+        );
+        final fetchAllSegment = segButton.segments.firstWhere(
+          (s) => s.value == AppendFetchMode.fetchAll,
+        );
+        expect(fetchAllSegment.enabled, isFalse);
+        expect(find.byTooltip('全件取得・分類済みのため選択不可'), findsOneWidget);
+
+        // 無効化された ∞ アイコンをタップしても選択されず件数入力も有効のまま
+        await tester.tap(find.byIcon(Icons.all_inclusive));
+        await tester.pumpAndSettle();
+
+        final textField = tester.widget<TextField>(find.byType(TextField));
+        expect(textField.enabled, isTrue);
+        expect(
+          find.text('初回ポストまで全件取得（既存のGistデータは保持）'),
+          findsNothing,
+        );
+
+        await tester.tap(find.text('実行'));
+        await tester.pumpAndSettle();
+
+        expect(result, isNotNull);
+        expect(result!.fetchAll, isFalse);
+        expect(result!.stopOnExisting, isTrue);
+      },
+    );
   });
 }

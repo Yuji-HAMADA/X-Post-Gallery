@@ -175,6 +175,7 @@ void main() {
           items: const [],
           userGists: const {
             'verified_user': 'gist_v',
+            'fetched_only_user': 'gist_f',
             'plain_user': 'gist_p',
           },
           userGistEntries: {
@@ -182,6 +183,11 @@ void main() {
               gistId: 'gist_v',
               isFullFetched: true,
               isFullClassified: true,
+            ),
+            'fetched_only_user': UserGistEntry(
+              gistId: 'gist_f',
+              isFullFetched: true,
+              isFullClassified: false,
             ),
             'plain_user': UserGistEntry(
               gistId: 'gist_p',
@@ -221,7 +227,7 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      // 1. 全件取得済みアカウント: 緑の verified バッジが排他ステータスボタンの左側に表示される
+      // 1. 全件取得＋分類済みアカウント: 緑の verified バッジが排他ステータスボタンの左側に表示される
       await pumpForUser('verified_user', 'gist_v');
       final badgeFinder = find.byKey(
         const ValueKey('account_full_fetched_badge_verified_user'),
@@ -240,6 +246,22 @@ void main() {
       );
       expect(badgeIcon.icon, Icons.verified);
       expect(badgeIcon.color, Colors.greenAccent);
+      expect(find.byTooltip('全件取得・分類済み'), findsOneWidget);
+
+      // isFullClassified=true のため Fetch Settings の ∞ アイコンはグレーアウト（無効）
+      await tester.tap(find.byIcon(Icons.menu));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('画像取得'));
+      await tester.pumpAndSettle();
+      final classifiedSeg = tester.widget<SegmentedButton<dynamic>>(
+        find.byWidgetPredicate((w) => w is SegmentedButton),
+      );
+      expect(
+        classifiedSeg.segments.last.enabled,
+        isFalse,
+      );
+      await tester.tap(find.text('キャンセル'));
+      await tester.pumpAndSettle();
 
       // 初期状態（非お気に入り）: favorite_border で、独立した push_pin_outlined ボタンは AppBar にない
       expect(find.byIcon(Icons.push_pin_outlined), findsNothing);
@@ -285,7 +307,34 @@ void main() {
       expect(vm.isPinned('verified_user'), isTrue);
       expect(currentStatusIcon().icon, Icons.push_pin);
 
-      // 2. 未取得完了アカウント: verified バッジは非表示
+      // 2. 全件取得のみ（未分類）アカウント: オレンジの verified バッジ＆Fetch Settings の ∞ は有効
+      await pumpForUser('fetched_only_user', 'gist_f');
+      final fetchedBadgeFinder = find.byKey(
+        const ValueKey('account_full_fetched_badge_fetched_only_user'),
+      );
+      expect(fetchedBadgeFinder, findsOneWidget);
+      final fetchedBadgeIcon = tester.widget<Icon>(
+        find.descendant(of: fetchedBadgeFinder, matching: find.byType(Icon)),
+      );
+      expect(fetchedBadgeIcon.icon, Icons.verified);
+      expect(fetchedBadgeIcon.color, Colors.orangeAccent);
+      expect(find.byTooltip('全件取得済み'), findsOneWidget);
+
+      await tester.tap(find.byIcon(Icons.menu));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('画像取得'));
+      await tester.pumpAndSettle();
+      final fetchedOnlySeg = tester.widget<SegmentedButton<dynamic>>(
+        find.byWidgetPredicate((w) => w is SegmentedButton),
+      );
+      expect(
+        fetchedOnlySeg.segments.last.enabled,
+        isTrue,
+      );
+      await tester.tap(find.text('キャンセル'));
+      await tester.pumpAndSettle();
+
+      // 3. 未取得完了アカウント: verified バッジは非表示
       await pumpForUser('plain_user', 'gist_p');
       expect(
         find.byKey(const ValueKey('account_full_fetched_badge_plain_user')),

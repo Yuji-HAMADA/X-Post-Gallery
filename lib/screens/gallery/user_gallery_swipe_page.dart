@@ -408,7 +408,9 @@ class _UserGallerySwipePageState extends State<UserGallerySwipePage> {
                 Builder(
                   builder: (context) {
                     final entry = vm.getUserGistEntry(username);
-                    final isFullFetched = entry?.isFullFetched ?? false;
+                    final isFullClassified = entry?.isFullClassified ?? false;
+                    final isFullFetched =
+                        (entry?.isFullFetched ?? false) || isFullClassified;
                     final isFav = vm.isFavorite(username);
                     // UserCard と統一: ピン留めはお気に入りアカウントのみ排他表示
                     final isPinned = isFav && vm.isPinned(username);
@@ -417,7 +419,9 @@ class _UserGallerySwipePageState extends State<UserGallerySwipePage> {
                       children: [
                         if (isFullFetched)
                           Tooltip(
-                            message: l10n.tooltipFullFetchedBadge,
+                            message: isFullClassified
+                                ? l10n.tooltipFullClassifiedBadge
+                                : l10n.tooltipFullFetchedBadge,
                             triggerMode: TooltipTriggerMode.tap,
                             child: Padding(
                               key: ValueKey('account_full_fetched_badge_$username'),
@@ -425,9 +429,11 @@ class _UserGallerySwipePageState extends State<UserGallerySwipePage> {
                                 horizontal: 6,
                                 vertical: 8,
                               ),
-                              child: const Icon(
+                              child: Icon(
                                 Icons.verified,
-                                color: Colors.greenAccent,
+                                color: isFullClassified
+                                    ? Colors.greenAccent
+                                    : Colors.orangeAccent,
                                 size: 20,
                               ),
                             ),

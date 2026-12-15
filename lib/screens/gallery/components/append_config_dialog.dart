@@ -17,14 +17,19 @@ enum AppendFetchMode {
 /// 追加設定ダイアログ（件数 + モード選択）
 /// gallery_page.dart / user_gallery_swipe_page.dart 共通
 class AppendConfigDialog extends StatefulWidget {
-  const AppendConfigDialog({super.key});
+  /// true の場合、全件取得（∞）セグメントをグレーアウトして選択不可にする
+  final bool disableFetchAll;
+
+  const AppendConfigDialog({super.key, this.disableFetchAll = false});
 
   /// 設定を返す（キャンセル時はnull）
   static Future<
     ({int count, bool stopOnExisting, bool fromScratch, bool fetchAll})?
   >
-  show(BuildContext context) =>
-      showDialog(context: context, builder: (_) => const AppendConfigDialog());
+  show(BuildContext context, {bool disableFetchAll = false}) => showDialog(
+    context: context,
+    builder: (_) => AppendConfigDialog(disableFetchAll: disableFetchAll),
+  );
 
   @override
   State<AppendConfigDialog> createState() => _AppendConfigDialogState();
@@ -82,12 +87,18 @@ class _AppendConfigDialogState extends State<AppendConfigDialog> {
               ),
               ButtonSegment(
                 value: AppendFetchMode.fetchAll,
+                enabled: !widget.disableFetchAll,
                 icon: const Icon(Icons.all_inclusive),
-                tooltip: l10n.fetchAllLabel,
+                tooltip: widget.disableFetchAll
+                    ? l10n.fetchAllDisabledTooltip
+                    : l10n.fetchAllLabel,
               ),
             ],
             selected: {_mode},
-            onSelectionChanged: (s) => setState(() => _mode = s.first),
+            onSelectionChanged: (s) {
+              if (widget.disableFetchAll && s.first.isFetchAll) return;
+              setState(() => _mode = s.first);
+            },
           ),
           if (isFetchAll) ...[
             const SizedBox(height: 12),

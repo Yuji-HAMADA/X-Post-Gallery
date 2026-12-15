@@ -74,6 +74,7 @@ class UserCardsGrid extends StatelessWidget {
           isPinned: isPinned,
           isFollowing: vm.isFollowing(username),
           isFullFetched: userEntry?.isFullFetched ?? false,
+          isFullClassified: userEntry?.isFullClassified ?? false,
           mediaCount: userEntry?.mediaCount,
           columnCount: columnCount,
           hasVideo: hasVideo,
@@ -94,6 +95,7 @@ class UserCard extends StatelessWidget {
   final bool isPinned;
   final bool isFollowing;
   final bool isFullFetched;
+  final bool isFullClassified;
   final int? mediaCount;
   final int? columnCount;
   final bool? hasVideo;
@@ -109,6 +111,7 @@ class UserCard extends StatelessWidget {
     this.isPinned = false,
     this.isFollowing = false,
     this.isFullFetched = false,
+    this.isFullClassified = false,
     this.mediaCount,
     this.columnCount,
     this.hasVideo,
@@ -152,8 +155,8 @@ class UserCard extends StatelessWidget {
                         child: Icon(Icons.broken_image, color: Colors.grey),
                       )),
           ),
-          // 左上: 全件取得済みバッジ（full_fetched=true のアカウントのみ表示）
-          if (isFullFetched)
+          // 左上: 全件取得・分類済みバッジ（isFullClassified=緑 / isFullFetchedのみ=オレンジ）
+          if (isFullFetched || isFullClassified)
             Positioned(
               top: 2,
               left: 2,
@@ -164,9 +167,11 @@ class UserCard extends StatelessWidget {
                   color: Colors.black38,
                   shape: BoxShape.circle,
                 ),
-                child: const Icon(
+                child: Icon(
                   Icons.verified,
-                  color: Colors.greenAccent,
+                  color: isFullClassified
+                      ? Colors.greenAccent
+                      : Colors.orangeAccent,
                   size: 16,
                 ),
               ),

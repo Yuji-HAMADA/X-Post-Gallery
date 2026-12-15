@@ -837,14 +837,18 @@ class _GalleryPageState extends State<GalleryPage> {
                   final u = widget.userGistUsername!;
                   final isFav = vm.isFavorite(u);
                   final isPinned = isFav && vm.isPinned(u);
+                  final entry = vm.getUserGistEntry(u);
+                  final isFullClassified = entry?.isFullClassified ?? false;
                   final isFullFetched =
-                      vm.getUserGistEntry(u)?.isFullFetched ?? false;
+                      (entry?.isFullFetched ?? false) || isFullClassified;
                   return Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       if (isFullFetched)
                         Tooltip(
-                          message: l10n.tooltipFullFetchedBadge,
+                          message: isFullClassified
+                              ? l10n.tooltipFullClassifiedBadge
+                              : l10n.tooltipFullFetchedBadge,
                           triggerMode: TooltipTriggerMode.tap,
                           child: Padding(
                             key: ValueKey('account_full_fetched_badge_$u'),
@@ -852,9 +856,11 @@ class _GalleryPageState extends State<GalleryPage> {
                               horizontal: 6,
                               vertical: 8,
                             ),
-                            child: const Icon(
+                            child: Icon(
                               Icons.verified,
-                              color: Colors.greenAccent,
+                              color: isFullClassified
+                                  ? Colors.greenAccent
+                                  : Colors.orangeAccent,
                               size: 20,
                             ),
                           ),

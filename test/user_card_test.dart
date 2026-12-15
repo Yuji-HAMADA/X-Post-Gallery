@@ -184,9 +184,38 @@ void main() {
       expect(leftBadge, findsOneWidget);
       expect(rightBadge, findsOneWidget);
       expect(find.byIcon(Icons.verified), findsOneWidget);
+      // isFullFetched のみ（isFullClassified=false）はオレンジ色であること
+      final fetchedOnlyIcon = tester.widget<Icon>(find.byIcon(Icons.verified));
+      expect(fetchedOnlyIcon.color, Colors.orangeAccent);
       expect(find.byIcon(Icons.push_pin), findsOneWidget);
       expect(find.byIcon(Icons.favorite), findsNothing);
       expect(find.byIcon(Icons.favorite_border), findsNothing);
+
+      // パターン1b: isFullClassified=true の場合は緑色で表示されること
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 150,
+                height: 150,
+                child: UserCard(
+                  username: 'alice',
+                  thumbItem: dummyThumb,
+                  isFavorite: true,
+                  isPinned: true,
+                  isFullFetched: true,
+                  isFullClassified: true,
+                  onTap: () {},
+                  onFavoriteTap: () => favTapCount++,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final classifiedIcon = tester.widget<Icon>(find.byIcon(Icons.verified));
+      expect(classifiedIcon.color, Colors.greenAccent);
 
       // 左上バッジが右上バッジより左に配置されていること
       expect(

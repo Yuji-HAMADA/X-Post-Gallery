@@ -284,7 +284,12 @@ Future<bool> queueUserWithConfigDialog(
   final vm = context.read<GalleryViewModel>();
   if (!vm.currentSource.supportsUserFetch) return false;
 
-  final result = await AppendConfigDialog.show(context);
+  final isFullClassified =
+      vm.getUserGistEntry(username)?.isFullClassified ?? false;
+  final result = await AppendConfigDialog.show(
+    context,
+    disableFetchAll: isFullClassified,
+  );
   if (result == null || !context.mounted) return false;
 
   final l10n = AppLocalizations.of(context);
