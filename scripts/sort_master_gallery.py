@@ -21,7 +21,6 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 from append_to_gist import (
-    USER_PATTERN,
     build_master_thumbnail_entry,
     check_user_has_video,
     extract_username,
@@ -29,12 +28,8 @@ from append_to_gist import (
     get_master_asset_path_for_platform,
     get_tweet_sort_key,
     get_user_tweets,
-    has_media,
-    is_instagram_tweet,
     is_non_x_tweet,
-    is_tiktok_tweet,
     select_latest_thumbnail_tweet,
-    select_pinned_or_latest_thumbnail_tweet,
     snowflake_to_jst_str,
 )
 

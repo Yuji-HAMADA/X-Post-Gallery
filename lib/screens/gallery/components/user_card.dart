@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../../models/tweet_item.dart';
 import '../../../viewmodels/gallery_viewmodel.dart';
+import 'account_status_actions.dart';
 import 'aspect_ratio_grid_view.dart';
 import 'thumbnail_video_player.dart';
 
@@ -169,9 +170,9 @@ class UserCard extends StatelessWidget {
                 ),
                 child: Icon(
                   Icons.verified,
-                  color: isFullClassified
-                      ? Colors.greenAccent
-                      : Colors.orangeAccent,
+                  color: fullFetchedBadgeColor(
+                    isFullClassified: isFullClassified,
+                  ),
                   size: 16,
                 ),
               ),

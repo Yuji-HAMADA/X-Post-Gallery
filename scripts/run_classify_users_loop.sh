@@ -141,33 +141,8 @@ trap 'echo -e "\n🛑 Classification loop interrupted (cache preserved at data/c
 
 while true; do
   BATCH=$((BATCH + 1))
-  NOW_TS=$(date +%s)
-
-  # 62分ウィンドウが既に経過していればカウンタをリセット
-  if [ "$WINDOW_START_TS" -gt 0 ] && [ $(( NOW_TS - WINDOW_START_TS )) -ge "$WINDOW_SECONDS" ]; then
-    WINDOW_START_TS=0
-    WINDOW_UPDATED=0
-  fi
-
-  REMAINING_BUDGET=$(( MAX_CHILD_GISTS - WINDOW_UPDATED ))
-  if [ "$REMAINING_BUDGET" -le 0 ]; then
-    SLEEP_SEC=$(( WINDOW_START_TS + WINDOW_SECONDS - NOW_TS ))
-    [ "$SLEEP_SEC" -lt 10 ] && SLEEP_SEC=10
-    echo "⏳ Reached hourly Gist-edit budget (${WINDOW_UPDATED}/${MAX_CHILD_GISTS}). Sleeping ${SLEEP_SEC}s (~$((SLEEP_SEC / 60))m) until window resets..."
-    sleep "$SLEEP_SEC"
-    WINDOW_START_TS=0
-    WINDOW_UPDATED=0
-    REMAINING_BUDGET="$MAX_CHILD_GISTS"
-  fi
-
-  read -r REM RESET < <(gh api rate_limit --jq '.resources.core | "\(.remaining) \(.reset)"' | tr -d '\r')
-  echo "📊 [Batch #$BATCH | $(date '+%Y-%m-%d %H:%M:%S')] GitHub API remaining: $REM | Hourly Gist budget: ${REMAINING_BUDGET}/${MAX_CHILD_GISTS}"
-  if [ "$REM" -lt "$MIN_API_REMAINING" ]; then
-    WAIT=$(( RESET - $(date +%s) + 15 ))
-    [ "$WAIT" -lt 60 ] && WAIT=60
-    echo "⏳ Core rate limit low ($REM). Sleeping ${WAIT}s until reset..."
-    sleep "$WAIT"
-  fi
+  wait_github_gist_budget
+  wait_github_core_rate_limit "$BATCH"
 
   EXTRA_ARGS=()
   if [ "$SKIP_REFETCH" = "1" ]; then

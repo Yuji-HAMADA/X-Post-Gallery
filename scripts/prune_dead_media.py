@@ -39,7 +39,6 @@ from append_to_gist import (
     write_master_gist_safely,
 )
 from gist_media_utils import (
-    CATEGORIES,
     compute_account_category_metadata,
     create_http_session,
     fetch_favorites_json,

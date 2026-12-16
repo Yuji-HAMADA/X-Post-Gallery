@@ -16,20 +16,15 @@ import io
 import json
 import os
 import queue
-import re
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-from pathlib import Path
-from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 import numpy as np
 import onnxruntime as ort
 from PIL import Image
-import requests
-from requests.adapters import HTTPAdapter
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
@@ -46,8 +41,6 @@ from append_to_gist import (
 )
 from gist_media_utils import (
     CATEGORIES,
-    MIN_ACCOUNT_CAT_COUNT,
-    MIN_ACCOUNT_CAT_RATIO,
     compute_account_category_metadata,
     create_http_session,
     fetch_favorites_json,
@@ -535,30 +528,9 @@ def apply_categories_to_gists(
     fresh_filename, fresh_master = fetch_gist_data(master_gist_id)
     initial_user_gists = dict(fresh_master.get("user_gists", {}))
     ug = fresh_master.get("user_gists", {})
-    master_changed = False
-    touched_master_users = set()
-    for username, (cats, cat_thumbs) in user_meta_map.items():
-        canon, entry = find_user_gist_entry(ug, username)
-        if not canon or entry is None:
-            continue
-        if isinstance(entry, dict):
-            if entry.get("cats") != cats or entry.get("cat_thumbs") != cat_thumbs:
-                updated = dict(entry)
-                updated["cats"] = cats
-                if cat_thumbs:
-                    updated["cat_thumbs"] = cat_thumbs
-                else:
-                    updated.pop("cat_thumbs", None)
-                ug[canon] = updated
-                master_changed = True
-                touched_master_users.add(canon)
-        else:
-            new_entry = {"gist_id": str(entry), "priority_updated_at": 0, "cats": cats}
-            if cat_thumbs:
-                new_entry["cat_thumbs"] = cat_thumbs
-            ug[canon] = new_entry
-            master_changed = True
-            touched_master_users.add(canon)
+    master_changed, touched_master_users = _apply_user_meta_to_master_user_gists(
+        ug, user_meta_map
+    )
 
     if master_changed:
         ok, err = validate_master_gist_update(initial_user_gists, fresh_master, platform=platform)
@@ -713,6 +685,178 @@ def run_classification_pipeline(
     return failed_downloads
 
 
+def fetch_child_gists_parallel(unique_gids, *, fetch_gist_fn=None, max_workers=6):
+    """
+    [JA] 一意な子 Gist ID 群を並列取得し {gid: {"filename": fn, "data": data}} を返す。
+    [EN] Fetches unique child Gists in parallel and returns a {gid: {filename, data}} cache.
+    """
+    _fetch = fetch_gist_fn or fetch_gist_data
+    print(f"📥 Fetching {len(unique_gids)} unique child Gist(s)...")
+    gist_cache = {}
+    with ThreadPoolExecutor(max_workers=max_workers) as ex:
+        futs = {ex.submit(_fetch, gid): gid for gid in unique_gids}
+        done = 0
+        for fut in as_completed(futs):
+            gid = futs[fut]
+            done += 1
+            try:
+                fn, data = fut.result()
+                gist_cache[gid] = {"filename": fn, "data": data}
+            except Exception as e:
+                print(f"⚠️ Failed fetching child Gist {gid}: {e}", file=sys.stderr)
+            if done % 25 == 0 or done == len(unique_gids):
+                print(f"  [{done}/{len(unique_gids)}] child Gists fetched.")
+    return gist_cache
+
+
+def filter_active_user_tweets(child_data, username):
+    """
+    [JA] 子 Gist から指定ユーザーの投稿一覧を取得し、deleted_ids に含まれる削除済み投稿を除外して返す。
+    [EN] Returns a user's tweets from child_data excluding any IDs listed in deleted_ids.
+    """
+    raw_tweets = get_user_tweets(child_data, username)
+    deleted_ids_set = {str(x) for x in (child_data.get("deleted_ids") or []) if x}
+    if not deleted_ids_set:
+        return list(raw_tweets)
+    return [
+        t
+        for t in raw_tweets
+        if str(t.get("id_str") or t.get("id") or "") not in deleted_ids_set
+    ]
+
+
+def _apply_user_meta_to_master_user_gists(ug, user_meta_map):
+    """
+    [JA] Master Gist の user_gists 辞書へ cats / cat_thumbs をインプレース反映し、
+         (変更有無, 更新対象ユーザー集合) を返す。
+    """
+    master_changed = False
+    touched_users = set()
+    for username, (cats, cat_thumbs) in user_meta_map.items():
+        canon, entry = find_user_gist_entry(ug, username)
+        if not canon or entry is None:
+            continue
+        if isinstance(entry, dict):
+            if entry.get("cats") != cats or entry.get("cat_thumbs") != cat_thumbs:
+                updated = dict(entry)
+                updated["cats"] = cats
+                if cat_thumbs:
+                    updated["cat_thumbs"] = cat_thumbs
+                else:
+                    updated.pop("cat_thumbs", None)
+                ug[canon] = updated
+                master_changed = True
+                touched_users.add(canon)
+        else:
+            new_entry = {"gist_id": str(entry), "priority_updated_at": 0, "cats": cats}
+            if cat_thumbs:
+                new_entry["cat_thumbs"] = cat_thumbs
+            ug[canon] = new_entry
+            master_changed = True
+            touched_users.add(canon)
+    return master_changed, touched_users
+
+
+def apply_classification_and_prune_to_tweets(
+    tweets,
+    post_results,
+    *,
+    target_id_set=None,
+    force=False,
+):
+    """
+    [JA] 1アカウント分の投稿一覧へ分類結果 (post_results) を適用し、
+         'other' 判定ポストを除外した結果を返す（残存 0 件になる場合は空回避のため全件保持）。
+         - target_id_set=None の場合は全投稿を対象
+         - target_id_set が指定された場合は該当 ID のみを分類・削除対象とする
+    [EN] Applies classification results to a user's tweet list and prunes 'other' posts
+         (preserving all posts if pruning would leave 0 posts).
+    """
+    if not tweets:
+        return {
+            "kept_tweets": [],
+            "pruned_ids": [],
+            "classified_count": 0,
+            "cats": [],
+            "cat_thumbs": {},
+            "kept_all_to_avoid_empty": False,
+            "changed": False,
+            "modified": False,
+        }
+
+    candidate_kept = []
+    candidate_pruned_ids = []
+    all_tagged = []
+    post_results_kept = {}
+    post_results_all = {}
+    classified_count = 0
+    changed = False
+
+    for t in tweets:
+        if not isinstance(t, dict):
+            candidate_kept.append(t)
+            all_tagged.append(t)
+            continue
+        tid = str(t.get("id_str") or t.get("id") or "")
+        in_scope = (target_id_set is None) or (tid in target_id_set)
+        res_entry = post_results.get(tid) if tid else None
+        res_cat = res_entry.get("cat") if isinstance(res_entry, dict) else None
+        existing_cat = t.get("cat") if (not force and t.get("cat") in CATEGORIES) else None
+        cat = res_cat if res_cat in CATEGORIES else existing_cat
+        res_obj = (
+            res_entry
+            if (isinstance(res_entry, dict) and res_entry.get("cat") in CATEGORIES)
+            else ({"cat": cat} if cat else None)
+        )
+
+        nt = dict(t)
+        if in_scope and cat in CATEGORIES:
+            classified_count += 1
+            if nt.get("cat") != cat:
+                nt["cat"] = cat
+                changed = True
+
+        all_tagged.append(nt)
+        if tid and res_obj:
+            post_results_all[tid] = res_obj
+
+        if in_scope and cat == "other":
+            if tid:
+                candidate_pruned_ids.append(tid)
+            changed = True
+            continue
+
+        candidate_kept.append(nt)
+        if tid and res_obj:
+            post_results_kept[tid] = res_obj
+
+    if candidate_pruned_ids and len(candidate_kept) == 0:
+        cats, cat_thumbs = compute_account_category_metadata(all_tagged, post_results_all)
+        return {
+            "kept_tweets": all_tagged,
+            "pruned_ids": [],
+            "classified_count": classified_count,
+            "cats": cats,
+            "cat_thumbs": cat_thumbs,
+            "kept_all_to_avoid_empty": True,
+            "changed": changed,
+            "modified": changed,
+        }
+
+    cats, cat_thumbs = compute_account_category_metadata(candidate_kept, post_results_kept)
+    any_change = changed or bool(candidate_pruned_ids)
+    return {
+        "kept_tweets": candidate_kept,
+        "pruned_ids": candidate_pruned_ids,
+        "classified_count": classified_count,
+        "cats": cats,
+        "cat_thumbs": cat_thumbs,
+        "kept_all_to_avoid_empty": False,
+        "changed": any_change,
+        "modified": any_change,
+    }
+
+
 def classify_and_prune_user_tweets(
     tweets,
     *,
@@ -789,66 +933,12 @@ def classify_and_prune_user_tweets(
             log_every=200,
         )
 
-    candidate_kept = []
-    candidate_pruned_ids = []
-    all_tagged = []
-    post_results_kept = {}
-    post_results_all = {}
-    classified_count = 0
-    modified = False
-
-    for t in tweets:
-        tid = str(t.get("id_str") or t.get("id") or "")
-        in_scope = (target_id_set is None) or (tid in target_id_set)
-        cached_entry = cache.get(tid) if tid else None
-        cached_cat = cached_entry.get("cat") if isinstance(cached_entry, dict) else None
-        cat = cached_cat if cached_cat in CATEGORIES else (t.get("cat") if t.get("cat") in CATEGORIES else None)
-
-        res_obj = cached_entry if (isinstance(cached_entry, dict) and cached_entry.get("cat") in CATEGORIES) else ({"cat": cat} if cat else None)
-
-        nt = dict(t)
-        if in_scope and cat in CATEGORIES:
-            classified_count += 1
-            if nt.get("cat") != cat:
-                nt["cat"] = cat
-                modified = True
-
-        all_tagged.append(nt)
-        if tid and res_obj:
-            post_results_all[tid] = res_obj
-
-        if in_scope and cat == "other":
-            if tid:
-                candidate_pruned_ids.append(tid)
-            modified = True
-            continue
-
-        candidate_kept.append(nt)
-        if tid and res_obj:
-            post_results_kept[tid] = res_obj
-
-    if candidate_pruned_ids and len(candidate_kept) == 0:
-        cats, cat_thumbs = compute_account_category_metadata(all_tagged, post_results_all)
-        return {
-            "kept_tweets": all_tagged,
-            "pruned_ids": [],
-            "classified_count": classified_count,
-            "cats": cats,
-            "cat_thumbs": cat_thumbs,
-            "kept_all_to_avoid_empty": True,
-            "modified": modified,
-        }
-
-    cats, cat_thumbs = compute_account_category_metadata(candidate_kept, post_results_kept)
-    return {
-        "kept_tweets": candidate_kept,
-        "pruned_ids": candidate_pruned_ids,
-        "classified_count": classified_count,
-        "cats": cats,
-        "cat_thumbs": cat_thumbs,
-        "kept_all_to_avoid_empty": False,
-        "modified": modified or bool(candidate_pruned_ids),
-    }
+    return apply_classification_and_prune_to_tweets(
+        tweets,
+        cache,
+        target_id_set=target_id_set,
+        force=False,
+    )
 
 
 def parse_args():
@@ -905,21 +995,7 @@ def main():
     print(f"📋 Target accounts: {len(targets)} (remaining in scope: {total_remaining})")
 
     unique_gids = list(dict.fromkeys(gid for _, gid in targets))
-    print(f"📥 Fetching {len(unique_gids)} unique child Gist(s)...")
-    gist_cache = {}
-    with ThreadPoolExecutor(max_workers=6) as ex:
-        futs = {ex.submit(fetch_gist_data, gid): gid for gid in unique_gids}
-        done = 0
-        for fut in as_completed(futs):
-            gid = futs[fut]
-            done += 1
-            try:
-                fn, data = fut.result()
-                gist_cache[gid] = {"filename": fn, "data": data}
-            except Exception as e:
-                print(f"⚠️ Failed fetching child Gist {gid}: {e}", file=sys.stderr)
-            if done % 25 == 0 or done == len(unique_gids):
-                print(f"  [{done}/{len(unique_gids)}] child Gists fetched.")
+    gist_cache = fetch_child_gists_parallel(unique_gids, fetch_gist_fn=fetch_gist_data)
 
     # 分類対象ポストの収集（均等サンプリング対応）
     work_items = []  # (username, post_id, media_url)
@@ -964,30 +1040,9 @@ def main():
         fresh_filename, fresh_master = fetch_gist_data(master_id)
         initial_user_gists = dict(fresh_master.get("user_gists", {}))
         ug = fresh_master.get("user_gists", {})
-        master_changed = False
-        touched_sync_users = set()
-        for username, (cats, cat_thumbs) in user_meta_map.items():
-            canon, entry = find_user_gist_entry(ug, username)
-            if not canon or entry is None:
-                continue
-            if isinstance(entry, dict):
-                if entry.get("cats") != cats or entry.get("cat_thumbs") != cat_thumbs:
-                    updated = dict(entry)
-                    updated["cats"] = cats
-                    if cat_thumbs:
-                        updated["cat_thumbs"] = cat_thumbs
-                    else:
-                        updated.pop("cat_thumbs", None)
-                    ug[canon] = updated
-                    master_changed = True
-                    touched_sync_users.add(canon)
-            else:
-                new_entry = {"gist_id": str(entry), "priority_updated_at": 0, "cats": cats}
-                if cat_thumbs:
-                    new_entry["cat_thumbs"] = cat_thumbs
-                ug[canon] = new_entry
-                master_changed = True
-                touched_sync_users.add(canon)
+        master_changed, touched_sync_users = _apply_user_meta_to_master_user_gists(
+            ug, user_meta_map
+        )
         print(f"📋 Computed category metadata for {len(user_meta_map)} account(s).")
         if not args.apply:
             print("🔍 Dry-run mode: pass --apply with --sync-master-only to write Master Gist.")

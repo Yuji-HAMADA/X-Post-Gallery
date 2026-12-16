@@ -21,7 +21,6 @@ import argparse
 import os
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
@@ -46,9 +45,11 @@ from append_to_gist import (
 from classify_media import (
     CATEGORIES,
     Siglip2OnnxClassifier,
-    compute_account_category_metadata,
+    apply_classification_and_prune_to_tweets,
     create_http_session,
+    fetch_child_gists_parallel,
     fetch_favorites_json,
+    filter_active_user_tweets,
     load_cache,
     load_env_defaults,
     patch_gist_file,
@@ -126,89 +127,6 @@ def resolve_orange_accounts(
 
     candidates.sort()
     return [(username, gid) for _, _, _, username, gid in candidates]
-
-
-def apply_classification_and_prune_to_tweets(tweets, post_results, *, force=False):
-    """
-    [JA] 1アカウント分のツイート一覧へ分類結果 (post_results) を適用し、
-         'other' 判定ポストを除外した結果を返す（全件 other 時は空回避で全件保持）。
-    """
-    if not tweets:
-        return {
-            "kept_tweets": [],
-            "pruned_ids": [],
-            "cats": [],
-            "cat_thumbs": {},
-            "kept_all_to_avoid_empty": False,
-            "changed": False,
-        }
-
-    candidate_kept = []
-    candidate_pruned_ids = []
-    all_tagged = []
-    post_results_kept = {}
-    post_results_all = {}
-    changed = False
-
-    for t in tweets:
-        if not isinstance(t, dict):
-            candidate_kept.append(t)
-            all_tagged.append(t)
-            continue
-        tid = str(t.get("id_str") or t.get("id") or "")
-        res_entry = post_results.get(tid) if tid else None
-        res_cat = (
-            res_entry.get("cat")
-            if isinstance(res_entry, dict)
-            else None
-        )
-        existing_cat = t.get("cat") if (not force and t.get("cat") in CATEGORIES) else None
-        cat = res_cat if res_cat in CATEGORIES else existing_cat
-        res_obj = (
-            res_entry
-            if (isinstance(res_entry, dict) and res_entry.get("cat") in CATEGORIES)
-            else ({"cat": cat} if cat else None)
-        )
-
-        nt = dict(t)
-        if cat in CATEGORIES and nt.get("cat") != cat:
-            nt["cat"] = cat
-            changed = True
-
-        all_tagged.append(nt)
-        if tid and res_obj:
-            post_results_all[tid] = res_obj
-
-        if cat == "other":
-            if tid:
-                candidate_pruned_ids.append(tid)
-            changed = True
-            continue
-
-        candidate_kept.append(nt)
-        if tid and res_obj:
-            post_results_kept[tid] = res_obj
-
-    if candidate_pruned_ids and len(candidate_kept) == 0:
-        cats, cat_thumbs = compute_account_category_metadata(all_tagged, post_results_all)
-        return {
-            "kept_tweets": all_tagged,
-            "pruned_ids": [],
-            "cats": cats,
-            "cat_thumbs": cat_thumbs,
-            "kept_all_to_avoid_empty": True,
-            "changed": changed,
-        }
-
-    cats, cat_thumbs = compute_account_category_metadata(candidate_kept, post_results_kept)
-    return {
-        "kept_tweets": candidate_kept,
-        "pruned_ids": candidate_pruned_ids,
-        "cats": cats,
-        "cat_thumbs": cat_thumbs,
-        "kept_all_to_avoid_empty": False,
-        "changed": changed or bool(candidate_pruned_ids),
-    }
 
 
 def _set_user_tweets_in_child_data(child_data, username, kept_tweets, extra_deleted_ids):
@@ -302,12 +220,7 @@ def apply_orange_to_green_updates(
 
             for username in usernames:
                 raw_tweets = get_user_tweets(fresh_data, username)
-                deleted_ids_set = {str(x) for x in (fresh_data.get("deleted_ids") or []) if x}
-                tweets = (
-                    [t for t in raw_tweets if str(t.get("id_str") or t.get("id") or "") not in deleted_ids_set]
-                    if deleted_ids_set
-                    else list(raw_tweets)
-                )
+                tweets = filter_active_user_tweets(fresh_data, username)
                 if not tweets:
                     continue
 
@@ -582,21 +495,7 @@ def main(argv=None):
         return
 
     unique_gids = list(dict.fromkeys(gid for _, gid in targets))
-    print(f"📥 Fetching {len(unique_gids)} unique child Gist(s)...")
-    gist_cache = {}
-    with ThreadPoolExecutor(max_workers=6) as ex:
-        futs = {ex.submit(fetch_gist_data, gid): gid for gid in unique_gids}
-        done = 0
-        for fut in as_completed(futs):
-            gid = futs[fut]
-            done += 1
-            try:
-                fn, data = fut.result()
-                gist_cache[gid] = {"filename": fn, "data": data}
-            except Exception as e:
-                print(f"⚠️ Failed fetching child Gist {gid}: {e}", file=sys.stderr)
-            if done % 25 == 0 or done == len(unique_gids):
-                print(f"  [{done}/{len(unique_gids)}] child Gists fetched.")
+    gist_cache = fetch_child_gists_parallel(unique_gids, fetch_gist_fn=fetch_gist_data)
 
     work_items = []
     seen_work_ids = set()
@@ -605,13 +504,7 @@ def main(argv=None):
         ginfo = gist_cache.get(gid)
         if not ginfo:
             continue
-        raw_tweets = get_user_tweets(ginfo["data"], username)
-        deleted_ids_set = {str(x) for x in (ginfo["data"].get("deleted_ids") or []) if x}
-        tweets = (
-            [t for t in raw_tweets if str(t.get("id_str") or t.get("id") or "") not in deleted_ids_set]
-            if deleted_ids_set
-            else raw_tweets
-        )
+        tweets = filter_active_user_tweets(ginfo["data"], username)
         for t in tweets:
             if not isinstance(t, dict):
                 continue
@@ -654,13 +547,7 @@ def main(argv=None):
             ginfo = gist_cache.get(gid)
             if not ginfo:
                 continue
-            raw_tweets = get_user_tweets(ginfo["data"], username)
-            deleted_ids_set = {str(x) for x in (ginfo["data"].get("deleted_ids") or []) if x}
-            tweets = (
-                [t for t in raw_tweets if str(t.get("id_str") or t.get("id") or "") not in deleted_ids_set]
-                if deleted_ids_set
-                else raw_tweets
-            )
+            tweets = filter_active_user_tweets(ginfo["data"], username)
             res = apply_classification_and_prune_to_tweets(tweets, cache, force=args.force)
             kept = len(res["kept_tweets"])
             pruned = len(res["pruned_ids"])

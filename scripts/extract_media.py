@@ -8,7 +8,7 @@ import sys
 import time
 import argparse
 from datetime import datetime, timezone, timedelta
-from urllib.parse import quote, urlsplit, urlunsplit, parse_qs, urlencode
+from urllib.parse import urlsplit, urlunsplit, parse_qs, urlencode
 from playwright.async_api import async_playwright
 
 # 非TTY（リダイレクト・パイプ・サブプロセス）実行時でも進捗ログを即時出力する

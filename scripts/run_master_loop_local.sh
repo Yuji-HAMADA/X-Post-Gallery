@@ -10,6 +10,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$PROJECT_DIR"
 
+source "$SCRIPT_DIR/platform_env.sh"
+
 show_usage() {
   cat <<'EOF'
 Usage: run_master_loop_local.sh [OPTIONS] [EXPAND_TIMELINE_OPTIONS...]
@@ -26,12 +28,8 @@ Master Loop Options:
 All other options (e.g., -n, --num-existing, --scroll-batch-size, --rate-limit-wait,
 --slot, --no-headless) are forwarded to run_expand_timeline_local.sh / run_scheduled_fetch_local.sh.
 EOF
-  local help_py=""
-  if [ -x "$PROJECT_DIR/.venv/bin/python" ]; then
-    help_py="$PROJECT_DIR/.venv/bin/python"
-  elif [ -x "$PROJECT_DIR/venv/bin/python" ]; then
-    help_py="$PROJECT_DIR/venv/bin/python"
-  fi
+  local help_py
+  help_py="$(find_venv_python "$PROJECT_DIR")"
   if [ -n "$help_py" ] && [ -f "$PROJECT_DIR/scripts/expand_timeline_candidates.py" ]; then
     echo ""
     echo "--- expand_timeline_candidates.py options ---"
@@ -194,12 +192,7 @@ while true; do
   done
 
   # 2.5. X フォロー中アカウント一覧の定期自動同期（デフォルト 6 時間ごと、following.json のみ更新）
-  FOLLOW_PY=""
-  if [ -x "$PROJECT_DIR/.venv/bin/python" ]; then
-    FOLLOW_PY="$PROJECT_DIR/.venv/bin/python"
-  elif [ -x "$PROJECT_DIR/venv/bin/python" ]; then
-    FOLLOW_PY="$PROJECT_DIR/venv/bin/python"
-  fi
+  FOLLOW_PY="$(find_venv_python "$PROJECT_DIR")"
   if [[ "${PLATFORM:-x}" == "x" && -n "$FOLLOW_PY" && -f "$SCRIPT_DIR/sync_x_following.py" ]]; then
     set +e
     "$FOLLOW_PY" "$SCRIPT_DIR/sync_x_following.py" --min-interval-hours 6

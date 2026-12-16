@@ -4,25 +4,28 @@
 # X / Instagram / TikTok 共通化用：.env 読み込み・venv Python 解決・PLATFORM 環境変数解決ヘルパー
 # ==============================================================================
 
+# プロジェクト直下の仮想環境 Python 実行ファイルパスを返す（見つからない場合は空文字列・非致命）
+find_venv_python() {
+  local project_dir="$1"
+  if [ -x "$project_dir/.venv/bin/python" ]; then
+    printf '%s\n' "$project_dir/.venv/bin/python"
+  elif [ -x "$project_dir/.venv/Scripts/python.exe" ]; then
+    printf '%s\n' "$project_dir/.venv/Scripts/python.exe"
+  elif [ -x "$project_dir/venv/bin/python" ]; then
+    printf '%s\n' "$project_dir/venv/bin/python"
+  elif [ -x "$project_dir/venv/Scripts/python.exe" ]; then
+    printf '%s\n' "$project_dir/venv/Scripts/python.exe"
+  fi
+}
+
 # プロジェクト直下の仮想環境 (./.venv 優先、旧 ./venv フォールバック; Linux/macOS の bin/python と Windows の Scripts/python.exe に対応) を有効化して PYTHON_BIN を設定
 resolve_venv_python() {
   local project_dir="$1"
   local py_bin=""
   local activate_script=""
-  if [ -x "$project_dir/.venv/bin/python" ]; then
-    py_bin="$project_dir/.venv/bin/python"
-    activate_script="$project_dir/.venv/bin/activate"
-  elif [ -x "$project_dir/.venv/Scripts/python.exe" ]; then
-    py_bin="$project_dir/.venv/Scripts/python.exe"
-    activate_script="$project_dir/.venv/Scripts/activate"
-  elif [ -x "$project_dir/venv/bin/python" ]; then
-    py_bin="$project_dir/venv/bin/python"
-    activate_script="$project_dir/venv/bin/activate"
-  elif [ -x "$project_dir/venv/Scripts/python.exe" ]; then
-    py_bin="$project_dir/venv/Scripts/python.exe"
-    activate_script="$project_dir/venv/Scripts/activate"
-  fi
+  py_bin="$(find_venv_python "$project_dir")"
   if [ -n "$py_bin" ]; then
+    activate_script="$(dirname "$py_bin")/activate"
     if [ -f "$activate_script" ]; then
       # shellcheck disable=SC1090
       source "$activate_script"
@@ -103,5 +106,40 @@ resolve_platform_env() {
     export PLATFORM_ADAPTIVE_STATE="$project_dir/data/adaptive_skip_state.json"
     export PLATFORM_LOCK_SUFFIX=""
     export PLATFORM_LABEL="X"
+  fi
+}
+
+# GitHub Gist 編集の 1 時間ローリング枠 (WINDOW_START_TS / WINDOW_UPDATED / WINDOW_SECONDS / MAX_CHILD_GISTS) を更新・待機し REMAINING_BUDGET を設定
+wait_github_gist_budget() {
+  local now_ts sleep_sec
+  now_ts=$(date +%s)
+  if [ "$WINDOW_START_TS" -gt 0 ] && [ $(( now_ts - WINDOW_START_TS )) -ge "$WINDOW_SECONDS" ]; then
+    WINDOW_START_TS=0
+    WINDOW_UPDATED=0
+  fi
+
+  REMAINING_BUDGET=$(( MAX_CHILD_GISTS - WINDOW_UPDATED ))
+  if [ "$REMAINING_BUDGET" -le 0 ]; then
+    sleep_sec=$(( WINDOW_START_TS + WINDOW_SECONDS - now_ts ))
+    [ "$sleep_sec" -lt 10 ] && sleep_sec=10
+    echo "⏳ Reached hourly Gist-edit budget (${WINDOW_UPDATED}/${MAX_CHILD_GISTS}). Sleeping ${sleep_sec}s (~$((sleep_sec / 60))m) until window resets..."
+    sleep "$sleep_sec"
+    WINDOW_START_TS=0
+    WINDOW_UPDATED=0
+    REMAINING_BUDGET="$MAX_CHILD_GISTS"
+  fi
+}
+
+# GitHub Core API の残量を確認し MIN_API_REMAINING 未満ならリセット時刻まで待機
+wait_github_core_rate_limit() {
+  local batch_num="$1"
+  local rem reset wait_sec
+  read -r rem reset < <(gh api rate_limit --jq '.resources.core | "\(.remaining) \(.reset)"' | tr -d '\r')
+  echo "📊 [Batch #$batch_num | $(date '+%Y-%m-%d %H:%M:%S')] GitHub API remaining: $rem | Hourly Gist budget: ${REMAINING_BUDGET}/${MAX_CHILD_GISTS}"
+  if [ "$rem" -lt "$MIN_API_REMAINING" ]; then
+    wait_sec=$(( reset - $(date +%s) + 15 ))
+    [ "$wait_sec" -lt 60 ] && wait_sec=60
+    echo "⏳ Core rate limit low ($rem). Sleeping ${wait_sec}s until reset..."
+    sleep "$wait_sec"
   fi
 }

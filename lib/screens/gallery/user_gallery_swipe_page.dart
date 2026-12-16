@@ -4,6 +4,7 @@ import '../../l10n/app_localizations.dart';
 import '../../models/data_source.dart';
 import '../../models/tweet_item.dart';
 import '../../viewmodels/gallery_viewmodel.dart';
+import 'components/account_status_actions.dart';
 import 'components/dialog_helpers.dart';
 import 'components/tweet_grid_view.dart';
 import 'random_gallery_swipe_page.dart';
@@ -405,73 +406,7 @@ class _UserGallerySwipePageState extends State<UserGallerySwipePage> {
                   onPressed: () => _showDeleteConfirmDialog(username),
                 ),
               ] else ...[
-                Builder(
-                  builder: (context) {
-                    final entry = vm.getUserGistEntry(username);
-                    final isFullClassified = entry?.isFullClassified ?? false;
-                    final isFullFetched =
-                        (entry?.isFullFetched ?? false) || isFullClassified;
-                    final isFav = vm.isFavorite(username);
-                    // UserCard と統一: ピン留めはお気に入りアカウントのみ排他表示
-                    final isPinned = isFav && vm.isPinned(username);
-                    return Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (isFullFetched)
-                          Tooltip(
-                            message: isFullClassified
-                                ? l10n.tooltipFullClassifiedBadge
-                                : l10n.tooltipFullFetchedBadge,
-                            triggerMode: TooltipTriggerMode.tap,
-                            child: Padding(
-                              key: ValueKey('account_full_fetched_badge_$username'),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 8,
-                              ),
-                              child: Icon(
-                                Icons.verified,
-                                color: isFullClassified
-                                    ? Colors.greenAccent
-                                    : Colors.orangeAccent,
-                                size: 20,
-                              ),
-                            ),
-                          ),
-                        Tooltip(
-                          message: isPinned
-                              ? l10n.tooltipStatusPinned
-                              : (isFav
-                                  ? l10n.tooltipStatusFavorite
-                                  : l10n.tooltipStatusNotFavorite),
-                          child: InkResponse(
-                            key: ValueKey('account_status_action_$username'),
-                            radius: 20,
-                            onTap: () => vm.toggleFavorite(username),
-                            onLongPress: () => togglePinAccountWithFavorite(
-                              context,
-                              vm,
-                              username,
-                            ),
-                            child: Padding(
-                              padding: const EdgeInsets.all(10),
-                              child: Icon(
-                                isPinned
-                                    ? Icons.push_pin
-                                    : (isFav
-                                        ? Icons.favorite
-                                        : Icons.favorite_border),
-                                color: isPinned
-                                    ? Colors.amber
-                                    : (isFav ? Colors.redAccent : null),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    );
-                  },
-                ),
+                AccountStatusActions(vm: vm, username: username),
                 PopupMenuButton<String>(
                   icon: const Icon(Icons.menu),
                   onSelected: (value) {
