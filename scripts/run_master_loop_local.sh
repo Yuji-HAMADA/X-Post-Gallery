@@ -23,7 +23,12 @@ Master Loop Options:
   --platform <x|instagram|tiktok>
                             Target platform (default: $PLATFORM or x)
   --max-cycles <N>          Stop master loop after N full cycles (0 = unlimited)
-  --classify-and-prune      Classify fetched posts (real/anime/other) and auto-prune 'other' for non-Candidate accounts (Step 1, Slot 0, Slot 1)
+  --classify-and-prune      Classify fetched posts (real/anime/other) and auto-prune 'other' for non-Candidate accounts (Step 0 orange-to-green, Step 1, Slot 0, Slot 1)
+  --orange-max-accounts <N> Max orange-badge accounts promoted in Step 0 per cycle when --classify-and-prune is set (default: 40)
+  --orange-max-child-gists <N>
+                            Max child Gist PATCHes in Step 0 per cycle (default: 30; 0 = skip Step 0)
+  --orange-apply-delay <SEC>
+                            Delay seconds between child Gist PATCHes in Step 0 (default: 3.0)
 
 All other options (e.g., -n, --num-existing, --scroll-batch-size, --rate-limit-wait,
 --slot, --no-headless) are forwarded to run_expand_timeline_local.sh / run_scheduled_fetch_local.sh.
@@ -41,6 +46,10 @@ EOF
 PASS_ARGS=()
 SCHEDULED_EXTRA_ARGS=()
 MAX_CYCLES=0
+CLASSIFY_AND_PRUNE=0
+ORANGE_PROMOTE_MAX_ACCOUNTS="${ORANGE_PROMOTE_MAX_ACCOUNTS:-40}"
+ORANGE_PROMOTE_MAX_CHILD_GISTS="${ORANGE_PROMOTE_MAX_CHILD_GISTS:-30}"
+ORANGE_PROMOTE_APPLY_DELAY="${ORANGE_PROMOTE_APPLY_DELAY:-3.0}"
 RATE_LIMIT_WAIT="${RATE_LIMIT_WAIT:-900}"
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -49,7 +58,32 @@ while [[ $# -gt 0 ]]; do
       exit 0
       ;;
     --classify-and-prune)
+      CLASSIFY_AND_PRUNE=1
       PASS_ARGS+=("--classify-and-prune")
+      shift
+      ;;
+    --orange-max-accounts)
+      ORANGE_PROMOTE_MAX_ACCOUNTS="$2"
+      shift 2
+      ;;
+    --orange-max-accounts=*)
+      ORANGE_PROMOTE_MAX_ACCOUNTS="${1#*=}"
+      shift
+      ;;
+    --orange-max-child-gists)
+      ORANGE_PROMOTE_MAX_CHILD_GISTS="$2"
+      shift 2
+      ;;
+    --orange-max-child-gists=*)
+      ORANGE_PROMOTE_MAX_CHILD_GISTS="${1#*=}"
+      shift
+      ;;
+    --orange-apply-delay)
+      ORANGE_PROMOTE_APPLY_DELAY="$2"
+      shift 2
+      ;;
+    --orange-apply-delay=*)
+      ORANGE_PROMOTE_APPLY_DELAY="${1#*=}"
       shift
       ;;
     --rate-limit-wait)
@@ -101,8 +135,15 @@ if ! [[ "$RATE_LIMIT_WAIT" =~ ^[0-9]+$ ]]; then
   echo "❌ Error: --rate-limit-wait must be a non-negative integer (got: '$RATE_LIMIT_WAIT')." >&2
   exit 1
 fi
+if ! [[ "$ORANGE_PROMOTE_MAX_ACCOUNTS" =~ ^[0-9]+$ ]]; then
+  echo "❌ Error: --orange-max-accounts must be a non-negative integer (got: '$ORANGE_PROMOTE_MAX_ACCOUNTS')." >&2
+  exit 1
+fi
+if ! [[ "$ORANGE_PROMOTE_MAX_CHILD_GISTS" =~ ^[0-9]+$ ]]; then
+  echo "❌ Error: --orange-max-child-gists must be a non-negative integer (got: '$ORANGE_PROMOTE_MAX_CHILD_GISTS')." >&2
+  exit 1
+fi
 
-source "$SCRIPT_DIR/platform_env.sh"
 load_project_env "$PROJECT_DIR"
 resolve_platform_env "$PROJECT_DIR"
 
@@ -137,6 +178,31 @@ while true; do
     echo "🔄 [$(date '+%Y-%m-%d %H:%M:%S')] Starting Loop Cycle #$CYCLE (Platform: $PLATFORM_LABEL)"
   fi
   echo "=================================================="
+
+  # 0. --classify-and-prune 有効時（X のみ）: 残オレンジバッジをグリーン化する処理を1巡だけ実行
+  if [[ "$CLASSIFY_AND_PRUNE" -eq 1 && "${PLATFORM:-x}" == "x" && "$ORANGE_PROMOTE_MAX_CHILD_GISTS" -gt 0 ]]; then
+    ORANGE_PY="$(find_venv_python "$PROJECT_DIR")"
+    if [[ -n "$ORANGE_PY" && -f "$SCRIPT_DIR/classify_full_fetched.py" ]]; then
+      echo "▶️ [Step 0] Running classify_full_fetched.py (1 pass: max_accounts=$ORANGE_PROMOTE_MAX_ACCOUNTS, max_child_gists=$ORANGE_PROMOTE_MAX_CHILD_GISTS, apply_delay=${ORANGE_PROMOTE_APPLY_DELAY}s)..."
+      set +e
+      "$ORANGE_PY" -u "$SCRIPT_DIR/classify_full_fetched.py" \
+        --platform x \
+        --scope all \
+        --max-accounts "$ORANGE_PROMOTE_MAX_ACCOUNTS" \
+        --max-child-gists "$ORANGE_PROMOTE_MAX_CHILD_GISTS" \
+        --apply-delay "$ORANGE_PROMOTE_APPLY_DELAY" \
+        --apply
+      STEP0_RC=$?
+      set -e
+      if [[ "$STEP0_RC" -ne 0 ]]; then
+        echo "⚠️ Warning: classify_full_fetched.py exited with code $STEP0_RC. Proceeding to Step 1/3."
+      fi
+      if [[ "$STOP_REQUESTED" -eq 1 ]]; then
+        echo "🛑 Master loop stopped cleanly."
+        exit 0
+      fi
+    fi
+  fi
 
   # 1. タイムライン収集（1巡分）の実行
   echo "▶️ [Step 1/3] Running run_expand_timeline_local.sh (--max-cycles 1)..."

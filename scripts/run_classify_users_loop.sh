@@ -14,11 +14,13 @@ cd "$PROJECT_DIR"
 source "$SCRIPT_DIR/platform_env.sh"
 
 MAX_ACCOUNTS="${MAX_ACCOUNTS:-80}"
-MAX_CHILD_GISTS="${MAX_CHILD_GISTS:-60}"
+MAX_CHILD_GISTS="${MAX_CHILD_GISTS:-85}"
 APPLY_DELAY="${APPLY_DELAY:-2.0}"
 SKIP_REFETCH="${SKIP_REFETCH:-0}"
 MIN_API_REMAINING="${MIN_API_REMAINING:-500}"
-WINDOW_SECONDS="${WINDOW_SECONDS:-3720}" # 62分（GitHub 60分ローリング枠の安全マージン込み）
+WINDOW_SECONDS="${WINDOW_SECONDS:-3660}" # 61分（スライディングウィンドウ安全マージン込み）
+MIN_BATCH_BUDGET="${MIN_BATCH_BUDGET:-10}"
+GIST_EDIT_LOG_FILE="${GIST_EDIT_LOG_FILE:-/tmp/x_post_gallery_gist_edits_${USER:-local}.log}"
 SAMPLE_PER_ACCOUNT="${SAMPLE_PER_ACCOUNT:-0}"
 BATCH_SIZE="${BATCH_SIZE:-}"
 WORKERS="${WORKERS:-}"
@@ -134,8 +136,8 @@ echo "🚀 Starting X Users classification loop: max_accounts=$MAX_ACCOUNTS, max
 
 PREV_REM=-1
 BATCH=0
-WINDOW_START_TS=0
-WINDOW_UPDATED=0
+RL_STREAK=0
+CURRENT_APPLY_DELAY="$APPLY_DELAY"
 
 trap 'echo -e "\n🛑 Classification loop interrupted (cache preserved at data/classify_cache_x.json)."; exit 0' INT TERM
 
@@ -158,7 +160,6 @@ while true; do
     EXTRA_ARGS+=(--workers "$WORKERS")
   fi
 
-  PATCH_TS_BEFORE=$(date +%s)
   resolve_venv_python "$PROJECT_DIR"
   LOG=$(mktemp)
   set +e
@@ -169,8 +170,9 @@ while true; do
     "${EXTRA_ARGS[@]}" \
     --max-accounts "$MAX_ACCOUNTS" \
     --max-child-gists "$REMAINING_BUDGET" \
+    --edit-log-file "$GIST_EDIT_LOG_FILE" \
     --apply-workers 1 \
-    --apply-delay "$APPLY_DELAY" \
+    --apply-delay "$CURRENT_APPLY_DELAY" \
     --apply \
     2>&1 | tee "$LOG"
   RC=${PIPESTATUS[0]}
@@ -185,19 +187,14 @@ while true; do
   CUR_REM=$(tr -d '\r' < "$LOG" | sed -nE 's/.*remaining in scope: ([0-9]+).*/\1/p' | head -n1 || true)
   TARGET_CNT=$(tr -d '\r' < "$LOG" | sed -nE 's/.*Target accounts: ([0-9]+).*/\1/p' | head -n1 || true)
   UPDATED_GISTS=$(tr -d '\r' < "$LOG" | sed -nE 's/.*Child Gist summary: updated=([0-9]+).*/\1/p' | head -n1 || true)
+  RETRY_AFTER_SEC=$(tr -d '\r' < "$LOG" | sed -nE 's/.*retry_after=([0-9]+).*/\1/p' | head -n1 || true)
   UPDATED_GISTS="${UPDATED_GISTS:-0}"
+  RETRY_AFTER_SEC="${RETRY_AFTER_SEC:-0}"
   HIT_RL=0
   if grep -q "rate_limit_stopped=True" "$LOG"; then
     HIT_RL=1
   fi
   rm -f "$LOG"
-
-  if [ "$UPDATED_GISTS" -gt 0 ]; then
-    if [ "$WINDOW_START_TS" -eq 0 ]; then
-      WINDOW_START_TS="$PATCH_TS_BEFORE"
-    fi
-    WINDOW_UPDATED=$(( WINDOW_UPDATED + UPDATED_GISTS ))
-  fi
 
   if [ "${TARGET_CNT:-0}" -eq 0 ] || [ "${CUR_REM:-0}" -eq 0 ]; then
     echo "🎉 All classifiable X Users accounts finished!"
@@ -208,15 +205,28 @@ while true; do
     break
   fi
 
+  PREV_REM="$CUR_REM"
+
   if [ "$HIT_RL" -eq 1 ]; then
-    echo "⏳ Hit GitHub Gist-edit hourly limit (window_updated=${WINDOW_UPDATED}). Keeping cache & sleeping 20m before retry..."
-    sleep 1200
+    RL_STREAK=$((RL_STREAK + 1))
+    BACKOFF_SEC="$(compute_rate_limit_backoff_sec "$RL_STREAK" "$RETRY_AFTER_SEC")"
+    WAKE_TS=$(( $(date +%s) + BACKOFF_SEC ))
+    if [ "$UPDATED_GISTS" -gt 0 ]; then
+      CURRENT_APPLY_DELAY="$(bump_apply_delay "$CURRENT_APPLY_DELAY" 2.0 15.0)"
+      echo "⚠️ Hit GitHub secondary rate limit mid-batch (updated=$UPDATED_GISTS, streak=$RL_STREAK, retry_after=${RETRY_AFTER_SEC}s). Raised apply_delay -> ${CURRENT_APPLY_DELAY}s."
+    else
+      echo "⚠️ Hit GitHub hourly Gist-edit limit (updated=0, streak=$RL_STREAK, retry_after=${RETRY_AFTER_SEC}s). Keeping apply_delay=${CURRENT_APPLY_DELAY}s."
+    fi
+    sleep_with_optional_preclassify "$WAKE_TS" "GitHub secondary rate-limit backoff (streak=$RL_STREAK)."
     continue
   fi
 
-  PREV_REM="$CUR_REM"
+  RL_STREAK=0
+  if [ "$UPDATED_GISTS" -gt 0 ]; then
+    CURRENT_APPLY_DELAY="$(relax_apply_delay "$CURRENT_APPLY_DELAY" "$APPLY_DELAY" 0.5)"
+  fi
   # 予算上限で途中打ち切りされた場合は未消化分のキャッシュを保持、全消化できたバッチはキャッシュ解放
-  if [ "$UPDATED_GISTS" -lt "$REMAINING_BUDGET" ]; then
+  if [ "$REMAINING_BUDGET" -gt 0 ] && [ "$UPDATED_GISTS" -lt "$REMAINING_BUDGET" ]; then
     rm -f data/classify_cache_x.json
   fi
 done

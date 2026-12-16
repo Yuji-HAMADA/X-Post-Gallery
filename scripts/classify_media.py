@@ -16,6 +16,7 @@ import io
 import json
 import os
 import queue
+import re
 import subprocess
 import sys
 import tempfile
@@ -308,6 +309,34 @@ def evaluate_grouping_quality(account_cat_counts, margins):
     }
 
 
+def extract_rate_limit_retry_after(err_str):
+    """
+    [JA] patch_gist_file が返す RATE_LIMIT エラー文字列から Retry-After 秒数を抽出する（未指定なら 0）。
+    [EN] Extracts Retry-After seconds from a RATE_LIMIT error string (returns 0 if absent).
+    """
+    if not err_str:
+        return 0
+    m = re.search(r"retry_after=(\d+)", str(err_str))
+    return int(m.group(1)) if m else 0
+
+
+def append_edit_timestamp(edit_log_file, ts=None):
+    """
+    [JA] スライディングウィンドウ集計用に子 Gist PATCH 完了時刻 (Unix 秒) を追記する。
+    [EN] Appends a Unix timestamp for each completed child Gist PATCH for sliding-window pacing.
+    """
+    if not edit_log_file:
+        return
+    try:
+        parent = os.path.dirname(os.path.abspath(edit_log_file))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(edit_log_file, "a", encoding="utf-8") as f:
+            f.write(f"{int(ts if ts is not None else time.time())}\n")
+    except Exception as e:
+        print(f"⚠️ Failed writing edit timestamp to {edit_log_file}: {e}", file=sys.stderr)
+
+
 def patch_gist_file(gid, filename, data, session=None, max_retries=2):
     """
     [JA] GitHub Gist の指定ファイルを更新する。GITHUB_TOKEN/GH_TOKEN がある場合は
@@ -341,11 +370,12 @@ def patch_gist_file(gid, filename, data, session=None, max_retries=2):
                     )
                     if is_rate_limit:
                         retry_after = r.headers.get("Retry-After")
-                        wait_s = (
-                            float(retry_after)
+                        retry_after_sec = (
+                            int(retry_after)
                             if (retry_after and retry_after.isdigit())
-                            else 30.0
+                            else 0
                         )
+                        wait_s = float(retry_after_sec) if retry_after_sec > 0 else 30.0
                         if attempt < max_retries:
                             print(
                                 f"⏳ GitHub secondary rate limit on {gid}. Waiting {wait_s:.0f}s (retry {attempt + 1}/{max_retries})...",
@@ -353,7 +383,12 @@ def patch_gist_file(gid, filename, data, session=None, max_retries=2):
                             )
                             time.sleep(wait_s)
                             continue
-                        return False, f"RATE_LIMIT: {last_err}"
+                        rl_tag = (
+                            f"RATE_LIMIT(retry_after={retry_after_sec})"
+                            if retry_after_sec > 0
+                            else "RATE_LIMIT"
+                        )
+                        return False, f"{rl_tag}: {last_err}"
                     elif r.status_code in (500, 502, 503, 504):
                         if attempt < max_retries:
                             time.sleep(min(30.0, 2.0 ** (attempt + 1)))
@@ -399,6 +434,7 @@ def apply_categories_to_gists(
     apply_delay=1.5,
     skip_refetch=False,
     max_child_gists=0,
+    edit_log_file=None,
 ):
     """分類結果を子 Gist の各投稿 (cat) と Master Gist の user_gists (cats, cat_thumbs) へ安全に書き込む"""
     # 対象子Gistごとにユーザー一覧をまとめる
@@ -411,6 +447,7 @@ def apply_categories_to_gists(
     updated_child_count = 0
     failed_child_count = 0
     rate_limit_stopped = False
+    retry_after_sec = 0
     total_gids = len(gid_to_users)
     mode_label = "Patching (skip-refetch)" if skip_refetch else "Re-fetching & patching"
     workers = max(1, min(int(apply_workers), max(total_gids, 1)))
@@ -432,7 +469,7 @@ def apply_categories_to_gists(
                 print(f"⚠️ Failed re-fetching child Gist {gid}: {e}", file=sys.stderr)
                 ginfo = gist_cache.get(gid)
                 if not ginfo:
-                    return False, True, False
+                    return False, True, False, 0
                 fresh_fn, fresh_data = ginfo["filename"], ginfo["data"]
 
         changed = False
@@ -457,8 +494,9 @@ def apply_categories_to_gists(
             if not ok:
                 # 子Gist更新が失敗した場合、Master Gist に cats を登録しない（不整合防止）
                 print(f"⚠️ Failed to update child Gist {gid}: {err}", file=sys.stderr)
-                is_rl = err.startswith("RATE_LIMIT:") or "rate limit" in err.lower()
-                return False, True, is_rl
+                is_rl = err.startswith("RATE_LIMIT") or "rate limit" in err.lower()
+                return False, True, is_rl, extract_rate_limit_retry_after(err)
+            append_edit_timestamp(edit_log_file)
             if apply_delay > 0:
                 time.sleep(apply_delay)
 
@@ -466,7 +504,7 @@ def apply_categories_to_gists(
             with user_meta_lock:
                 user_meta_map.update(local_meta)
 
-        return changed, False, False
+        return changed, False, False, 0
 
     try:
         if workers == 1:
@@ -477,11 +515,13 @@ def apply_categories_to_gists(
                         "GitHub's ~100 Gist edits/hour secondary limit. Committing progress to Master Gist."
                     )
                     break
-                updated, failed, is_rl = _process_one_gist(gid, usernames)
+                updated, failed, is_rl, ra_sec = _process_one_gist(gid, usernames)
                 if updated:
                     updated_child_count += 1
                 if failed:
                     failed_child_count += 1
+                if ra_sec > retry_after_sec:
+                    retry_after_sec = ra_sec
                 if idx % 20 == 0 or idx == total_gids:
                     elapsed = max(time.time() - t_apply, 0.001)
                     print(
@@ -503,11 +543,13 @@ def apply_categories_to_gists(
                     for gid, usernames in gid_to_users.items()
                 }
                 for idx, fut in enumerate(as_completed(futs), 1):
-                    updated, failed, is_rl = fut.result()
+                    updated, failed, is_rl, ra_sec = fut.result()
                     if updated:
                         updated_child_count += 1
                     if failed:
                         failed_child_count += 1
+                    if ra_sec > retry_after_sec:
+                        retry_after_sec = ra_sec
                     if is_rl:
                         rate_limit_stopped = True
                     if idx % 20 == 0 or idx == total_gids:
@@ -521,7 +563,8 @@ def apply_categories_to_gists(
 
     print(
         f"📌 Child Gist summary: updated={updated_child_count}, "
-        f"failed={failed_child_count}, rate_limit_stopped={rate_limit_stopped}"
+        f"failed={failed_child_count}, rate_limit_stopped={rate_limit_stopped}, "
+        f"retry_after={retry_after_sec}"
     )
 
     # Master Gist の user_gists に cats / cat_thumbs を反映（最新 Master を再フェッチして競合防止）
@@ -548,6 +591,23 @@ def apply_categories_to_gists(
         print("✅ Master Gist updated with category metadata (cats & cat_thumbs).")
     else:
         print("ℹ️ Master Gist category metadata unchanged.")
+
+
+def make_lazy_classify_batch_fn(classifier_cls=None):
+    """
+    [JA] 最初の有効画像バッチが到着した時点で初めて ONNX モデルを初期化するラッパーを返す。
+         全件ダウンロード失敗 (404 等) のリトライ時に不要なモデル起動・HF Hub 通信を省く。
+    [EN] Returns a classify_batch wrapper that lazily instantiates the ONNX classifier on first valid batch.
+    """
+    cls = classifier_cls or Siglip2OnnxClassifier
+    holder = [None]
+
+    def _classify_batch(pixel_batch):
+        if holder[0] is None:
+            holder[0] = cls()
+        return holder[0].classify_batch(pixel_batch)
+
+    return _classify_batch
 
 
 def run_classification_pipeline(
@@ -921,10 +981,14 @@ def classify_and_prune_user_tweets(
             work_items.append((username, tid, media_urls[0]))
 
     if work_items:
-        clf = classifier if classifier is not None else Siglip2OnnxClassifier()
+        classify_fn = (
+            classifier.classify_batch
+            if classifier is not None
+            else make_lazy_classify_batch_fn(Siglip2OnnxClassifier)
+        )
         run_classification_pipeline(
             work_items,
-            clf.classify_batch,
+            classify_fn,
             cache,
             batch_size=batch_size,
             workers=workers,
@@ -955,6 +1019,7 @@ def parse_args():
     p.add_argument("--apply-workers", type=int, default=1, help="Parallel workers for patching child Gists (default: 1 to avoid GitHub secondary rate limits)")
     p.add_argument("--apply-delay", type=float, default=1.5, help="Delay seconds between child Gist PATCH requests (default: 1.5)")
     p.add_argument("--max-child-gists", type=int, default=0, help="Max child Gist PATCHes per run (0 = unlimited; e.g. 90 to stay under GitHub's ~100 Gist edits/hour limit)")
+    p.add_argument("--edit-log-file", default=None, help="Append Unix timestamp of each completed child Gist PATCH to this file for sliding-window pacing")
     p.add_argument("--skip-refetch", action="store_true", help="Skip re-fetching child Gists before patching (safe when crawler is stopped)")
     p.add_argument("--cache-save-interval", type=float, default=30.0, help="Seconds between cache file flushes")
     p.add_argument("--cache-file", default=None)
@@ -1068,13 +1133,9 @@ def main():
     t_start = time.time()
     failed_downloads = 0
     if work_items:
-        print("🧠 Initializing SigLIP 2 ONNX model...")
-        clf = Siglip2OnnxClassifier()
-        print(f"✅ Model ready. Providers: {clf.active_providers}")
-
         failed_downloads = run_classification_pipeline(
             work_items,
-            clf.classify_batch,
+            make_lazy_classify_batch_fn(Siglip2OnnxClassifier),
             cache,
             batch_size=args.batch_size,
             workers=args.workers,
@@ -1120,6 +1181,7 @@ def main():
             apply_delay=args.apply_delay,
             skip_refetch=args.skip_refetch,
             max_child_gists=args.max_child_gists,
+            edit_log_file=args.edit_log_file,
         )
     else:
         print("🔍 Dry-run mode: no Gists were modified. Pass --apply to write results.")

@@ -345,6 +345,68 @@ class TestMasterLoopScript(unittest.TestCase):
             self.assertIn("Rate limit detected in Step 2 (exit 42)", res.stdout)
             self.assertIn("Resuming Step 2/3", res.stdout)
 
+    def test_step0_promotes_orange_accounts_once_before_step1_when_classify_enabled_on_x(self):
+        """X + --classify-and-prune 時のみ、Step 1 の前に classify_full_fetched.py を1巡実行すること"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            script_path, log_path = self._setup_stub_project(tmpdir)
+            # ダミーの .venv/bin/python と classify_full_fetched.py を配置
+            venv_bin = os.path.join(tmpdir, ".venv", "bin")
+            os.makedirs(venv_bin, exist_ok=True)
+            fake_py = os.path.join(venv_bin, "python")
+            with open(fake_py, "w", encoding="utf-8") as f:
+                f.write(
+                    "#!/bin/bash\n"
+                    f'echo "python:$*" >> "{log_path}"\n'
+                    "exit 0\n"
+                )
+            os.chmod(fake_py, os.stat(fake_py).st_mode | stat.S_IXUSR)
+            with open(os.path.join(tmpdir, "scripts", "classify_full_fetched.py"), "w", encoding="utf-8") as f:
+                f.write("# stub\n")
+
+            # ケース1: X + --classify-and-prune -> Step 0 が Step 1 より前に 1 巡実行される
+            res = subprocess.run(
+                [
+                    "bash",
+                    script_path,
+                    "--platform",
+                    "x",
+                    "--max-cycles",
+                    "1",
+                    "--classify-and-prune",
+                    "--orange-max-accounts",
+                    "25",
+                    "--orange-max-child-gists",
+                    "20",
+                    "--orange-apply-delay",
+                    "2.5",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            with open(log_path, "r", encoding="utf-8") as f:
+                lines = [line.strip() for line in f if line.strip()]
+            self.assertEqual(len(lines), 4)
+            self.assertTrue(lines[0].startswith("python:-u "))
+            self.assertIn("classify_full_fetched.py --platform x --scope all --max-accounts 25 --max-child-gists 20 --apply-delay 2.5 --apply", lines[0])
+            self.assertEqual(lines[1], "run_expand_timeline_local.sh:--max-cycles 1 --classify-and-prune")
+            self.assertEqual(lines[2], "run_scheduled_fetch_local.sh:--classify-and-prune")
+            self.assertEqual(lines[3], "run_sort_master_local.sh:")
+
+            # ケース2: --classify-and-prune なし -> Step 0 は実行されない
+            open(log_path, "w").close()
+            res2 = subprocess.run(
+                ["bash", script_path, "--platform", "x", "--max-cycles", "1"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(res2.returncode, 0, msg=res2.stderr)
+            with open(log_path, "r", encoding="utf-8") as f:
+                lines2 = [line.strip() for line in f if line.strip()]
+            self.assertFalse(any("classify_full_fetched.py" in ln for ln in lines2))
+
 
 if __name__ == "__main__":
     unittest.main()

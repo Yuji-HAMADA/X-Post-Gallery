@@ -1,6 +1,8 @@
 import copy
 import os
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -263,30 +265,94 @@ class TestClassifyFullFetched(unittest.TestCase):
 
         def fake_patch(gid, fn, data, session=None):
             if gid == "g2":
-                return False, "RATE_LIMIT: HTTP 403 secondary rate limit"
+                return False, "RATE_LIMIT(retry_after=95): HTTP 403 secondary rate limit"
             return True, ""
 
         def fake_write_master(gid, fn, data, asset_path, touched_users=None, platform="x"):
             written_master["data"] = copy.deepcopy(data)
 
-        summary = cff.apply_orange_to_green_updates(
-            "m",
-            [("u1", "g1"), ("u2", "g2")],
-            gist_cache={},
-            post_results={"1": {"cat": "real"}, "2": {"cat": "anime"}},
-            apply_delay=0,
-            fetch_gist_fn=fake_fetch,
-            patch_gist_fn=fake_patch,
-            write_master_fn=fake_write_master,
-        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            edit_log = os.path.join(tmpdir, "edits.log")
+            summary = cff.apply_orange_to_green_updates(
+                "m",
+                [("u1", "g1"), ("u2", "g2")],
+                gist_cache={},
+                post_results={"1": {"cat": "real"}, "2": {"cat": "anime"}},
+                apply_delay=0,
+                edit_log_file=edit_log,
+                fetch_gist_fn=fake_fetch,
+                patch_gist_fn=fake_patch,
+                write_master_fn=fake_write_master,
+            )
+            with open(edit_log, encoding="utf-8") as f:
+                logged_lines = [ln.strip() for ln in f if ln.strip()]
+            # 成功した g1 のみ 1 件のタイムスタンプが記録されること
+            self.assertEqual(len(logged_lines), 1)
+            self.assertTrue(logged_lines[0].isdigit())
 
         self.assertTrue(summary["rate_limit_stopped"])
+        self.assertEqual(summary["retry_after_sec"], 95)
         self.assertEqual(summary["updated_child_count"], 1)
         self.assertEqual(summary["failed_child_count"], 1)
         self.assertEqual(summary["promoted_count"], 1)
         # 成功した u1 のみ full_classified=True、失敗した u2 はオレンジのまま維持
         self.assertTrue(written_master["data"]["user_gists"]["u1"]["full_classified"])
         self.assertNotIn("full_classified", written_master["data"]["user_gists"]["u2"])
+
+    def test_platform_env_sliding_window_and_backoff_helpers(self):
+        """platform_env.sh のスライディング枠・段階バックオフ・apply_delay 適応調整が正しく動作すること"""
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        platform_env = os.path.join(repo_root, "scripts", "platform_env.sh")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            edit_log = os.path.join(tmpdir, "edits.log")
+            # 1件は期限切れ（4000秒前）、3件は有効（1000秒前, 500秒前, 100秒前）
+            script = f"""
+set -euo pipefail
+source "{platform_env}"
+NOW=$(date +%s)
+printf '%s\\n%s\\n%s\\n%s\\n' $((NOW - 4000)) $((NOW - 1000)) $((NOW - 500)) $((NOW - 100)) > "{edit_log}"
+
+# 枠 5 に対し有効 3 件 -> REMAINING_BUDGET=2, BUDGET_WAKE_TS=0
+compute_sliding_gist_budget "{edit_log}" 5 3600 2
+echo "CASE1:$WINDOW_USED:$REMAINING_BUDGET:$BUDGET_WAKE_TS"
+
+# 枠 3 に対し有効 3 件、最小復帰 2 件 -> 2番目に古い (NOW-500) + 3600 + 5 = NOW + 3105
+compute_sliding_gist_budget "{edit_log}" 3 3600 2
+DIFF=$(( BUDGET_WAKE_TS - NOW ))
+echo "CASE2:$WINDOW_USED:$REMAINING_BUDGET:$DIFF"
+
+# 段階バックオフ (Retry-After 優先 / streak 1->180, 2->360, 3->720)
+echo "BO_RA:$(compute_rate_limit_backoff_sec 1 95)"
+echo "BO_1:$(compute_rate_limit_backoff_sec 1 0)"
+echo "BO_2:$(compute_rate_limit_backoff_sec 2 0)"
+echo "BO_3:$(compute_rate_limit_backoff_sec 3 0)"
+
+# apply_delay 引き上げ＆緩和
+echo "BUMP:$(bump_apply_delay 2.0 2.0 15.0)"
+echo "BUMP_CAP:$(bump_apply_delay 14.0 2.0 15.0)"
+echo "RELAX:$(relax_apply_delay 4.0 2.0 0.5)"
+echo "RELAX_FLOOR:$(relax_apply_delay 2.2 2.0 0.5)"
+"""
+            proc = subprocess.run(
+                ["bash", "-c", script],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            lines = dict(line.split(":", 1) for line in proc.stdout.strip().splitlines())
+            self.assertEqual(lines["CASE1"], "3:2:0")
+            used2, rem2, diff2 = [int(x) for x in lines["CASE2"].split(":")]
+            self.assertEqual(used2, 3)
+            self.assertEqual(rem2, 0)
+            self.assertTrue(3100 <= diff2 <= 3110, f"unexpected wake diff: {diff2}")
+            self.assertEqual(lines["BO_RA"], "100")
+            self.assertEqual(lines["BO_1"], "180")
+            self.assertEqual(lines["BO_2"], "360")
+            self.assertEqual(lines["BO_3"], "720")
+            self.assertEqual(lines["BUMP"], "4.0")
+            self.assertEqual(lines["BUMP_CAP"], "15.0")
+            self.assertEqual(lines["RELAX"], "3.5")
+            self.assertEqual(lines["RELAX_FLOOR"], "2.0")
 
     def test_main_invokes_run_classification_pipeline_with_valid_kwargs(self):
         """main() から run_classification_pipeline を正しいキーワード引数 (cache_save_interval) で呼べること"""
@@ -323,6 +389,30 @@ class TestClassifyFullFetched(unittest.TestCase):
             mock_pipe.assert_called_once()
             self.assertEqual(mock_pipe.call_args.kwargs["cache_save_interval"], 30.0)
             mock_save.assert_called_once()
+
+    def test_lazy_classifier_not_instantiated_when_all_downloads_fail(self):
+        """全画像がダウンロード失敗 (404等) のとき ONNX モデルが初期化されないこと"""
+        import classify_media as cm
+
+        init_calls = []
+
+        class FailingIfInitClassifier:
+            def __init__(self):
+                init_calls.append(1)
+
+            def classify_batch(self, pixel_batch):
+                return []
+
+        cache = {}
+        failed = cm.run_classification_pipeline(
+            [("alice", "1", "https://example.com/404.jpg")],
+            cm.make_lazy_classify_batch_fn(FailingIfInitClassifier),
+            cache,
+            workers=1,
+            download_fn=lambda sess, tid, url: (tid, None, "HTTP 404"),
+        )
+        self.assertEqual(failed, 1)
+        self.assertEqual(init_calls, [])
 
 
 if __name__ == "__main__":

@@ -45,13 +45,16 @@ from append_to_gist import (
 from classify_media import (
     CATEGORIES,
     Siglip2OnnxClassifier,
+    append_edit_timestamp,
     apply_classification_and_prune_to_tweets,
     create_http_session,
+    extract_rate_limit_retry_after,
     fetch_child_gists_parallel,
     fetch_favorites_json,
     filter_active_user_tweets,
     load_cache,
     load_env_defaults,
+    make_lazy_classify_batch_fn,
     patch_gist_file,
     resolve_platform_gists,
     run_classification_pipeline,
@@ -172,6 +175,7 @@ def apply_orange_to_green_updates(
     force=False,
     apply_delay=2.0,
     max_child_gists=0,
+    edit_log_file=None,
     skip_refetch=False,
     fetch_gist_fn=None,
     patch_gist_fn=None,
@@ -194,6 +198,7 @@ def apply_orange_to_green_updates(
     failed_child_count = 0
     total_pruned_posts = 0
     rate_limit_stopped = False
+    retry_after_sec = 0
     promoted_meta = {}  # username -> dict(cats, cat_thumbs, post_count, media_count, has_video, master_thumb, latest_ts, pruned_count)
 
     cap_label = f", cap={max_child_gists}" if max_child_gists > 0 else ""
@@ -261,9 +266,13 @@ def apply_orange_to_green_updates(
                 if not ok:
                     print(f"⚠️ Failed to update child Gist {gid}: {err}", file=sys.stderr)
                     failed_child_count += 1
-                    is_rl = err.startswith("RATE_LIMIT:") or "rate limit" in err.lower()
+                    is_rl = err.startswith("RATE_LIMIT") or "rate limit" in err.lower()
                     if is_rl:
                         rate_limit_stopped = True
+                        retry_after_sec = max(
+                            retry_after_sec,
+                            extract_rate_limit_retry_after(err),
+                        )
                         print(
                             "🛑 Hit GitHub Gist-edit secondary rate limit (~100 edits/hour). "
                             "Stopping remaining child Gist PATCHes and committing completed updates to Master Gist.",
@@ -273,6 +282,7 @@ def apply_orange_to_green_updates(
                     continue
 
                 updated_child_count += 1
+                append_edit_timestamp(edit_log_file)
                 if apply_delay > 0:
                     time.sleep(apply_delay)
 
@@ -293,7 +303,7 @@ def apply_orange_to_green_updates(
     print(
         f"📌 Child Gist summary: updated={updated_child_count}, failed={failed_child_count}, "
         f"promoted={len(promoted_meta)}, pruned_other={total_pruned_posts}, "
-        f"rate_limit_stopped={rate_limit_stopped}"
+        f"rate_limit_stopped={rate_limit_stopped}, retry_after={retry_after_sec}"
     )
 
     if not promoted_meta:
@@ -303,6 +313,7 @@ def apply_orange_to_green_updates(
             "promoted_count": 0,
             "pruned_other_count": total_pruned_posts,
             "rate_limit_stopped": rate_limit_stopped,
+            "retry_after_sec": retry_after_sec,
             "master_updated": False,
         }
 
@@ -400,6 +411,7 @@ def apply_orange_to_green_updates(
         "promoted_count": len(promoted_meta),
         "pruned_other_count": total_pruned_posts,
         "rate_limit_stopped": rate_limit_stopped,
+        "retry_after_sec": retry_after_sec,
         "master_updated": master_updated,
     }
 
@@ -431,7 +443,12 @@ def parse_args(argv=None):
         "--max-child-gists",
         type=int,
         default=0,
-        help="Max child Gist PATCHes per run (0 = unlimited; e.g. 60 for GitHub ~100 edits/hour limit)",
+        help="Max child Gist PATCHes per run (0 = unlimited; e.g. 85 for GitHub ~100 edits/hour limit)",
+    )
+    p.add_argument(
+        "--edit-log-file",
+        default=None,
+        help="Append Unix timestamp of each completed child Gist PATCH to this file for sliding-window pacing",
     )
     p.add_argument(
         "--skip-refetch",
@@ -526,10 +543,9 @@ def main(argv=None):
     print(f"🖼️ Posts to classify: {len(work_items)} (reused from cache/Gist: {reused_count})")
 
     if work_items:
-        clf = Siglip2OnnxClassifier()
         run_classification_pipeline(
             work_items,
-            clf.classify_batch,
+            make_lazy_classify_batch_fn(Siglip2OnnxClassifier),
             cache,
             batch_size=args.batch_size,
             workers=args.workers,
@@ -575,6 +591,7 @@ def main(argv=None):
         force=args.force,
         apply_delay=args.apply_delay,
         max_child_gists=args.max_child_gists,
+        edit_log_file=args.edit_log_file,
         skip_refetch=args.skip_refetch,
     )
 
