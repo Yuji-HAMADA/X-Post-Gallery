@@ -48,6 +48,15 @@ void main() {
       expect(l10n.tooltipUnpin, 'ピン留めを解除');
       expect(l10n.tooltipFullFetchedBadge, '全件取得済み');
       expect(l10n.tooltipFullClassifiedBadge, '全件取得・分類済み');
+      expect(l10n.tooltipBadgeFilter, 'バッジで絞り込み');
+      expect(l10n.badgeFilterAll, 'すべて');
+      expect(l10n.badgeFilterGreen, '全件取得・分類済み');
+      expect(l10n.badgeFilterOrange, '全件取得済み');
+      expect(l10n.badgeFilterNone, 'バッジなし');
+      expect(
+        l10n.noAccountsMatchingBadgeFilter,
+        '選択中のバッジ条件に一致するアカウントはありません',
+      );
       expect(
         l10n.tooltipStatusPinned,
         'ピン留め中（タップでお気に入り解除・長押しでピン解除）',
@@ -266,6 +275,15 @@ void main() {
       expect(
         l10n.tooltipFullClassifiedBadge,
         'All posts fetched & classified',
+      );
+      expect(l10n.tooltipBadgeFilter, 'Filter by badge');
+      expect(l10n.badgeFilterAll, 'All');
+      expect(l10n.badgeFilterGreen, 'Fetched & classified');
+      expect(l10n.badgeFilterOrange, 'All posts fetched');
+      expect(l10n.badgeFilterNone, 'No badge');
+      expect(
+        l10n.noAccountsMatchingBadgeFilter,
+        'No accounts match the selected badge filter',
       );
       expect(
         l10n.tooltipStatusPinned,

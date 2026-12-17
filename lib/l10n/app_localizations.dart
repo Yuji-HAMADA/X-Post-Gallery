@@ -115,6 +115,17 @@ class AppLocalizations {
   String get tooltipFullClassifiedBadge => isJapanese
       ? '全件取得・分類済み'
       : 'All posts fetched & classified';
+  String get tooltipBadgeFilter =>
+      isJapanese ? 'バッジで絞り込み' : 'Filter by badge';
+  String get badgeFilterAll => isJapanese ? 'すべて' : 'All';
+  String get badgeFilterGreen =>
+      isJapanese ? '全件取得・分類済み' : 'Fetched & classified';
+  String get badgeFilterOrange =>
+      isJapanese ? '全件取得済み' : 'All posts fetched';
+  String get badgeFilterNone => isJapanese ? 'バッジなし' : 'No badge';
+  String get noAccountsMatchingBadgeFilter => isJapanese
+      ? '選択中のバッジ条件に一致するアカウントはありません'
+      : 'No accounts match the selected badge filter';
   String get tooltipStatusPinned => isJapanese
       ? 'ピン留め中（タップでお気に入り解除・長押しでピン解除）'
       : 'Pinned (tap to unfavorite, long-press to unpin)';

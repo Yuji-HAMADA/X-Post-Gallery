@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../l10n/app_localizations.dart';
+import '../../models/account_badge_filter.dart';
 import '../../models/data_source.dart';
 import '../../models/gallery_tab.dart';
 import '../../models/tweet_item.dart';
@@ -51,7 +52,14 @@ class _GalleryPageState extends State<GalleryPage> {
   static const int _kLoopCenter = 2520; // 1〜10 すべての最小公倍数 (2520)
   late final PageController _pageController;
   GalleryTab _currentTab = GalleryTab.pinned;
+  AccountBadgeFilter _badgeFilter = AccountBadgeFilter.all;
   List<TweetItem>? _localItems; // Append後の再フィルタ結果を保持
+
+  bool _supportsBadgeFilter(GalleryTab tab) =>
+      tab != GalleryTab.candidates && tab != GalleryTab.unavailable;
+
+  bool _matchesBadgeFilter(GalleryViewModel vm, String username) =>
+      _badgeFilter.matches(vm.getUserGistEntry(username));
 
   @override
   void initState() {
@@ -453,6 +461,115 @@ class _GalleryPageState extends State<GalleryPage> {
     );
   }
 
+  /// [JA] AppBar 用のバッジフィルタードロップダウンメニュー
+  /// [EN] AppBar dropdown menu for filtering accounts by badge status
+  Widget _buildBadgeFilterButton(AppLocalizations l10n) {
+    final IconData buttonIcon;
+    final Color iconColor;
+    final Color fill;
+    final Color border;
+    switch (_badgeFilter) {
+      case AccountBadgeFilter.green:
+        buttonIcon = Icons.verified;
+        iconColor = Colors.greenAccent;
+        fill = Colors.greenAccent.withValues(alpha: 0.2);
+        border = Colors.greenAccent;
+        break;
+      case AccountBadgeFilter.orange:
+        buttonIcon = Icons.verified;
+        iconColor = Colors.orangeAccent;
+        fill = Colors.orangeAccent.withValues(alpha: 0.2);
+        border = Colors.orangeAccent;
+        break;
+      case AccountBadgeFilter.none:
+        buttonIcon = Icons.radio_button_unchecked;
+        iconColor = Colors.white70;
+        fill = Colors.white12;
+        border = Colors.white54;
+        break;
+      case AccountBadgeFilter.all:
+        buttonIcon = Icons.filter_list;
+        iconColor = Colors.white70;
+        fill = Colors.white12;
+        border = Colors.white30;
+        break;
+    }
+
+    IconData optionIcon(AccountBadgeFilter filter) {
+      switch (filter) {
+        case AccountBadgeFilter.all:
+          return Icons.filter_list;
+        case AccountBadgeFilter.green:
+        case AccountBadgeFilter.orange:
+          return Icons.verified;
+        case AccountBadgeFilter.none:
+          return Icons.radio_button_unchecked;
+      }
+    }
+
+    Color optionIconColor(AccountBadgeFilter filter) {
+      switch (filter) {
+        case AccountBadgeFilter.all:
+          return Colors.white70;
+        case AccountBadgeFilter.green:
+          return Colors.greenAccent;
+        case AccountBadgeFilter.orange:
+          return Colors.orangeAccent;
+        case AccountBadgeFilter.none:
+          return Colors.grey;
+      }
+    }
+
+    return PopupMenuButton<AccountBadgeFilter>(
+      key: const ValueKey('badge_filter_menu_button'),
+      tooltip: l10n.tooltipBadgeFilter,
+      initialValue: _badgeFilter,
+      onSelected: (filter) {
+        if (filter == _badgeFilter) return;
+        setState(() => _badgeFilter = filter);
+      },
+      itemBuilder: (context) => AccountBadgeFilter.values
+          .map(
+            (filter) => CheckedPopupMenuItem<AccountBadgeFilter>(
+              key: ValueKey('badge_filter_option_${filter.name}'),
+              value: filter,
+              checked: _badgeFilter == filter,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    optionIcon(filter),
+                    size: 16,
+                    color: optionIconColor(filter),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(filter.localizedLabel(l10n)),
+                ],
+              ),
+            ),
+          )
+          .toList(),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+          decoration: BoxDecoration(
+            color: fill,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: border),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(buttonIcon, size: 15, color: iconColor),
+              const Icon(Icons.arrow_drop_down, size: 15, color: Colors.white70),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildTabContent(
     GalleryViewModel vm,
     GalleryTab tab,
@@ -590,6 +707,8 @@ class _GalleryPageState extends State<GalleryPage> {
           actions: [
             if (!vm.isSelectionMode) ...[
               _buildDataSourceButton(vm, l10n),
+              if (_supportsBadgeFilter(effectiveTab))
+                _buildBadgeFilterButton(l10n),
               if (isFavPage)
                 IconButton(
                   icon: const Icon(Icons.cloud_upload),
@@ -1021,12 +1140,18 @@ class _GalleryPageState extends State<GalleryPage> {
       userPriorities: vm.userPriorities,
       prioritizePinned: true,
       userFilter: (u) =>
-          !vm.isUnavailable(u) && vm.hasMediaCategory(u, category),
+          !vm.isUnavailable(u) &&
+          vm.hasMediaCategory(u, category) &&
+          _matchesBadgeFilter(vm, u),
     );
 
     if (rawEntries.isEmpty) {
       final l10n = AppLocalizations.of(context);
-      return _buildScrollableEmptyPlaceholder(l10n.noCategoryPostsYet);
+      return _buildScrollableEmptyPlaceholder(
+        _badgeFilter != AccountBadgeFilter.all
+            ? l10n.noAccountsMatchingBadgeFilter
+            : l10n.noCategoryPostsYet,
+      );
     }
 
     // カテゴリ専用の代表サムネイルがある場合はカード表示用に差し替える
@@ -1094,19 +1219,28 @@ class _GalleryPageState extends State<GalleryPage> {
           return !favoriteUsers.contains(u) && vm.isCandidate(u);
         }
         if (isOthersView) {
-          return !favoriteUsers.contains(u) && !vm.isCandidate(u);
+          return !favoriteUsers.contains(u) &&
+              !vm.isCandidate(u) &&
+              _matchesBadgeFilter(vm, u);
         }
-        return !vm.isCandidate(u);
+        return !vm.isCandidate(u) && _matchesBadgeFilter(vm, u);
       },
     );
 
     if (entries.isEmpty &&
-        (isCandidateView || isOthersView || isUnavailableView)) {
+        (isCandidateView ||
+            isOthersView ||
+            isUnavailableView ||
+            _badgeFilter != AccountBadgeFilter.all)) {
       final l10n = AppLocalizations.of(context);
       return _buildScrollableEmptyPlaceholder(
         isUnavailableView
             ? l10n.noUnavailableYet
-            : (isCandidateView ? l10n.noCandidatesYet : l10n.noOthersYet),
+            : (isCandidateView
+                  ? l10n.noCandidatesYet
+                  : (_badgeFilter != AccountBadgeFilter.all
+                        ? l10n.noAccountsMatchingBadgeFilter
+                        : l10n.noOthersYet)),
       );
     }
 
@@ -1138,13 +1272,22 @@ class _GalleryPageState extends State<GalleryPage> {
       );
     }
 
+    final vm = context.read<GalleryViewModel>();
     final entries = _buildOrderedUserEntries(
       items: favoriteItems,
       seedUsernames: favoriteUsers.toList(),
       userPriorities: userPriorities,
       prioritizePinned: false,
       includeEmptySeedUsers: false,
+      userFilter: (u) => _matchesBadgeFilter(vm, u),
     );
+
+    if (entries.isEmpty && _badgeFilter != AccountBadgeFilter.all) {
+      final l10n = AppLocalizations.of(context);
+      return _buildScrollableEmptyPlaceholder(
+        l10n.noAccountsMatchingBadgeFilter,
+      );
+    }
 
     return _buildUserCardsGrid(
       entries: entries,
@@ -1212,22 +1355,39 @@ class _GalleryPageState extends State<GalleryPage> {
     final effectiveTab = visibleTabs.contains(_currentTab)
         ? _currentTab
         : visibleTabs.first;
+    final bool badgeFilterActive =
+        _supportsBadgeFilter(effectiveTab) &&
+        _badgeFilter != AccountBadgeFilter.all;
     switch (effectiveTab) {
       case GalleryTab.pinned:
         return (
           usernames: vm.favoriteUsers
-              .where((u) => vm.isPinned(u) && !vm.isUnavailable(u))
+              .where(
+                (u) =>
+                    vm.isPinned(u) &&
+                    !vm.isUnavailable(u) &&
+                    _matchesBadgeFilter(vm, u),
+              )
               .toList(),
-          emptyMessage: l10n.noPinnedFavoriteUsersRegistered,
+          emptyMessage: badgeFilterActive
+              ? l10n.noAccountsMatchingBadgeFilter
+              : l10n.noPinnedFavoriteUsersRegistered,
           tabTitle: l10n.tabPinned,
           categoryFilter: null,
         );
       case GalleryTab.favorites:
         return (
           usernames: vm.favoriteUsers
-              .where((u) => !vm.isPinned(u) && !vm.isUnavailable(u))
+              .where(
+                (u) =>
+                    !vm.isPinned(u) &&
+                    !vm.isUnavailable(u) &&
+                    _matchesBadgeFilter(vm, u),
+              )
               .toList(),
-          emptyMessage: l10n.noFavoriteUsersRegistered,
+          emptyMessage: badgeFilterActive
+              ? l10n.noAccountsMatchingBadgeFilter
+              : l10n.noFavoriteUsersRegistered,
           tabTitle: l10n.tabFavorites,
           categoryFilter: null,
         );
@@ -1238,10 +1398,13 @@ class _GalleryPageState extends State<GalleryPage> {
                 (username) =>
                     !vm.isUnavailable(username) &&
                     !vm.favoriteUsers.contains(username) &&
-                    !vm.isCandidate(username),
+                    !vm.isCandidate(username) &&
+                    _matchesBadgeFilter(vm, username),
               )
               .toList(),
-          emptyMessage: l10n.noOthersYet,
+          emptyMessage: badgeFilterActive
+              ? l10n.noAccountsMatchingBadgeFilter
+              : l10n.noOthersYet,
           tabTitle: l10n.tabOthers,
           categoryFilter: null,
         );
@@ -1250,10 +1413,14 @@ class _GalleryPageState extends State<GalleryPage> {
           usernames: _getAllUsernames(vm.items)
               .where(
                 (username) =>
-                    !vm.isUnavailable(username) && !vm.isCandidate(username),
+                    !vm.isUnavailable(username) &&
+                    !vm.isCandidate(username) &&
+                    _matchesBadgeFilter(vm, username),
               )
               .toList(),
-          emptyMessage: l10n.userNotFound,
+          emptyMessage: badgeFilterActive
+              ? l10n.noAccountsMatchingBadgeFilter
+              : l10n.userNotFound,
           tabTitle: l10n.tabUsers,
           categoryFilter: null,
         );
@@ -1289,10 +1456,13 @@ class _GalleryPageState extends State<GalleryPage> {
               .where(
                 (username) =>
                     !vm.isUnavailable(username) &&
-                    vm.hasMediaCategory(username, category),
+                    vm.hasMediaCategory(username, category) &&
+                    _matchesBadgeFilter(vm, username),
               )
               .toList(),
-          emptyMessage: l10n.noCategoryPostsYet,
+          emptyMessage: badgeFilterActive
+              ? l10n.noAccountsMatchingBadgeFilter
+              : l10n.noCategoryPostsYet,
           tabTitle: effectiveTab.localizedTitle(l10n),
           categoryFilter: category,
         );
