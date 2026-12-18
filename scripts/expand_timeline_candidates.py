@@ -33,6 +33,7 @@ from append_to_gist import (
     save_master_cache_file,
 )
 from shared_browser import (
+    DEFAULT_BROWSER_RESTART_EVERY,
     LIGHTWEIGHT_CHROMIUM_ARGS,
     SharedChromiumServer,
     connect_shared_cdp_context,
@@ -276,6 +277,8 @@ def parse_args():
                         help="Batch Master Gist updates and flush every N accounts, at cycle end, and on Ctrl-C (0 = cycle end/interrupt only, -1 = immediate per-account update, default: 10)")
     parser.add_argument("--classify-and-prune", action="store_true",
                         help="Classify newly fetched posts (real/anime/other) and auto-prune 'other' for existing non-Candidate accounts")
+    parser.add_argument("--browser-restart-every", type=int, default=DEFAULT_BROWSER_RESTART_EVERY,
+                        help=f"Restart shared Chromium CDP browser every N accounts to prevent memory buildup (0 = disabled, default: {DEFAULT_BROWSER_RESTART_EVERY})")
     parser.add_argument("--no-headless", action="store_true", help="Run browser in headful mode")
     args = parser.parse_args()
     if not args.timeline_url:
@@ -286,6 +289,66 @@ def parse_args():
         else:
             args.timeline_url = "https://x.com/home"
     return args
+
+async def restart_shared_cdp_session(
+    p,
+    *,
+    old_server,
+    old_page,
+    auth_path,
+    headless,
+    response_handler=None,
+):
+    """
+    共有 Chromium CDP サーバーをクリーンに再起動し、新しい (server, ws_url, browser, context, page) を返す。
+    N3060 等の低メモリ環境での長時間巡回による Chromium メモリリーク蓄積を防ぐ。
+    """
+    if response_handler is not None and old_page is not None:
+        try:
+            old_page.remove_listener("response", response_handler)
+        except Exception:
+            pass
+    if old_page is not None:
+        try:
+            await old_page.unroute_all(behavior="ignoreErrors")
+        except Exception:
+            pass
+        try:
+            await old_page.close()
+        except Exception:
+            pass
+    if old_server is not None:
+        old_server.close()
+
+    new_server = SharedChromiumServer(
+        p.chromium.executable_path,
+        headless=headless,
+    )
+    try:
+        new_ws_url = new_server.start()
+        new_browser, new_context = await connect_shared_cdp_context(
+            p,
+            new_ws_url,
+            auth_path=auth_path,
+        )
+        new_page = await new_context.new_page()
+        try:
+            await new_page.set_viewport_size({"width": 1280, "height": 900})
+        except Exception:
+            pass
+        if await enable_native_cdp_resource_blocking(new_context, new_page) is None:
+            await enable_fast_resource_blocking(new_page)
+        if response_handler is not None:
+            new_page.on("response", response_handler)
+        try:
+            await new_page.goto("about:blank", wait_until="commit", timeout=5000)
+        except Exception:
+            pass
+        return new_server, new_ws_url, new_browser, new_context, new_page
+    except Exception:
+        new_server.close()
+        raise
+
 
 def is_x_home_rate_limit_url(url):
     """X ホームタイムライン取得に必須の GraphQL エンドポイントか判定する（ViewerBadgeCounts 等の周辺APIを除外）"""
@@ -810,6 +873,8 @@ async def run_expansion_loop(args, gist_id):
 
     shared_server = None
     shared_cdp_url = None
+    browser_restart_every = max(0, int(getattr(args, "browser_restart_every", DEFAULT_BROWSER_RESTART_EVERY) or 0))
+    shared_browser_accounts_used = 0
     async with async_playwright() as p:
         launch_kwargs = {"headless": not args.no_headless}
         ctx_kwargs = {
@@ -928,9 +993,59 @@ async def run_expansion_loop(args, gist_id):
             response_handler = _on_tt_response
             page.on("response", response_handler)
 
+        async def _maybe_restart_shared_browser():
+            nonlocal shared_server, shared_cdp_url, browser, context, page, shared_browser_accounts_used
+            if (
+                shared_server is None
+                or browser_restart_every <= 0
+                or shared_browser_accounts_used < browser_restart_every
+            ):
+                return
+            print(
+                f"🔄 [Shared Browser] Restarting shared Chromium CDP after "
+                f"{shared_browser_accounts_used} accounts to prevent memory buildup..."
+            )
+            try:
+                (
+                    shared_server,
+                    shared_cdp_url,
+                    browser,
+                    context,
+                    page,
+                ) = await restart_shared_cdp_session(
+                    p,
+                    old_server=shared_server,
+                    old_page=page,
+                    auth_path=auth_path,
+                    headless=not args.no_headless,
+                    response_handler=response_handler,
+                )
+                shared_browser_accounts_used = 0
+                shell_label = "chrome-headless-shell" if shared_server.using_headless_shell else "chrome"
+                print(
+                    f"♻️ [Shared Browser] Restarted Chromium CDP ({shell_label}) on port {shared_server.port}."
+                )
+            except Exception as e:
+                print(
+                    f"⚠️ [Shared Browser] Restart failed ({e}). Falling back to standalone Chromium launch..."
+                )
+                shared_server = None
+                shared_cdp_url = None
+                shared_browser_accounts_used = 0
+                fallback_launch = dict(launch_kwargs)
+                fallback_launch["args"] = list(LIGHTWEIGHT_CHROMIUM_ARGS)
+                browser = await p.chromium.launch(**fallback_launch)
+                context = await browser.new_context(**ctx_kwargs)
+                page = await context.new_page()
+                if await enable_native_cdp_resource_blocking(context, page) is None:
+                    await enable_fast_resource_blocking(context)
+                if response_handler is not None:
+                    page.on("response", response_handler)
+
         try:
             while True:
                 cycle += 1
+                await _maybe_restart_shared_browser()
                 print("\n==================================================")
                 print(f"🔄 Starting Cycle {cycle}: Loading / Reloading Timeline ({platform})")
                 print(f"  URL: {args.timeline_url}")
@@ -1047,6 +1162,7 @@ async def run_expansion_loop(args, gist_id):
                             continue
                         target_account = existing_users_lower[acc_lower] if is_existing else account
                         fetch_num = args.num_existing if is_existing else args.num
+                        await _maybe_restart_shared_browser()
                         print(f"\n--- [Cycle {cycle} | Account {idx}/{len(batch_accounts)}] @{target_account} (Existing: {is_existing}, Fetch Count: {fetch_num}) ---")
                         account_start = time.monotonic()
                         ret_code = await asyncio.to_thread(
@@ -1061,6 +1177,8 @@ async def run_expansion_loop(args, gist_id):
                             master_cache_file,
                             shared_cdp_url,
                         )
+                        if shared_server is not None:
+                            shared_browser_accounts_used += 1
 
                         if ret_code == GITHUB_AUTH_EXIT_CODE:
                             account_elapsed = time.monotonic() - account_start

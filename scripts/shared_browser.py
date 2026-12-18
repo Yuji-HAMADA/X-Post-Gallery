@@ -24,12 +24,15 @@ DEFAULT_X_USER_AGENT = (
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
 )
 
+DEFAULT_BROWSER_RESTART_EVERY = 50
+
 LIGHTWEIGHT_CHROMIUM_ARGS = [
     "--disable-blink-features=AutomationControlled",
     "--no-sandbox",
     "--disable-setuid-sandbox",
     "--disable-gpu",
     "--disable-dev-shm-usage",
+    "--blink-settings=imagesEnabled=false",
     "--disable-background-networking",
     "--disable-extensions",
     "--disable-sync",

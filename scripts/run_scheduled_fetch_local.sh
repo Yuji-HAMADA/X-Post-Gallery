@@ -366,14 +366,59 @@ reset_all_slots() {
 # 中断シグナル受信時の安全停止ハンドラ
 DEFERRED_SLOT1_USERS_FILE=$(mktemp /tmp/deferred_slot1_users_XXXXXX.txt)
 SHARED_BROWSER_STATE_FILE=""
+SHARED_BROWSER_ACCOUNTS_USED=0
+SHARED_BROWSER_RESTART_EVERY="${BROWSER_RESTART_EVERY:-50}"
 SLOT_MASTER_CACHE_FILE=""
 
-cleanup_shared_resources() {
+start_shared_browser() {
+  if [ "$PLATFORM" != "x" ] || [ ! -f "$PROJECT_DIR/scripts/shared_browser.py" ]; then
+    return 0
+  fi
+  if [ -n "${CRAWLER_CDP_URL:-}" ]; then
+    return 0
+  fi
+  SHARED_BROWSER_STATE_FILE=$(mktemp /tmp/xpg_shared_browser_XXXXXX.json)
+  local _CDP_WS_URL=""
+  if _CDP_WS_URL=$("$PYTHON_BIN" "$PROJECT_DIR/scripts/shared_browser.py" start --state-file "$SHARED_BROWSER_STATE_FILE" 2>/dev/null); then
+    if [ -n "$_CDP_WS_URL" ]; then
+      export CRAWLER_CDP_URL="$_CDP_WS_URL"
+      SHARED_BROWSER_ACCOUNTS_USED=0
+      echo "♻️ [Shared Browser] Started shared Chromium CDP for slot batch."
+      return 0
+    fi
+  fi
+  rm -f "$SHARED_BROWSER_STATE_FILE"
+  SHARED_BROWSER_STATE_FILE=""
+  unset CRAWLER_CDP_URL || true
+  return 1
+}
+
+stop_shared_browser() {
   if [ -n "${SHARED_BROWSER_STATE_FILE:-}" ] && [ -f "$SHARED_BROWSER_STATE_FILE" ]; then
     "$PYTHON_BIN" "$PROJECT_DIR/scripts/shared_browser.py" stop --state-file "$SHARED_BROWSER_STATE_FILE" 2>/dev/null || true
     rm -f "$SHARED_BROWSER_STATE_FILE"
-    SHARED_BROWSER_STATE_FILE=""
   fi
+  SHARED_BROWSER_STATE_FILE=""
+  unset CRAWLER_CDP_URL || true
+  SHARED_BROWSER_ACCOUNTS_USED=0
+}
+
+maybe_restart_shared_browser() {
+  if [ "$PLATFORM" != "x" ] || [ -z "${SHARED_BROWSER_STATE_FILE:-}" ]; then
+    return 0
+  fi
+  if [ "${SHARED_BROWSER_RESTART_EVERY:-0}" -le 0 ]; then
+    return 0
+  fi
+  if [ "$SHARED_BROWSER_ACCOUNTS_USED" -ge "$SHARED_BROWSER_RESTART_EVERY" ]; then
+    echo "🔄 [Shared Browser] Restarting shared Chromium CDP after ${SHARED_BROWSER_ACCOUNTS_USED} accounts to prevent memory buildup..."
+    stop_shared_browser
+    start_shared_browser || echo "⚠️ [Shared Browser] Restart failed; falling back to standalone Chromium launch."
+  fi
+}
+
+cleanup_shared_resources() {
+  stop_shared_browser
   if [ -n "${SLOT_MASTER_CACHE_FILE:-}" ]; then
     rm -f "$SLOT_MASTER_CACHE_FILE"
     SLOT_MASTER_CACHE_FILE=""
@@ -444,19 +489,7 @@ process_slot() {
     rm -f "$SLOT_MASTER_CACHE_FILE"
     export CRAWLER_MASTER_CACHE_FILE="$SLOT_MASTER_CACHE_FILE"
   fi
-  if [ "$PLATFORM" = "x" ] && [ -z "${CRAWLER_CDP_URL:-}" ] && [ -f "$PROJECT_DIR/scripts/shared_browser.py" ]; then
-    SHARED_BROWSER_STATE_FILE=$(mktemp /tmp/xpg_shared_browser_XXXXXX.json)
-    local _CDP_WS_URL=""
-    if _CDP_WS_URL=$("$PYTHON_BIN" "$PROJECT_DIR/scripts/shared_browser.py" start --state-file "$SHARED_BROWSER_STATE_FILE" 2>/dev/null); then
-      if [ -n "$_CDP_WS_URL" ]; then
-        export CRAWLER_CDP_URL="$_CDP_WS_URL"
-        echo "♻️ [Shared Browser] Started shared Chromium CDP for slot batch."
-      fi
-    else
-      rm -f "$SHARED_BROWSER_STATE_FILE"
-      SHARED_BROWSER_STATE_FILE=""
-    fi
-  fi
+  start_shared_browser || true
 
   local BATCH_SKIPS_FILE
   BATCH_SKIPS_FILE=$(mktemp /tmp/fq_pending_skips_XXXXXX.json)
@@ -628,6 +661,7 @@ process_slot() {
         echo "ℹ️ Skipping refresh_urls for @$USER on platform=$PLATFORM (signed URL refresh not required)."
       fi
     else
+      maybe_restart_shared_browser
       echo ""
       echo "▶️ Slot $slot_num [$((i+1))/$entry_count]: @$USER (platform=$PLATFORM, count=$COUNT, stop_on_existing=$STOP, from_scratch=$FROM_SCRATCH, fetch_all=$FETCH_ALL)"
       rm -f "$PLATFORM_RESULT_FILE"
@@ -649,6 +683,10 @@ process_slot() {
         ./append_gist.sh "${PLATFORM_FLAGS[@]}" -g "$MASTER_GIST_ID" -u "$USER" -n "$COUNT" -s || EXIT_CODE=$?
       else
         ./append_gist.sh "${PLATFORM_FLAGS[@]}" -g "$MASTER_GIST_ID" -u "$USER" -n "$COUNT" || EXIT_CODE=$?
+      fi
+
+      if [ -n "${SHARED_BROWSER_STATE_FILE:-}" ]; then
+        SHARED_BROWSER_ACCOUNTS_USED=$((SHARED_BROWSER_ACCOUNTS_USED + 1))
       fi
     fi
 

@@ -243,6 +243,87 @@ class TestMasterCacheAndSharedBrowser(unittest.TestCase):
 
         asyncio.run(_run())
 
+    def test_lightweight_chromium_args_disables_image_decoding(self):
+        self.assertIn("--blink-settings=imagesEnabled=false", shared_browser.LIGHTWEIGHT_CHROMIUM_ARGS)
+        self.assertIn("--disable-dev-shm-usage", shared_browser.LIGHTWEIGHT_CHROMIUM_ARGS)
+        self.assertIn("--disable-gpu", shared_browser.LIGHTWEIGHT_CHROMIUM_ARGS)
+        self.assertIn("--no-sandbox", shared_browser.LIGHTWEIGHT_CHROMIUM_ARGS)
+
+    def test_expand_timeline_parse_args_browser_restart_every(self):
+        with patch.object(sys, "argv", ["expand_timeline_candidates.py"]):
+            args = etc.parse_args()
+            self.assertEqual(args.browser_restart_every, shared_browser.DEFAULT_BROWSER_RESTART_EVERY)
+            self.assertEqual(args.browser_restart_every, 50)
+
+        with patch.object(sys, "argv", ["expand_timeline_candidates.py", "--browser-restart-every", "0"]):
+            args = etc.parse_args()
+            self.assertEqual(args.browser_restart_every, 0)
+
+    def test_restart_shared_cdp_session_replaces_server_and_cleans_old_dir(self):
+        from playwright.async_api import async_playwright
+
+        async def _run():
+            with tempfile.TemporaryDirectory() as tmpdir:
+                auth_path = os.path.join(tmpdir, "auth.json")
+                with open(auth_path, "w", encoding="utf-8") as f:
+                    json.dump(
+                        {
+                            "cookies": [
+                                {
+                                    "name": "auth_token",
+                                    "value": "dummy_tok",
+                                    "domain": ".x.com",
+                                    "path": "/",
+                                }
+                            ]
+                        },
+                        f,
+                    )
+
+                async with async_playwright() as p:
+                    old_server = shared_browser.SharedChromiumServer(
+                        p.chromium.executable_path,
+                        headless=True,
+                    )
+                    old_ws_url = old_server.start()
+                    old_dir = old_server.user_data_dir
+                    _, old_ctx = await shared_browser.connect_shared_cdp_context(
+                        p, old_ws_url, auth_path=auth_path
+                    )
+                    old_page = await old_ctx.new_page()
+                    handler = lambda resp: None
+                    old_page.on("response", handler)
+
+                    new_server = None
+                    try:
+                        (
+                            new_server,
+                            new_ws_url,
+                            _,
+                            new_ctx,
+                            new_page,
+                        ) = await etc.restart_shared_cdp_session(
+                            p,
+                            old_server=old_server,
+                            old_page=old_page,
+                            auth_path=auth_path,
+                            headless=True,
+                            response_handler=handler,
+                        )
+                        self.assertNotEqual(new_ws_url, old_ws_url)
+                        self.assertFalse(os.path.exists(old_dir))
+                        self.assertEqual(new_page.url, "about:blank")
+                        cks = await new_ctx.cookies("https://x.com")
+                        self.assertTrue(any(c["name"] == "auth_token" for c in cks))
+                        await new_page.close()
+                    finally:
+                        if new_server is not None:
+                            new_server.close()
+                        elif os.path.exists(old_dir):
+                            old_server.close()
+
+        asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()
