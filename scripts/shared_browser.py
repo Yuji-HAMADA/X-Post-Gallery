@@ -7,6 +7,7 @@
 """
 
 import argparse
+import glob
 import json
 import os
 import shutil
@@ -36,6 +37,92 @@ LIGHTWEIGHT_CHROMIUM_ARGS = [
     "--metrics-recording-only",
     "--no-first-run",
 ]
+
+
+NATIVE_BLOCKED_URL_PATTERNS = [
+    "*://pbs.twimg.com/*",
+    "*://video.twimg.com/*",
+    "*://abs.twimg.com/emoji/*",
+    "*://abs.twimg.com/fonts/*",
+    "*://ton.twimg.com/*",
+    "*.png",
+    "*.png?*",
+    "*.jpg",
+    "*.jpg?*",
+    "*.jpeg",
+    "*.jpeg?*",
+    "*.webp",
+    "*.webp?*",
+    "*.gif",
+    "*.gif?*",
+    "*.mp4",
+    "*.mp4?*",
+    "*.m4s",
+    "*.m4s?*",
+    "*.woff",
+    "*.woff?*",
+    "*.woff2",
+    "*.woff2?*",
+    "*.ttf",
+    "*.ttf?*",
+    "*://www.google-analytics.com/*",
+    "*://www.googletagmanager.com/*",
+]
+
+
+def resolve_headless_shell_executable(chromium_executable_path):
+    """
+    Playwright の chromium 実行ファイルから同一リビジョンの軽量 chrome-headless-shell
+    (または旧 headless_shell) バイナリを解決する。見つからなければ None。
+    """
+    if not chromium_executable_path:
+        return None
+    base_name = os.path.basename(chromium_executable_path).lower()
+    if "headless_shell" in base_name or "headless-shell" in base_name:
+        return chromium_executable_path if os.path.exists(chromium_executable_path) else None
+
+    try:
+        # 例: .../ms-playwright/chromium-1255/chrome-linux/chrome -> cache_root = .../ms-playwright
+        cache_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(chromium_executable_path))))
+        rev_dir = os.path.basename(os.path.dirname(os.path.dirname(os.path.abspath(chromium_executable_path))))
+        rev_suffix = rev_dir.split("-", 1)[1] if "-" in rev_dir else ""
+    except Exception:
+        return None
+
+    candidate_names = (
+        "chrome-headless-shell",
+        "chrome-headless-shell.exe",
+        "headless_shell",
+        "headless_shell.exe",
+    )
+    search_patterns = []
+    if rev_suffix:
+        search_patterns.append(os.path.join(cache_root, f"chromium_headless_shell-{rev_suffix}", "*", "*"))
+    search_patterns.append(os.path.join(cache_root, "chromium_headless_shell-*", "*", "*"))
+
+    for pat in search_patterns:
+        matches = sorted(glob.glob(pat), reverse=True)
+        for path in matches:
+            if os.path.basename(path) in candidate_names and os.path.isfile(path):
+                return path
+    return None
+
+
+async def enable_native_cdp_resource_blocking(context, page, extra_patterns=None):
+    """
+    Chromium の CDP Network.setBlockedURLs で画像・動画・フォント等を C++ 側ネイティブ遮断する。
+    page.route("**/*") のように全リクエストを Python 側へ IPC 往復させないため低スペック CPU で高速。
+    """
+    patterns = list(NATIVE_BLOCKED_URL_PATTERNS)
+    if extra_patterns:
+        patterns.extend(extra_patterns)
+    try:
+        cdp = await context.new_cdp_session(page)
+        await cdp.send("Network.enable")
+        await cdp.send("Network.setBlockedURLs", {"urls": patterns})
+        return cdp
+    except Exception:
+        return None
 
 
 def ensure_local_no_proxy():
@@ -108,8 +195,18 @@ class SharedChromiumServer:
         self.port = find_free_local_port()
         self.user_data_dir = tempfile.mkdtemp(prefix="xpg_shared_chromium_")
 
-        cmd = [self.executable_path]
+        launch_exe = self.executable_path
+        using_headless_shell = False
         if self.headless:
+            shell_exe = resolve_headless_shell_executable(self.executable_path)
+            if shell_exe:
+                launch_exe = shell_exe
+                using_headless_shell = True
+        self.launched_executable = launch_exe
+        self.using_headless_shell = using_headless_shell
+
+        cmd = [launch_exe]
+        if self.headless and not using_headless_shell:
             cmd.append("--headless=new")
         cmd.extend([
             f"--remote-debugging-port={self.port}",

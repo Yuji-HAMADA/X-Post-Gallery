@@ -211,10 +211,16 @@ class TestMasterCacheAndSharedBrowser(unittest.TestCase):
                     user_data_dir = server.user_data_dir
                     try:
                         self.assertTrue(ws_url.startswith("ws://127.0.0.1:"))
+                        # Playwright に headless_shell が導入されている環境では軽量版が自動選択されること
+                        if shared_browser.resolve_headless_shell_executable(p.chromium.executable_path):
+                            self.assertTrue(server.using_headless_shell)
                         _, ctx1 = await shared_browser.connect_shared_cdp_context(
                             p, ws_url, auth_path=auth_path
                         )
                         p1 = await ctx1.new_page()
+                        cdp_blocker = await shared_browser.enable_native_cdp_resource_blocking(ctx1, p1)
+                        self.assertIsNotNone(cdp_blocker)
+                        await cdp_blocker.detach()
                         await p1.set_content("<h1>parent</h1>")
 
                         # 2本目の接続で Cookie が共有され、子タブ終了後も親が生きていること

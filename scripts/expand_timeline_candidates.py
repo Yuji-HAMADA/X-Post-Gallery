@@ -36,6 +36,7 @@ from shared_browser import (
     LIGHTWEIGHT_CHROMIUM_ARGS,
     SharedChromiumServer,
     connect_shared_cdp_context,
+    enable_native_cdp_resource_blocking,
 )
 from extract_media import AUTH_PATH, DATA_DIR, dismiss_modals, enable_fast_resource_blocking, wait_for_timeline
 from extract_instagram_media import AUTH_PATH as IG_AUTH_PATH, extract_posts_from_payload as extract_ig_posts_from_payload
@@ -826,7 +827,11 @@ async def run_expansion_loop(args, gist_id):
                     shared_cdp_url,
                     auth_path=auth_path,
                 )
-                print(f"♻️ Shared Chromium CDP started on port {shared_server.port} (reused across all accounts).")
+                shell_label = "chrome-headless-shell" if shared_server.using_headless_shell else "chrome"
+                print(
+                    f"♻️ Shared Chromium CDP ({shell_label}) started on port {shared_server.port} "
+                    f"(reused across all accounts)."
+                )
             except Exception as e:
                 print(f"⚠️ Could not start shared Chromium CDP ({e}). Falling back to standalone launch...")
                 if shared_server is not None:
@@ -851,11 +856,13 @@ async def run_expansion_loop(args, gist_id):
                 await page.set_viewport_size({"width": 1280, "height": 900})
             except Exception:
                 pass
-            await enable_fast_resource_blocking(page)
+            if await enable_native_cdp_resource_blocking(context, page) is None:
+                await enable_fast_resource_blocking(page)
         elif platform == "tiktok":
             await enable_tt_resource_blocking(context)
         elif platform == "x":
-            await enable_fast_resource_blocking(context)
+            if await enable_native_cdp_resource_blocking(context, page) is None:
+                await enable_fast_resource_blocking(context)
 
         ig_feed_usernames = []
         tt_feed_posts = []

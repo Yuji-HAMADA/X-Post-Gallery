@@ -19,6 +19,7 @@ from shared_browser import (
     DEFAULT_X_USER_AGENT,
     LIGHTWEIGHT_CHROMIUM_ARGS,
     connect_shared_cdp_context,
+    enable_native_cdp_resource_blocking,
 )
 
 # 非TTY（リダイレクト・パイプ・サブプロセス）実行時でも進捗ログを即時出力する
@@ -1679,6 +1680,7 @@ async def run():
                 print(f"\n✅ Done: {len(final_tweets)} tweets saved (completed from checkpoint).")
                 return
 
+    t_run_start = time.monotonic()
     async with async_playwright() as p:
         reused_browser = False
         cdp_url = (getattr(args, "cdp_url", None) or "").strip() or None
@@ -1708,7 +1710,6 @@ async def run():
                 user_agent=DEFAULT_X_USER_AGENT,
                 viewport={"width": 1280, "height": 900},
             )
-            await enable_fast_resource_blocking(context)
 
         page = await context.new_page()
         if reused_browser:
@@ -1716,9 +1717,18 @@ async def run():
                 await page.set_viewport_size({"width": 1280, "height": 900})
             except Exception:
                 pass
-            await enable_fast_resource_blocking(page)
+        # CDP ネイティブ遮断を優先し、失敗時のみ従来の Python route 遮断へフォールバック
+        cdp_blocker = await enable_native_cdp_resource_blocking(context, page)
+        if cdp_blocker is None:
+            await enable_fast_resource_blocking(page if reused_browser else context)
+        t_after_init = time.monotonic()
 
         async def _cleanup_browser():
+            if cdp_blocker is not None:
+                try:
+                    await cdp_blocker.detach()
+                except Exception:
+                    pass
             try:
                 await page.unroute_all(behavior="ignoreErrors")
             except Exception:
@@ -1872,10 +1882,13 @@ async def run():
         except Exception as e:
             net_diag.record_navigation("initial", error=e)
             print(f"⚠️ Initial page.goto failed or timed out: {e}")
-        await dismiss_modals(page)
+        t_after_goto = time.monotonic()
+        # GraphQL 応答がすでに到着していればモーダル解除や body 全文チェックの DOM 往復を省略
+        if not graphql_mode_active:
+            await dismiss_modals(page)
 
         # ユーザー指定時、早期にアカウント存在・凍結・認証チェック
-        if args.user:
+        if args.user and not graphql_mode_active:
             early_status = await check_account_status(page)
             if early_status == "account_dead":
                 print(f"❌ Account @{args.user} is dead/suspended/inaccessible. Exiting with code 44.")
@@ -1893,6 +1906,7 @@ async def run():
         status = await wait_for_timeline(
             page, timeout=25, is_ready_fn=lambda: graphql_mode_active or rate_limit_hit
         )
+        t_after_wait = time.monotonic()
         if status == "ready":
             articles_ready = True
         elif status == "empty":
@@ -2363,7 +2377,14 @@ async def run():
             pinned_ids=reported_pinned,
             x_media_count=observed_x_media_count,
         )
-        print(f"\n✅ Done: {len(new_tweets)} tweets saved.")
+        t_done = time.monotonic()
+        print(
+            f"\n✅ Done: {len(new_tweets)} tweets saved. "
+            f"[Timing: init={t_after_init - t_run_start:.1f}s, "
+            f"goto={t_after_goto - t_after_init:.1f}s, "
+            f"wait={t_after_wait - t_after_goto:.1f}s, "
+            f"scroll={t_done - t_after_wait:.1f}s]"
+        )
 
         await _cleanup_browser()
 
