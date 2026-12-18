@@ -23,6 +23,7 @@ ACCOUNT_COOLDOWN=5
 ACCOUNT_COOLDOWN_SET=false
 ACCOUNT_COOLDOWN_JITTER=0
 ACCOUNT_COOLDOWN_JITTER_SET=false
+ADAPTIVE_COOLDOWN=false
 MAX_ACCOUNTS_PER_CYCLE=0
 MAX_ACCOUNTS_PER_CYCLE_SET=false
 CLASSIFY_AND_PRUNE=false
@@ -42,6 +43,7 @@ Options:
   --num-existing <N>                 Override fetch count per user for Slot 0
   --account-cooldown <SEC>           Base cooldown seconds between accounts (default: 5; TikTok: 20)
   --account-cooldown-jitter <SEC>    Max random extra jitter seconds added to cooldown (default: 0; TikTok: 15)
+  --adaptive-cooldown                Dynamically minimize cooldown using live X rate-limit headers & GitHub Gist edit budget
   --max-accounts-per-cycle <N>       Max accounts to process per run (default: 0=unlimited; TikTok: 15)
   --classify-and-prune               Classify fetched posts (real/anime/other) and auto-prune 'other' for Slot 0 & Slot 1 (excludes Candidates)
 EOF
@@ -107,6 +109,10 @@ EOF
       ACCOUNT_COOLDOWN_JITTER_SET=true
       shift
       ;;
+    --adaptive-cooldown)
+      ADAPTIVE_COOLDOWN=true
+      shift
+      ;;
     --max-accounts-per-cycle)
       MAX_ACCOUNTS_PER_CYCLE="$2"
       MAX_ACCOUNTS_PER_CYCLE_SET=true
@@ -157,6 +163,26 @@ if [ "$PLATFORM" = "tiktok" ]; then
 fi
 
 sleep_account_cooldown() {
+  local elapsed_s="${1:-0}"
+  if [ "$ADAPTIVE_COOLDOWN" = true ] && [ "$PLATFORM" = "x" ] && [ -f "$PROJECT_DIR/scripts/adaptive_cooldown.py" ]; then
+    local cd_json=""
+    cd_json=$("$PYTHON_BIN" "$PROJECT_DIR/scripts/adaptive_cooldown.py" compute \
+      --elapsed "$elapsed_s" \
+      --fallback-cooldown "${ACCOUNT_COOLDOWN:-5}" \
+      --fallback-jitter "${ACCOUNT_COOLDOWN_JITTER:-0}" 2>/dev/null || echo "")
+    if [ -n "$cd_json" ]; then
+      local wait_s reason
+      wait_s=$(echo "$cd_json" | jq -r '.wait_sec // empty' 2>/dev/null || echo "")
+      reason=$(echo "$cd_json" | jq -r '.reason // empty' 2>/dev/null || echo "")
+      if [ -n "$wait_s" ]; then
+        echo "⚡ [Adaptive Cooldown] Waiting ${wait_s}s: ${reason}"
+        if awk -v w="$wait_s" 'BEGIN { exit !(w > 0) }'; then
+          sleep "$wait_s"
+        fi
+        return 0
+      fi
+    fi
+  fi
   local base="${ACCOUNT_COOLDOWN:-0}"
   local jitter="${ACCOUNT_COOLDOWN_JITTER:-0}"
   local extra=0
@@ -793,8 +819,8 @@ process_slot() {
         '.users = [.users[] | if (.user | ascii_downcase) == ($user | ascii_downcase) and ((.action // "") != "refresh_urls") then . + {"done": true, "skip_count": $sc, "skip_remaining": $sr, "last_saved_count": $scnt, "from_scratch": false} else . end]' || true
     fi
 
-    # レート制限緩和のための待機（ジッター対応）
-    sleep_account_cooldown
+    # レート制限緩和のための待機（適応型 / ジッター対応）
+    sleep_account_cooldown "$ACCOUNT_ELAPSED_S"
   done
 
   # スロット走査終了時に未フラッシュの保留スキップを一括反映

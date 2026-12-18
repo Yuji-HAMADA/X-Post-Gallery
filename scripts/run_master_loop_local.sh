@@ -31,7 +31,7 @@ Master Loop Options:
                             Delay seconds between child Gist PATCHes in Step 0 (default: 3.0)
 
 All other options (e.g., -n, --num-existing, --scroll-batch-size, --rate-limit-wait,
---slot, --no-headless) are forwarded to run_expand_timeline_local.sh / run_scheduled_fetch_local.sh.
+--adaptive-cooldown, --slot, --no-headless) are forwarded to run_expand_timeline_local.sh / run_scheduled_fetch_local.sh.
 EOF
   local help_py
   help_py="$(find_venv_python "$PROJECT_DIR")"

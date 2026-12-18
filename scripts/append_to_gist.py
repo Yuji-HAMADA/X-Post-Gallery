@@ -1258,6 +1258,11 @@ def flush_child_gist_updates(child_gist_updates, max_attempts=3, base_delay=2.0)
                     os.unlink(tmp)
             rc = getattr(res, "returncode", 0)
             if not (isinstance(rc, int) and rc != 0):
+                try:
+                    from adaptive_cooldown import record_gist_edits
+                    record_gist_edits(1)
+                except Exception:
+                    pass
                 break
             err_detail = (getattr(res, "stderr", None) or getattr(res, "stdout", None) or "").strip()
             if attempt < attempts and _is_retryable_gist_edit_error(err_detail):
@@ -1850,6 +1855,11 @@ def write_master_gist_safely(
                 os.unlink(tmp_upload)
 
         if not (isinstance(res.returncode, int) and res.returncode != 0):
+            try:
+                from adaptive_cooldown import record_gist_edits
+                record_gist_edits(1)
+            except Exception:
+                pass
             break
 
         err_detail = (res.stderr or res.stdout or "").strip()

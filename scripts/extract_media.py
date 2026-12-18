@@ -21,6 +21,10 @@ from shared_browser import (
     connect_shared_cdp_context,
     enable_native_cdp_resource_blocking,
 )
+from adaptive_cooldown import (
+    normalize_x_endpoint_name,
+    update_x_rate_limit_state,
+)
 
 # 非TTY（リダイレクト・パイプ・サブプロセス）実行時でも進捗ログを即時出力する
 if hasattr(sys.stdout, "reconfigure"):
@@ -1798,6 +1802,39 @@ async def run():
         if active_resume_cursor:
             await page.route("**/i/api/graphql/**/User*", handle_user_tweets_route)
 
+        async def _extract_response_headers(response):
+            try:
+                if hasattr(response, "all_headers") and callable(response.all_headers):
+                    maybe_hdrs = response.all_headers()
+                    if hasattr(maybe_hdrs, "__await__"):
+                        hdrs = await maybe_hdrs
+                    elif isinstance(maybe_hdrs, dict):
+                        hdrs = maybe_hdrs
+                    else:
+                        hdrs = None
+                    if isinstance(hdrs, dict):
+                        return hdrs
+            except Exception:
+                pass
+            raw_h = getattr(response, "headers", None)
+            return raw_h if isinstance(raw_h, dict) else {}
+
+        def _persist_rate_limit_headers(url_str, headers, *, requests_used=None):
+            if not isinstance(headers, dict):
+                return
+            lower_h = {str(k).lower(): v for k, v in headers.items()}
+            lim = AdaptiveRateLimitPacer._parse_int(lower_h.get("x-rate-limit-limit"))
+            rem = AdaptiveRateLimitPacer._parse_int(lower_h.get("x-rate-limit-remaining"))
+            rst = AdaptiveRateLimitPacer._parse_int(lower_h.get("x-rate-limit-reset"))
+            if rem is not None and rst is not None:
+                update_x_rate_limit_state(
+                    normalize_x_endpoint_name(url_str),
+                    limit=lim,
+                    remaining=rem,
+                    reset_ts=rst,
+                    requests_used=requests_used,
+                )
+
         async def handle_response(response):
             nonlocal rate_limit_hit, first_user_tweets_resp_seen, cursor_injection_failed, graphql_mode_active, observed_x_media_count
             if response.status >= 400:
@@ -1809,12 +1846,16 @@ async def run():
                 # ツイート・プロフィール取得に必須のコア API（および全タイムライン GraphQL）の 429 を対象にする
                 # ViewerBadgeCounts 等の通知バッジAPIやサードパーティの 429 は無視する
                 if is_timeline_gql or is_core_x_rate_limit_url(response.url):
+                    resp_headers = await _extract_response_headers(response)
+                    _persist_rate_limit_headers(response.url, resp_headers)
                     print(f"⚠️ X API Rate limit (429) hit on: {response.url.split('?')[0]}")
                     rate_limit_hit = True
                 return
 
             if is_user_by_screen_name_graphql_url(response.url) and response.status == 200:
                 try:
+                    resp_headers = await _extract_response_headers(response)
+                    _persist_rate_limit_headers(response.url, resp_headers, requests_used=1)
                     mc = extract_x_media_count_from_user_payload(
                         await response.json(),
                         expected_user=args.user,
@@ -1850,20 +1891,13 @@ async def run():
                             bottom_cursor,
                             has_graphql_errors=has_gql_errors,
                         )
-                        resp_headers = None
-                        try:
-                            if hasattr(response, "all_headers") and callable(response.all_headers):
-                                maybe_hdrs = response.all_headers()
-                                if hasattr(maybe_hdrs, "__await__"):
-                                    resp_headers = await maybe_hdrs
-                                elif isinstance(maybe_hdrs, dict):
-                                    resp_headers = maybe_hdrs
-                        except Exception:
-                            resp_headers = None
-                        if not isinstance(resp_headers, dict):
-                            raw_h = getattr(response, "headers", None)
-                            resp_headers = raw_h if isinstance(raw_h, dict) else {}
+                        resp_headers = await _extract_response_headers(response)
                         rate_pacer.update_from_headers(resp_headers)
+                        _persist_rate_limit_headers(
+                            response.url,
+                            resp_headers,
+                            requests_used=max(1, gql_tracker.responses_count),
+                        )
                         for ptid in page_tids:
                             tweet_page_cursor[ptid] = req_cursor
                         if gql_records:

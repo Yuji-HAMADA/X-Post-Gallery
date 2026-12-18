@@ -38,6 +38,7 @@ from shared_browser import (
     connect_shared_cdp_context,
     enable_native_cdp_resource_blocking,
 )
+from adaptive_cooldown import compute_adaptive_account_cooldown
 from extract_media import AUTH_PATH, DATA_DIR, dismiss_modals, enable_fast_resource_blocking, wait_for_timeline
 from extract_instagram_media import AUTH_PATH as IG_AUTH_PATH, extract_posts_from_payload as extract_ig_posts_from_payload
 from extract_tiktok_media import (
@@ -269,6 +270,8 @@ def parse_args():
                         help="Cooldown seconds between processing accounts (default: 3s)")
     parser.add_argument("--account-cooldown-jitter", type=int, default=0,
                         help="Max random extra cooldown seconds (0..N) added to --account-cooldown (default: 0s)")
+    parser.add_argument("--adaptive-cooldown", action="store_true",
+                        help="Dynamically minimize inter-account cooldown using live X rate-limit headers and rolling GitHub Gist edit budget")
     parser.add_argument("--master-flush-every", type=int, default=10,
                         help="Batch Master Gist updates and flush every N accounts, at cycle end, and on Ctrl-C (0 = cycle end/interrupt only, -1 = immediate per-account update, default: 10)")
     parser.add_argument("--classify-and-prune", action="store_true",
@@ -1147,11 +1150,21 @@ async def run_expansion_loop(args, gist_id):
 
                         # バッチ最終アカウント処理後は不要なクールダウン待機をスキップ
                         if idx < len(batch_accounts):
-                            cooldown_sec = max(0, args.account_cooldown)
-                            if args.account_cooldown_jitter > 0:
-                                cooldown_sec += random.randint(0, args.account_cooldown_jitter)
-                            if cooldown_sec > 0:
-                                await _interruptible_sleep(cooldown_sec)
+                            if getattr(args, "adaptive_cooldown", False) and platform == "x":
+                                cooldown_sec, cd_reason = compute_adaptive_account_cooldown(
+                                    account_elapsed_sec=account_elapsed,
+                                    fallback_cooldown=max(0, args.account_cooldown),
+                                    fallback_jitter=max(0, args.account_cooldown_jitter),
+                                )
+                                print(f"⚡ [Adaptive Cooldown] Waiting {cooldown_sec:.1f}s: {cd_reason}")
+                                if cooldown_sec > 0:
+                                    await _interruptible_sleep(cooldown_sec)
+                            else:
+                                cooldown_sec = max(0, args.account_cooldown)
+                                if args.account_cooldown_jitter > 0:
+                                    cooldown_sec += random.randint(0, args.account_cooldown_jitter)
+                                if cooldown_sec > 0:
+                                    await _interruptible_sleep(cooldown_sec)
                 else:
                     print(f"ℹ️ No new accounts found in this {args.scroll_batch_size}-scroll batch.")
 

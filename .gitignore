@@ -64,6 +64,8 @@ data/.last_fetch_result.json
 data/.last_fetch_result_instagram.json
 data/.last_fetch_result_tiktok.json
 data/.pending_master_updates*.json
+data/.x_rate_limit_state.json
+data/.gist_edit_history.json
 data/resume/
 data/.locks/
 data/classify_cache*.json
