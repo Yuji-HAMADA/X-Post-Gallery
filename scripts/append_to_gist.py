@@ -108,6 +108,10 @@ def parse_args():
                         help="Master Gist への更新差分を即時 PATCH せず指定JSONファイルへ保留記録する（バッチ一括反映用）")
     parser.add_argument("--flush-pending-master", default=None,
                         help="指定ファイルに保留されている Master Gist 更新差分を1回の PATCH で一括反映して終了する")
+    parser.add_argument("--master-cache-file", default=os.environ.get("CRAWLER_MASTER_CACHE_FILE") or None,
+                        help="バッチ内で Master Gist 読み取り結果を共有する一時キャッシュJSONファイル")
+    parser.add_argument("--cdp-url", default=os.environ.get("CRAWLER_CDP_URL") or None,
+                        help="共有 Chromium CDP の URL（X スクレイピング時にブラウザを再利用）")
     args = parser.parse_args()
     if args.fetch_all or args.num <= 0:
         # 全件取得モード: 件数上限なし・既知IDをスキップして遡る・既存Gistデータは削除しない
@@ -950,6 +954,9 @@ def run_extraction(args, skip_ids_file):
         cmd.extend(["--max-no-new-scrolls", str(args.max_no_new_scrolls)])
     if getattr(args, "max_runtime", None) is not None:
         cmd.extend(["--max-runtime", str(args.max_runtime)])
+    cdp_url = (getattr(args, "cdp_url", None) or "").strip()
+    if cdp_url and platform == "x":
+        cmd.extend(["--cdp-url", cdp_url])
     print(f"🚀 Running Extraction: {' '.join(cmd)}")
     res = subprocess.run(cmd)
     if res.returncode != 0:
@@ -2052,7 +2059,50 @@ def remove_users_from_pending_master_file(pending_path, users_to_remove):
     os.replace(tmp_path, pending_path)
 
 
-def flush_pending_master_updates(pending_path, master_gist_id=None, platform=None):
+def load_master_cache_file(cache_path, expected_gist_id):
+    """
+    バッチ内で共有する Master Gist 読み取りキャッシュファイルから (filename, data) を読み込む。
+    未存在・破損・Gist ID 不一致時は None を返し、呼び出し元で通常フェッチへフォールバックする。
+    """
+    if not cache_path or not os.path.exists(cache_path):
+        return None
+    try:
+        with open(cache_path, "r", encoding="utf-8") as f:
+            payload = json.load(f)
+    except Exception:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if str(payload.get("gist_id") or "") != str(expected_gist_id or ""):
+        return None
+    data = payload.get("data")
+    if not is_master_gist_format(data):
+        return None
+    filename = payload.get("filename") or "data.json"
+    return filename, data
+
+
+def save_master_cache_file(cache_path, gist_id, filename, data):
+    """Master Gist 読み取りキャッシュをアトミックに保存する"""
+    if not cache_path or not is_master_gist_format(data):
+        return False
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(cache_path)), exist_ok=True)
+        tmp_path = f"{cache_path}.tmp.{os.getpid()}"
+        payload = {
+            "gist_id": gist_id,
+            "filename": filename or "data.json",
+            "data": data,
+        }
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False)
+        os.replace(tmp_path, cache_path)
+        return True
+    except Exception:
+        return False
+
+
+def flush_pending_master_updates(pending_path, master_gist_id=None, platform=None, master_cache_file=None):
     """
     保留ファイルに蓄積された Master Gist 更新差分を最新 Master Gist へマージし、
     1 回の PATCH で一括反映する。成功後に保留ファイルを削除して反映ユーザー数を返す。
@@ -2143,6 +2193,8 @@ def flush_pending_master_updates(pending_path, master_gist_id=None, platform=Non
         touched_users=eligible_users,
         platform=target_platform,
     )
+    if master_cache_file:
+        save_master_cache_file(master_cache_file, target_gist_id, latest_filename or "data.json", merged)
     try:
         os.unlink(pending_path)
     except OSError:
@@ -2157,12 +2209,17 @@ def main():
     if platform in ("instagram", "tiktok"):
         os.environ["PLATFORM"] = platform
 
+    master_cache_file = getattr(args, "master_cache_file", None)
+    if not isinstance(master_cache_file, str) or not master_cache_file.strip():
+        master_cache_file = None
+
     flush_pending_path = getattr(args, "flush_pending_master", None)
     if isinstance(flush_pending_path, str) and flush_pending_path:
         flush_pending_master_updates(
             flush_pending_path,
             master_gist_id=args.gist_id,
             platform=platform,
+            master_cache_file=master_cache_file,
         )
         sys.exit(0)
 
@@ -2180,7 +2237,15 @@ def main():
         print("   ./scripts/run_expand_timeline_local.sh")
         sys.exit(1)
 
-    gist_filename, full_data = fetch_gist_data(args.gist_id)
+    used_master_cache = False
+    cached_master = load_master_cache_file(master_cache_file, args.gist_id) if master_cache_file else None
+    if cached_master is not None:
+        gist_filename, full_data = cached_master
+        used_master_cache = True
+    else:
+        gist_filename, full_data = fetch_gist_data(args.gist_id)
+        if master_cache_file and is_master_gist_format(full_data):
+            save_master_cache_file(master_cache_file, args.gist_id, gist_filename, full_data)
 
     if not is_master_gist_format(full_data):
         print(f"❌ Error: {args.gist_id} is not a Master Gist.")
@@ -2357,8 +2422,15 @@ def main():
     )
 
     # --- 防御策: 保存直前の最新マスターGist再フェッチと削除検知 ---
-    # skip_extract 時は直前に取得した full_data をそのまま再利用し、重複ダウンロードを避ける
-    if skip_extract:
+    # skip_extract 時、およびバッチキャッシュ＋遅延フラッシュ併用時は、
+    # フラッシュ時に最新 Master Gist を再取得して削除防御・マージするためここでの重複ダウンロードを避ける
+    pending_master_file_arg = getattr(args, "pending_master_file", None)
+    use_cached_for_pending = bool(
+        used_master_cache
+        and isinstance(pending_master_file_arg, str)
+        and pending_master_file_arg
+    )
+    if skip_extract or use_cached_for_pending:
         fresh_master_data = full_data
     else:
         gist_filename, fresh_master_data = fetch_gist_data(args.gist_id)
@@ -2509,6 +2581,8 @@ def main():
                 touched_users,
                 existing_users_before=initial_user_gists.keys(),
             )
+            if master_cache_file:
+                save_master_cache_file(master_cache_file, args.gist_id, gist_filename, final_output)
             print(f"📝 Queued Master Gist update for batch flush (pending={total_pending}).")
         else:
             # 子 Gist 更新中に他プロセス (classify_media.py 等) が Master Gist を更新した可能性に備え、
@@ -2566,6 +2640,8 @@ def main():
                 touched_users=touched_users or None,
                 platform=platform,
             )
+            if master_cache_file:
+                save_master_cache_file(master_cache_file, args.gist_id, gist_filename, final_output)
             print(f"✅ Master Gist updated! ({reason})")
             if isinstance(pending_master_file, str) and pending_master_file and touched_users:
                 remove_users_from_pending_master_file(pending_master_file, touched_users)

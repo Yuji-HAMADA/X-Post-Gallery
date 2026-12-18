@@ -339,8 +339,24 @@ reset_all_slots() {
 
 # 中断シグナル受信時の安全停止ハンドラ
 DEFERRED_SLOT1_USERS_FILE=$(mktemp /tmp/deferred_slot1_users_XXXXXX.txt)
-trap 'rm -f "${DEFERRED_SLOT1_USERS_FILE:-}"' EXIT
-trap 'echo ""; echo "🛑 [$(date "+%Y-%m-%d %H:%M:%S")] Process interrupted by signal. Resetting status..."; reset_all_slots; exit 130' INT TERM
+SHARED_BROWSER_STATE_FILE=""
+SLOT_MASTER_CACHE_FILE=""
+
+cleanup_shared_resources() {
+  if [ -n "${SHARED_BROWSER_STATE_FILE:-}" ] && [ -f "$SHARED_BROWSER_STATE_FILE" ]; then
+    "$PYTHON_BIN" "$PROJECT_DIR/scripts/shared_browser.py" stop --state-file "$SHARED_BROWSER_STATE_FILE" 2>/dev/null || true
+    rm -f "$SHARED_BROWSER_STATE_FILE"
+    SHARED_BROWSER_STATE_FILE=""
+  fi
+  if [ -n "${SLOT_MASTER_CACHE_FILE:-}" ]; then
+    rm -f "$SLOT_MASTER_CACHE_FILE"
+    SLOT_MASTER_CACHE_FILE=""
+  fi
+  rm -f "${DEFERRED_SLOT1_USERS_FILE:-}"
+}
+
+trap 'cleanup_shared_resources' EXIT
+trap 'echo ""; echo "🛑 [$(date "+%Y-%m-%d %H:%M:%S")] Process interrupted by signal. Resetting status..."; reset_all_slots; cleanup_shared_resources; exit 130' INT TERM
 
 # 起動時に取得済みの SLOT0_JSON を1回目の process_slot で再利用するフラグ
 SLOT0_PREFETCHED_USED=false
@@ -395,6 +411,26 @@ process_slot() {
 
   # status を "processing" に更新（既に processing なら update_queue_gist_jq 内で編集スキップ）
   update_queue_gist_jq "$slot_id" "false" '.status = "processing"' || true
+
+  # スロット内で Master Gist 読み取りキャッシュと共有 Chromium CDP を再利用して CPU・通信負荷を削減
+  if [ -z "${SLOT_MASTER_CACHE_FILE:-}" ]; then
+    SLOT_MASTER_CACHE_FILE=$(mktemp /tmp/xpg_master_cache_XXXXXX.json)
+    rm -f "$SLOT_MASTER_CACHE_FILE"
+    export CRAWLER_MASTER_CACHE_FILE="$SLOT_MASTER_CACHE_FILE"
+  fi
+  if [ "$PLATFORM" = "x" ] && [ -z "${CRAWLER_CDP_URL:-}" ] && [ -f "$PROJECT_DIR/scripts/shared_browser.py" ]; then
+    SHARED_BROWSER_STATE_FILE=$(mktemp /tmp/xpg_shared_browser_XXXXXX.json)
+    local _CDP_WS_URL=""
+    if _CDP_WS_URL=$("$PYTHON_BIN" "$PROJECT_DIR/scripts/shared_browser.py" start --state-file "$SHARED_BROWSER_STATE_FILE" 2>/dev/null); then
+      if [ -n "$_CDP_WS_URL" ]; then
+        export CRAWLER_CDP_URL="$_CDP_WS_URL"
+        echo "♻️ [Shared Browser] Started shared Chromium CDP for slot batch."
+      fi
+    else
+      rm -f "$SHARED_BROWSER_STATE_FILE"
+      SHARED_BROWSER_STATE_FILE=""
+    fi
+  fi
 
   local BATCH_SKIPS_FILE
   BATCH_SKIPS_FILE=$(mktemp /tmp/fq_pending_skips_XXXXXX.json)

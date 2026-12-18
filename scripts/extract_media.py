@@ -11,6 +11,16 @@ from datetime import datetime, timezone, timedelta
 from urllib.parse import urlsplit, urlunsplit, parse_qs, urlencode
 from playwright.async_api import async_playwright
 
+_SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from shared_browser import (
+    DEFAULT_X_USER_AGENT,
+    LIGHTWEIGHT_CHROMIUM_ARGS,
+    connect_shared_cdp_context,
+)
+
 # 非TTY（リダイレクト・パイプ・サブプロセス）実行時でも進捗ログを即時出力する
 if hasattr(sys.stdout, "reconfigure"):
     try:
@@ -647,6 +657,12 @@ def parse_args():
         type=float,
         default=1.6,
         help="Minimum interval (seconds) between GraphQL timeline page fetches for rate-limit pacing (default: 1.6, 0=disable)",
+    )
+    parser.add_argument(
+        "--cdp-url",
+        type=str,
+        default=os.environ.get("CRAWLER_CDP_URL") or None,
+        help="Optional CDP WebSocket/HTTP URL of an existing shared Chromium instance to reuse",
     )
     return parser.parse_args()
 
@@ -1664,21 +1680,59 @@ async def run():
                 return
 
     async with async_playwright() as p:
-        browser = await p.chromium.launch(
-            headless=True,
-            args=[
-                "--disable-blink-features=AutomationControlled",
-                "--no-sandbox",
-                "--disable-setuid-sandbox",
-            ]
-        )
-        context = await browser.new_context(
-            storage_state=AUTH_PATH,
-            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
-            viewport={"width": 1280, "height": 900},
-        )
-        await enable_fast_resource_blocking(context)
+        reused_browser = False
+        cdp_url = (getattr(args, "cdp_url", None) or "").strip() or None
+        browser = None
+        context = None
+        if cdp_url:
+            try:
+                browser, context = await connect_shared_cdp_context(
+                    p,
+                    cdp_url,
+                    auth_path=AUTH_PATH,
+                )
+                reused_browser = True
+                print("♻️ Reusing shared Chromium session via CDP.")
+            except Exception as e:
+                print(f"⚠️ Failed to connect to shared Chromium CDP ({e}). Falling back to standalone launch...")
+                browser = None
+                context = None
+
+        if browser is None:
+            browser = await p.chromium.launch(
+                headless=True,
+                args=list(LIGHTWEIGHT_CHROMIUM_ARGS),
+            )
+            context = await browser.new_context(
+                storage_state=AUTH_PATH,
+                user_agent=DEFAULT_X_USER_AGENT,
+                viewport={"width": 1280, "height": 900},
+            )
+            await enable_fast_resource_blocking(context)
+
         page = await context.new_page()
+        if reused_browser:
+            try:
+                await page.set_viewport_size({"width": 1280, "height": 900})
+            except Exception:
+                pass
+            await enable_fast_resource_blocking(page)
+
+        async def _cleanup_browser():
+            try:
+                await page.unroute_all(behavior="ignoreErrors")
+            except Exception:
+                pass
+            try:
+                await page.close()
+            except Exception:
+                pass
+            if not reused_browser:
+                try:
+                    _close_browser = browser.close
+                    await _close_browser()
+                except Exception:
+                    pass
 
         # navigator.webdriver を隠蔽
         await page.add_init_script("""
@@ -1826,11 +1880,11 @@ async def run():
             if early_status == "account_dead":
                 print(f"❌ Account @{args.user} is dead/suspended/inaccessible. Exiting with code 44.")
                 clear_resume_state(args.user)
-                await browser.close()
+                await _cleanup_browser()
                 sys.exit(44)
             elif early_status == "auth_error":
                 print("❌ Auth session error (login required). Exiting with code 41.")
-                await browser.close()
+                await _cleanup_browser()
                 sys.exit(41)
 
         # タイムラインの初期記事（または GraphQL 応答）が現れるまで待機
@@ -1877,7 +1931,7 @@ async def run():
                 print(f"💾 Preserved resume checkpoint for {target_label}: {len(new_tweets)}/{format_target_num(args.num)} tweets.")
             write_crawl_result(args.user, len(new_tweets), status="rate_limit")
             print("🚨 Rate limit detected from X! Exiting with code 42.")
-            await browser.close()
+            await _cleanup_browser()
             sys.exit(42)
 
         # 初期タイムアウト時、アカウント状態を再確認
@@ -1886,11 +1940,11 @@ async def run():
             if status_check == "account_dead":
                 print(f"❌ Account @{args.user} is dead/suspended/inaccessible (e.g. age-restricted). Exiting with code 44.")
                 clear_resume_state(args.user)
-                await browser.close()
+                await _cleanup_browser()
                 sys.exit(44)
             elif status_check == "auth_error":
                 print("❌ Auth session error (login required). Exiting with code 41.")
-                await browser.close()
+                await _cleanup_browser()
                 sys.exit(41)
 
         # 初期タイムアウト時、一度リロードして再試行
@@ -1924,7 +1978,7 @@ async def run():
                 x_media_count=observed_x_media_count,
             )
             print(f"\n✅ Done: {len(new_tweets)} tweets saved (empty timeline).")
-            await browser.close()
+            await _cleanup_browser()
             sys.exit(0)
 
         # リロード後も記事が検出されない場合は無駄なスクロールをスキップして即時診断・終了
@@ -1934,7 +1988,7 @@ async def run():
                     save_resume_state(args.user, new_tweets, resumed_ids, cursor=active_resume_cursor, target_num=args.num)
                 write_crawl_result(args.user, len(new_tweets), status="rate_limit")
                 print("🚨 Rate limit detected from X! Exiting with code 42.")
-                await browser.close()
+                await _cleanup_browser()
                 sys.exit(42)
             diag_status = await diagnose_empty_state(
                 page, 0, 0, 0, nav_diag=net_diag, gql_summary=gql_tracker.summary()
@@ -1947,7 +2001,7 @@ async def run():
                 except Exception:
                     pass
 
-                await browser.close()
+                await _cleanup_browser()
                 if diag_status == "account_dead":
                     clear_resume_state(args.user)
                     print(f"🚨 Account @{args.user} is dead/suspended/inaccessible. Exiting with code 44.")
@@ -1964,7 +2018,7 @@ async def run():
                 clear_resume_state(args.user)
                 write_crawl_result(args.user, len(new_tweets), status="empty" if not new_tweets else "ok")
                 print(f"\n✅ Done: {len(new_tweets)} tweets saved (empty timeline).")
-                await browser.close()
+                await _cleanup_browser()
                 sys.exit(0)
 
         if not graphql_mode_active:
@@ -2236,7 +2290,7 @@ async def run():
                     f"(cursor={'yes' if checkpoint_cursor else 'no'})."
                 )
             write_crawl_result(args.user, len(new_tweets), status="interrupted")
-            await browser.close()
+            await _cleanup_browser()
             sys.exit(130)
 
         # レート制限検知時: 取得済みデータ・カーソルをチェックポイント保存して exit 42
@@ -2261,7 +2315,7 @@ async def run():
                 )
             write_crawl_result(args.user, len(new_tweets), status="rate_limit")
             print("🚨 Rate limit detected from X! Exiting with code 42.")
-            await browser.close()
+            await _cleanup_browser()
             sys.exit(42)
 
         # 0件で終了した場合の原因診断とスクリーンショット保存（異常検知時のみ）
@@ -2282,7 +2336,7 @@ async def run():
                 except Exception:
                     pass
 
-                await browser.close()
+                await _cleanup_browser()
                 if diag_status == "account_dead":
                     clear_resume_state(args.user)
                     print(f"🚨 Account @{args.user} is dead/suspended/inaccessible. Exiting with code 44.")
@@ -2311,7 +2365,7 @@ async def run():
         )
         print(f"\n✅ Done: {len(new_tweets)} tweets saved.")
 
-        await browser.close()
+        await _cleanup_browser()
 
 if __name__ == "__main__":
     asyncio.run(run())

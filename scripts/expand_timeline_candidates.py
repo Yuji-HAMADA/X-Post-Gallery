@@ -20,6 +20,7 @@ import signal
 import sys
 import argparse
 import subprocess
+import tempfile
 import time
 from playwright.async_api import async_playwright
 
@@ -29,6 +30,12 @@ from append_to_gist import (
     count_pending_master_updates,
     flush_pending_master_updates,
     is_github_auth_error,
+    save_master_cache_file,
+)
+from shared_browser import (
+    LIGHTWEIGHT_CHROMIUM_ARGS,
+    SharedChromiumServer,
+    connect_shared_cdp_context,
 )
 from extract_media import AUTH_PATH, DATA_DIR, dismiss_modals, enable_fast_resource_blocking, wait_for_timeline
 from extract_instagram_media import AUTH_PATH as IG_AUTH_PATH, extract_posts_from_payload as extract_ig_posts_from_payload
@@ -382,7 +389,17 @@ async def collect_batch_accounts(page, scroll_batch_size=10, excluded_accounts_l
 
     return batch_accounts[:max_accounts] if max_accounts else batch_accounts
 
-def process_account(gist_id, username, num, is_existing, platform="x", pending_master_file=None, classify_and_prune=False):
+def process_account(
+    gist_id,
+    username,
+    num,
+    is_existing,
+    platform="x",
+    pending_master_file=None,
+    classify_and_prune=False,
+    master_cache_file=None,
+    cdp_url=None,
+):
     """
     既存/新規アカウントに応じて append_to_gist.py を呼び出す。
     - 既存アカウント: --stop-on-existing (既存ギャラリー所属維持、classify_and_prune 指定時は分類＆other自動削除)
@@ -396,6 +413,10 @@ def process_account(gist_id, username, num, is_existing, platform="x", pending_m
         cmd.extend(["--platform", platform])
     if pending_master_file:
         cmd.extend(["--pending-master-file", pending_master_file])
+    if master_cache_file:
+        cmd.extend(["--master-cache-file", master_cache_file])
+    if cdp_url and platform == "x":
+        cmd.extend(["--cdp-url", cdp_url])
     if is_existing:
         print(f"\n📂 Processing EXISTING account: @{username} (Stop on existing: Yes, Keep Gallery: Yes)")
         cmd.append("-s")
@@ -674,6 +695,8 @@ async def run_expansion_loop(args, gist_id):
         else None
     )
 
+    master_cache_file = None
+
     def _safe_flush_pending(reason_label=""):
         if not pending_master_file:
             return 0
@@ -687,6 +710,7 @@ async def run_expansion_loop(args, gist_id):
                 pending_master_file,
                 master_gist_id=gist_id,
                 platform=platform,
+                master_cache_file=master_cache_file,
             )
         except Exception as e:
             print(
@@ -701,6 +725,15 @@ async def run_expansion_loop(args, gist_id):
         _safe_flush_pending("startup recovery")
 
     master_data = fetch_master_data(gist_id)
+    try:
+        fd, tmp_cache_path = tempfile.mkstemp(prefix=f"xpg_master_cache_{platform}_", suffix=".json")
+        os.close(fd)
+        if save_master_cache_file(tmp_cache_path, gist_id, "data.json", master_data):
+            master_cache_file = tmp_cache_path
+        else:
+            os.unlink(tmp_cache_path)
+    except Exception:
+        master_cache_file = None
     current_user_gists = extract_user_gists_from_master_data(master_data)
     existing_users_lower = {k.lower(): k for k in current_user_gists.keys()}
     candidate_users_lower = {
@@ -771,32 +804,58 @@ async def run_expansion_loop(args, gist_id):
         except asyncio.TimeoutError:
             pass
 
+    shared_server = None
+    shared_cdp_url = None
     async with async_playwright() as p:
         launch_kwargs = {"headless": not args.no_headless}
         ctx_kwargs = {
             "storage_state": auth_path,
             "viewport": {"width": 1280, "height": 900},
         }
-        if platform == "tiktok":
-            launch_kwargs["args"] = [
-                "--disable-blink-features=AutomationControlled",
-                "--no-sandbox",
-                "--disable-setuid-sandbox",
-            ]
-            ctx_kwargs["user_agent"] = TIKTOK_USER_AGENT
-        elif platform == "x":
-            launch_kwargs["args"] = [
-                "--disable-blink-features=AutomationControlled",
-                "--no-sandbox",
-                "--disable-setuid-sandbox",
-            ]
-        browser = await p.chromium.launch(**launch_kwargs)
-        context = await browser.new_context(**ctx_kwargs)
-        if platform == "tiktok":
+        browser = None
+        context = None
+        if platform == "x":
+            try:
+                shared_server = SharedChromiumServer(
+                    p.chromium.executable_path,
+                    headless=not args.no_headless,
+                )
+                shared_cdp_url = shared_server.start()
+                browser, context = await connect_shared_cdp_context(
+                    p,
+                    shared_cdp_url,
+                    auth_path=auth_path,
+                )
+                print(f"♻️ Shared Chromium CDP started on port {shared_server.port} (reused across all accounts).")
+            except Exception as e:
+                print(f"⚠️ Could not start shared Chromium CDP ({e}). Falling back to standalone launch...")
+                if shared_server is not None:
+                    shared_server.close()
+                    shared_server = None
+                shared_cdp_url = None
+                browser = None
+                context = None
+
+        if browser is None:
+            if platform == "tiktok":
+                launch_kwargs["args"] = list(LIGHTWEIGHT_CHROMIUM_ARGS)
+                ctx_kwargs["user_agent"] = TIKTOK_USER_AGENT
+            elif platform == "x":
+                launch_kwargs["args"] = list(LIGHTWEIGHT_CHROMIUM_ARGS)
+            browser = await p.chromium.launch(**launch_kwargs)
+            context = await browser.new_context(**ctx_kwargs)
+
+        page = await context.new_page()
+        if shared_server is not None:
+            try:
+                await page.set_viewport_size({"width": 1280, "height": 900})
+            except Exception:
+                pass
+            await enable_fast_resource_blocking(page)
+        elif platform == "tiktok":
             await enable_tt_resource_blocking(context)
         elif platform == "x":
             await enable_fast_resource_blocking(context)
-        page = await context.new_page()
 
         ig_feed_usernames = []
         tt_feed_posts = []
@@ -989,6 +1048,8 @@ async def run_expansion_loop(args, gist_id):
                             platform,
                             pending_master_file,
                             classify_and_prune_enabled,
+                            master_cache_file,
+                            shared_cdp_url,
                         )
 
                         if ret_code == GITHUB_AUTH_EXIT_CODE:
@@ -1030,6 +1091,8 @@ async def run_expansion_loop(args, gist_id):
                                 platform,
                                 pending_master_file,
                                 classify_and_prune_enabled,
+                                master_cache_file,
+                                shared_cdp_url,
                             )
 
                         if ret_code == 44 and is_existing:
@@ -1118,13 +1181,25 @@ async def run_expansion_loop(args, gist_id):
                 except Exception:
                     pass
             try:
+                await page.unroute_all(behavior="ignoreErrors")
+            except Exception:
+                pass
+            try:
                 await context.unroute_all(behavior="ignoreErrors")
             except Exception:
                 pass
-            for closable in (page, context, browser):
+            closables = (page,) if shared_server is not None else (page, context, browser)
+            for closable in closables:
                 try:
                     await closable.close()
                 except Exception:
+                    pass
+            if shared_server is not None:
+                shared_server.close()
+            if master_cache_file and os.path.exists(master_cache_file):
+                try:
+                    os.unlink(master_cache_file)
+                except OSError:
                     pass
 
     if github_auth_error:
