@@ -668,6 +668,28 @@ def should_skip_redundant_fetch_all(user_entry, fetch_all, classify_and_prune, f
         return False
     return bool(user_entry.get("full_fetched") or user_entry.get("full_classified"))
 
+def should_stop_on_existing_for_full_fetched(
+    user_entry,
+    *,
+    fetch_all,
+    classify_and_prune,
+    from_scratch,
+    refresh_urls=False,
+    has_existing_tweets=False,
+):
+    """
+    すでに全件取得済み (full_fetched / full_classified) かつ既存ポストがあるアカウントに対し、
+    --fetch-all --classify-and-prune（非 --from-scratch / 非 URL リフレッシュ）を実行する場合、
+    既存ポストより古い履歴は取得済みのためスクレイピング時のみ --stop-on-existing を有効化する。
+    """
+    if not fetch_all or not classify_and_prune or from_scratch or refresh_urls:
+        return False
+    if not has_existing_tweets:
+        return False
+    if not isinstance(user_entry, dict):
+        return False
+    return bool(user_entry.get("full_fetched") or user_entry.get("full_classified"))
+
 def get_user_tweets(data, user):
     """データからユーザのツイートを取得"""
     if is_master_gist_format(data):
@@ -2225,6 +2247,19 @@ def main():
                 args.stop_on_existing = False
                 skip_ids_file = write_skip_ids_file([])
             else:
+                if should_stop_on_existing_for_full_fetched(
+                    user_entry,
+                    fetch_all=getattr(args, "fetch_all", False) is True,
+                    classify_and_prune=getattr(args, "classify_and_prune", False) is True,
+                    from_scratch=args.from_scratch,
+                    refresh_urls=refresh_urls,
+                    has_existing_tweets=bool(existing),
+                ):
+                    args.stop_on_existing = True
+                    print(
+                        f"⚡ @{args.user} is already full_fetched: using --stop-on-existing "
+                        f"to fetch only newer posts before full classify & prune."
+                    )
                 skip_ids_file = write_skip_ids_file(get_existing_ids_ordered(existing))
         else:
             skip_ids_file = write_skip_ids_file(

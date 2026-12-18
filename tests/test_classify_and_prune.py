@@ -549,6 +549,193 @@ class TestClassifyAndPrune(unittest.TestCase):
                 platform="x",
             )
 
+    def test_should_stop_on_existing_for_full_fetched_matrix(self):
+        """オレンジ/グリーン済み + 既存ポストあり + --fetch-all --classify-and-prune のみ stop_on_existing を有効化すること"""
+        orange = {"gist_id": "g1", "full_fetched": True}
+        green = {"gist_id": "g2", "full_fetched": True, "full_classified": True}
+        plain = {"gist_id": "g3"}
+
+        # 有効化すべきケース
+        self.assertTrue(
+            append_to_gist.should_stop_on_existing_for_full_fetched(
+                orange,
+                fetch_all=True,
+                classify_and_prune=True,
+                from_scratch=False,
+                refresh_urls=False,
+                has_existing_tweets=True,
+            )
+        )
+        self.assertTrue(
+            append_to_gist.should_stop_on_existing_for_full_fetched(
+                green,
+                fetch_all=True,
+                classify_and_prune=True,
+                from_scratch=False,
+                refresh_urls=False,
+                has_existing_tweets=True,
+            )
+        )
+
+        # 無効であるべきケース（未全件取得 / 既存0件 / 分類なし / from_scratch / refresh_urls / fetch_allなし / None）
+        self.assertFalse(
+            append_to_gist.should_stop_on_existing_for_full_fetched(
+                plain,
+                fetch_all=True,
+                classify_and_prune=True,
+                from_scratch=False,
+                has_existing_tweets=True,
+            )
+        )
+        self.assertFalse(
+            append_to_gist.should_stop_on_existing_for_full_fetched(
+                orange,
+                fetch_all=True,
+                classify_and_prune=True,
+                from_scratch=False,
+                has_existing_tweets=False,
+            )
+        )
+        self.assertFalse(
+            append_to_gist.should_stop_on_existing_for_full_fetched(
+                orange,
+                fetch_all=True,
+                classify_and_prune=False,
+                from_scratch=False,
+                has_existing_tweets=True,
+            )
+        )
+        self.assertFalse(
+            append_to_gist.should_stop_on_existing_for_full_fetched(
+                orange,
+                fetch_all=True,
+                classify_and_prune=True,
+                from_scratch=True,
+                has_existing_tweets=True,
+            )
+        )
+        self.assertFalse(
+            append_to_gist.should_stop_on_existing_for_full_fetched(
+                orange,
+                fetch_all=True,
+                classify_and_prune=True,
+                from_scratch=False,
+                refresh_urls=True,
+                has_existing_tweets=True,
+            )
+        )
+        self.assertFalse(
+            append_to_gist.should_stop_on_existing_for_full_fetched(
+                orange,
+                fetch_all=False,
+                classify_and_prune=True,
+                from_scratch=False,
+                has_existing_tweets=True,
+            )
+        )
+        self.assertFalse(
+            append_to_gist.should_stop_on_existing_for_full_fetched(
+                None,
+                fetch_all=True,
+                classify_and_prune=True,
+                from_scratch=False,
+                has_existing_tweets=True,
+            )
+        )
+
+    def test_main_uses_stop_on_existing_for_orange_badge_classify_promotion(self):
+        """オレンジバッジ (full_fetched=True) への --fetch-all --classify-and-prune では、
+        run_extraction に stop_on_existing=True が渡されつつ、後段は fetch_all=True で全件分類されること"""
+        master_data = {
+            "user_screen_name": "Master",
+            "user_gists": {
+                "alice": {"gist_id": "child_alice", "full_fetched": True},
+            },
+            "tweets": [
+                {
+                    "id_str": "1000000000000000001",
+                    "username": "alice",
+                    "created_at": "2026-12-01 10:00:00 JST",
+                    "media_urls": ["https://img/1.jpg"],
+                }
+            ],
+        }
+        child_data = {
+            "users": {
+                "alice": {
+                    "tweets": [
+                        {
+                            "id_str": "1000000000000000001",
+                            "username": "alice",
+                            "created_at": "2026-12-01 10:00:00 JST",
+                            "media_urls": ["https://img/1.jpg"],
+                        }
+                    ]
+                }
+            }
+        }
+
+        def fake_fetch_gist(gist_id):
+            if gist_id == "master_1":
+                import copy
+                return "data.json", copy.deepcopy(master_data)
+            if gist_id == "child_alice":
+                import copy
+                return "data.json", copy.deepcopy(child_data)
+            raise AssertionError(f"Unexpected gist_id: {gist_id}")
+
+        captured_extract_stop = []
+
+        def fake_run_extraction(parsed_args, _skip_ids_file):
+            captured_extract_stop.append(parsed_args.stop_on_existing)
+
+        def fake_process_multi_user_append(master, tweets, *_args, **kwargs):
+            self.assertTrue(kwargs.get("fetch_all"))
+            self.assertTrue(kwargs.get("classify_and_prune"))
+            self.assertEqual(kwargs.get("force_users"), {"alice"})
+            master["user_gists"]["alice"]["full_classified"] = True
+            return master
+
+        with patch.object(
+            sys,
+            "argv",
+            [
+                "append_to_gist.py",
+                "-g",
+                "master_1",
+                "-u",
+                "alice",
+                "--fetch-all",
+                "--classify-and-prune",
+                "--skip-queue-check",
+            ],
+        ), patch.object(
+            append_to_gist, "fetch_gist_data", side_effect=fake_fetch_gist
+        ), patch.object(
+            append_to_gist, "run_extraction", side_effect=fake_run_extraction
+        ), patch.object(
+            append_to_gist, "read_observed_pinned_ids", return_value=None
+        ), patch.object(
+            append_to_gist, "read_observed_x_media_count", return_value=None
+        ), patch.object(
+            append_to_gist, "parse_tweets_js", return_value=[]
+        ), patch.object(
+            append_to_gist,
+            "process_multi_user_append",
+            side_effect=fake_process_multi_user_append,
+        ) as mock_process, patch.object(
+            append_to_gist, "validate_master_gist_update", return_value=(True, "")
+        ), patch.object(
+            append_to_gist, "write_master_gist_safely"
+        ) as mock_write_master, patch.object(
+            append_to_gist, "write_fetch_result"
+        ):
+            append_to_gist.main()
+
+        self.assertEqual(captured_extract_stop, [True])
+        mock_process.assert_called_once()
+        mock_write_master.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()
