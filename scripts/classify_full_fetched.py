@@ -79,9 +79,15 @@ def resolve_orange_accounts(
         return []
 
     fav_users_lower = set()
+    pinned_users_lower = set()
     if isinstance(fav_data, dict):
-        fav_users_lower = {
-            str(u).lower() for u in (fav_data.get("users") or []) if u
+        # favorites.json の正規キーは favorite_users / pinned_users（後方互換で users も許容）
+        raw_favs = fav_data.get("favorite_users")
+        if raw_favs is None:
+            raw_favs = fav_data.get("users") or []
+        fav_users_lower = {str(u).lower() for u in (raw_favs or []) if u}
+        pinned_users_lower = {
+            str(u).lower() for u in (fav_data.get("pinned_users") or []) if u
         }
 
     filter_lower = None
@@ -115,7 +121,7 @@ def resolve_orange_accounts(
 
         prio = int(entry.get("priority_updated_at") or 0)
         is_fav = u_lower in fav_users_lower
-        is_pinned = is_fav and prio > 0
+        is_pinned = is_fav and (u_lower in pinned_users_lower or prio > 0)
 
         if scope == "pinned" and not is_pinned:
             continue

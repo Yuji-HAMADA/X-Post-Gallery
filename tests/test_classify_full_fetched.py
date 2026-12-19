@@ -35,7 +35,10 @@ class TestClassifyFullFetched(unittest.TestCase):
                 },
             }
         }
-        fav_data = {"users": ["pin_orange", "fav_orange"]}
+        fav_data = {
+            "favorite_users": ["pin_orange", "fav_orange"],
+            "pinned_users": ["pin_orange"],
+        }
 
         # scope=all: Pinned -> Favorites -> Users の順でオレンジのみ抽出
         all_targets = cff.resolve_orange_accounts(master_data, fav_data, scope="all")
