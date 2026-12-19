@@ -139,25 +139,73 @@ class _TweetGridItemState extends State<TweetGridItem> {
     });
   }
 
-  bool _isMultiImageInOneColumn(TweetItem item) =>
-      widget.columnCount == 1 && !item.isVideo && item.mediaUrls.length > 1;
+  List<_OneColumnMediaSlide> _buildOneColumnSlides(TweetItem item) {
+    if (!item.isVideo) {
+      return [
+        for (int i = 0; i < item.mediaUrls.length; i++)
+          _OneColumnMediaSlide.image(
+            imageUrl: item.imageUrlAt(i, columnCount: widget.columnCount),
+          ),
+      ];
+    }
 
-  /// [JA] 複数画像の前後ページを先読みしてスワイプ時の黒画面ちらつきを防ぐ
-  /// [EN] Precache adjacent images in a multi-image post to avoid black flashes on swipe
+    final videoThumbs = item.mediaUrls
+        .where((u) => u.contains('video_thumb'))
+        .toList(growable: false);
+    final usedThumbBases = <String>{};
+    final slides = <_OneColumnMediaSlide>[];
+
+    for (int vi = 0; vi < item.videoUrls.length; vi++) {
+      final String thumb;
+      if (vi < videoThumbs.length) {
+        thumb = videoThumbs[vi];
+      } else if (vi == 0 &&
+          item.videoThumbnailUrl != null &&
+          item.videoThumbnailUrl!.isNotEmpty) {
+        thumb = item.videoThumbnailUrl!;
+      } else if (vi < item.mediaUrls.length) {
+        thumb = item.mediaUrls[vi];
+      } else {
+        thumb = item.thumbnailUrl;
+      }
+      if (thumb.isNotEmpty) {
+        usedThumbBases.add(thumb.split('?').first);
+      }
+      slides.add(
+        _OneColumnMediaSlide.video(
+          videoUrl: item.videoUrls[vi],
+          thumbnailUrl: thumb,
+        ),
+      );
+    }
+
+    for (final imgUrl in item.pureImageUrls) {
+      if (imgUrl.isEmpty) continue;
+      if (usedThumbBases.contains(imgUrl.split('?').first)) continue;
+      slides.add(_OneColumnMediaSlide.image(imageUrl: imgUrl));
+    }
+
+    return slides;
+  }
+
+  /// [JA] 複数メディアの前後静止画スライドを先読みしてスワイプ時の黒画面ちらつきを防ぐ
+  /// [EN] Precache adjacent image slides in a multi-media post to avoid black flashes on swipe
   void _precacheNearbyImages({int? centerIndex, int lookAhead = 2}) {
-    if (!mounted) return;
+    if (!mounted || widget.columnCount != 1) return;
     final item = widget.items[widget.index];
-    if (!_isMultiImageInOneColumn(item)) return;
+    final slides = _buildOneColumnSlides(item);
+    if (slides.length <= 1) return;
 
-    final base = centerIndex ?? _currentImageIndex;
-    final count = item.mediaUrls.length;
-    final start = (base - 1).clamp(0, count - 1);
-    final end = (base + lookAhead).clamp(0, count - 1);
+    final base = (centerIndex ?? _currentImageIndex).clamp(0, slides.length - 1);
+    final start = (base - 1).clamp(0, slides.length - 1);
+    final end = (base + lookAhead).clamp(0, slides.length - 1);
 
     for (int i = start; i <= end; i++) {
       if (i == base) continue;
-      final url = item.imageUrlAt(i, columnCount: widget.columnCount);
-      if (url.isEmpty || !_precachedUrls.add(url)) continue;
+      final slide = slides[i];
+      if (slide.isVideo || slide.imageUrl.isEmpty) continue;
+      final url = slide.imageUrl;
+      if (!_precachedUrls.add(url)) continue;
       precacheImage(
         NetworkImage(url),
         context,
@@ -187,6 +235,12 @@ class _TweetGridItemState extends State<TweetGridItem> {
     final newItem = widget.items[widget.index];
     if (oldWidget.columnCount != widget.columnCount ||
         oldItem.id != newItem.id) {
+      if (oldItem.id != newItem.id && _currentImageIndex != 0) {
+        _currentImageIndex = 0;
+        if (_imagePageController.hasClients) {
+          _imagePageController.jumpToPage(0);
+        }
+      }
       _precachedUrls.clear();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _precacheNearbyImages(lookAhead: _isMostlyVisible ? 2 : 1);
@@ -328,7 +382,16 @@ class _TweetGridItemState extends State<TweetGridItem> {
     final item = widget.items[widget.index];
     final isSelected = widget.selectedIds.contains(item.id);
     final isSelectionMode = widget.selectedIds.isNotEmpty;
-    final isMultiImageInOneColumn = _isMultiImageInOneColumn(item);
+    final oneColumnSlides = widget.columnCount == 1
+        ? _buildOneColumnSlides(item)
+        : const <_OneColumnMediaSlide>[];
+    final hasMultiMediaPager =
+        widget.columnCount == 1 && oneColumnSlides.length > 1;
+    final slideCount = oneColumnSlides.length;
+    final activeSlideIndex = slideCount > 0
+        ? _currentImageIndex.clamp(0, slideCount - 1)
+        : 0;
+    final showSlideArrows = widget.alwaysAllowHorizontalSwipe || _isMostlyVisible;
 
     return GestureDetector(
       onTap: () {
@@ -346,22 +409,23 @@ class _TweetGridItemState extends State<TweetGridItem> {
         children: [
           Container(
             decoration: BoxDecoration(color: Colors.grey[900]),
-            child: isMultiImageInOneColumn
+            child: hasMultiMediaPager
                 ? NotificationListener<ScrollNotification>(
                     onNotification: (notification) =>
                         _handleMultiImageScrollNotification(
                       notification,
-                      item.mediaUrls.length,
+                      slideCount,
                     ),
                     child: PageView.builder(
                       controller: _imagePageController,
-                      allowImplicitScrolling: true,
+                      // 動画を含む場合は非表示スライドの動画デコーダ同時起動を避けるため implicit scrolling を無効化
+                      allowImplicitScrolling: !item.isVideo,
                       physics: (widget.alwaysAllowHorizontalSwipe || _isMostlyVisible)
                           ? const BouncingScrollPhysics(
                               parent: PageScrollPhysics(),
                             )
                           : const NeverScrollableScrollPhysics(),
-                      itemCount: item.mediaUrls.length,
+                      itemCount: slideCount,
                       onPageChanged: (pageIndex) {
                         setState(() => _currentImageIndex = pageIndex);
                         _precacheNearbyImages(
@@ -369,9 +433,23 @@ class _TweetGridItemState extends State<TweetGridItem> {
                           lookAhead: 2,
                         );
                       },
-                      itemBuilder: (context, imgIndex) {
-                        final url = item.imageUrlAt(imgIndex,
-                            columnCount: widget.columnCount);
+                      itemBuilder: (context, mediaIndex) {
+                        final slide = oneColumnSlides[mediaIndex];
+                        if (slide.isVideo) {
+                          return ThumbnailVideoPlayer(
+                            key: ValueKey('${item.id}_grid_video_$mediaIndex'),
+                            videoUrl: slide.videoUrl!,
+                            thumbnailUrl: slide.imageUrl,
+                            bottomOffset: widget.columnCount == 1 ? 14.0 : 8.0,
+                            muteNotifier: widget.muteNotifier,
+                            progressBarBottomOffset: 0.0,
+                            enableAutoplay: widget.columnCount == 1 &&
+                                activeSlideIndex == mediaIndex,
+                            hideBrokenImages: widget.hideBrokenImages,
+                            onMediaLoadError: _notifyImageLoadError,
+                          );
+                        }
+                        final url = slide.imageUrl;
                         return Image.network(
                           url,
                           fit: BoxFit.cover,
@@ -429,8 +507,8 @@ class _TweetGridItemState extends State<TweetGridItem> {
                                   ));
                       }()),
           ),
-          // 1列表示かつ複数画像の場合のインジケータ・操作ボタン
-          if (isMultiImageInOneColumn) ...[
+          // 1列表示かつ複数画像／複数動画の場合のインジケータ・操作ボタン
+          if (hasMultiMediaPager) ...[
             // ページ番号インジケータ（通常は右上、上部オーバーレイ併用時は右下）
             Positioned(
               top: widget.pageIndicatorAtBottom ? null : 6,
@@ -443,13 +521,13 @@ class _TweetGridItemState extends State<TweetGridItem> {
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: Text(
-                  '${_currentImageIndex + 1}/${item.mediaUrls.length}',
+                  '${activeSlideIndex + 1}/$slideCount',
                   style: const TextStyle(fontSize: 11, color: Colors.white),
                 ),
               ),
             ),
-            // 画面の大部分を占めている時の左右矢印（タップでのページ送り補助）
-            if (_isMostlyVisible && _currentImageIndex > 0)
+            // 画面の大部分を占めている時（または常時スワイプ許可時）の左右矢印（タップでのページ送り補助）
+            if (showSlideArrows && activeSlideIndex > 0)
               Positioned(
                 left: 4,
                 top: 0,
@@ -478,8 +556,7 @@ class _TweetGridItemState extends State<TweetGridItem> {
                   ),
                 ),
               ),
-            if (_isMostlyVisible &&
-                _currentImageIndex < item.mediaUrls.length - 1)
+            if (showSlideArrows && activeSlideIndex < slideCount - 1)
               Positioned(
                 right: 4,
                 top: 0,
@@ -545,4 +622,22 @@ class _TweetGridItemState extends State<TweetGridItem> {
       ),
     );
   }
+}
+
+/// [JA] 1列表示の複数メディア PageView 用スライド表現（動画または静止画）
+/// [EN] Slide representation (video or still image) for 1-column multi-media PageView
+class _OneColumnMediaSlide {
+  final String? videoUrl;
+  final String imageUrl;
+
+  const _OneColumnMediaSlide.video({
+    required String this.videoUrl,
+    required String thumbnailUrl,
+  }) : imageUrl = thumbnailUrl;
+
+  const _OneColumnMediaSlide.image({
+    required this.imageUrl,
+  }) : videoUrl = null;
+
+  bool get isVideo => videoUrl != null;
 }

@@ -113,6 +113,12 @@ class _ThumbnailVideoPlayerState extends State<ThumbnailVideoPlayer> {
       if (widget.enableAutoplay && _isMostlyVisible) {
         _initAndPlay();
       }
+    } else if (!oldWidget.enableAutoplay &&
+        widget.enableAutoplay &&
+        _isMostlyVisible &&
+        !_userPaused &&
+        _controller == null) {
+      _initAndPlay();
     }
   }
 
