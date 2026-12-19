@@ -39,6 +39,8 @@ class ReViewGallery extends StatefulWidget {
 
 class _ReViewGalleryState extends State<ReViewGallery>
     with WidgetsBindingObserver {
+  bool _isInBackground = false;
+
   @override
   void initState() {
     super.initState();
@@ -54,13 +56,20 @@ class _ReViewGalleryState extends State<ReViewGallery>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
-    // [JA] バックグラウンド移行時に画像キャッシュを解放し、Android OSのLMK (Low Memory Killer) によるKillを防ぐ
-    // [EN] Flush image cache when moving to background to prevent OS Low Memory Killer termination
+    // [JA] バックグラウンド移行時に画像キャッシュを1回だけ解放し、Android OSのLMKによるKillと重複実行を防ぐ
+    // [EN] Flush image cache once when moving to background to prevent OS LMK kill without duplicate clears
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
-      debugPrint('[Lifecycle] App moved to background: clearing image cache to avoid LMK kill');
-      PaintingBinding.instance.imageCache.clear();
-      PaintingBinding.instance.imageCache.clearLiveImages();
+      if (!_isInBackground) {
+        _isInBackground = true;
+        debugPrint(
+          '[Lifecycle] App moved to background: clearing image cache to avoid LMK kill',
+        );
+        PaintingBinding.instance.imageCache.clear();
+        PaintingBinding.instance.imageCache.clearLiveImages();
+      }
+    } else if (state == AppLifecycleState.resumed) {
+      _isInBackground = false;
     }
   }
 

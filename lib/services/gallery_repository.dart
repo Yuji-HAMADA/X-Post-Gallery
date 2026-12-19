@@ -31,6 +31,20 @@ class GalleryData {
 }
 
 class GalleryRepository {
+  static const int _maxUserGistCacheEntries = 60;
+  static const Duration _userGistCacheTtl = Duration(minutes: 5);
+
+  final http.Client? _httpClient;
+  final DateTime Function() _clock;
+  final Map<String, ({String body, DateTime fetchedAt})> _userGistRawCache = {};
+  final Map<String, Future<String>> _inFlightUserGistFetches = {};
+
+  GalleryRepository({
+    http.Client? httpClient,
+    DateTime Function()? clock,
+  }) : _httpClient = httpClient,
+       _clock = clock ?? DateTime.now;
+
   static const String _keyDataSource = 'selected_data_source';
   static const String _keyGistId = 'last_gist_id';
   static const String _keyAdminAuth = 'admin_authenticated';
@@ -68,6 +82,17 @@ class GalleryRepository {
     if (_source != newSource) {
       _source = newSource;
       lastGistFilename = null;
+      invalidateUserGistCache();
+    }
+  }
+
+  /// [JA] 子 Gist のインメモリキャッシュを破棄する（gistId 省略時は全件クリア）
+  /// [EN] Invalidates the in-memory child Gist cache (clears all when gistId is omitted)
+  void invalidateUserGistCache([String? gistId]) {
+    if (gistId == null) {
+      _userGistRawCache.clear();
+    } else {
+      _userGistRawCache.remove(gistId.trim());
     }
   }
 
@@ -92,12 +117,62 @@ class GalleryRepository {
   /// data.json → gallary_data.json フォールバック付きで Gist raw を取得
   Future<http.Response> _fetchGistRaw(String gistId) async {
     final baseUrl = _gistRawBaseUrl(gistId);
-    final t = DateTime.now().millisecondsSinceEpoch;
-    var response = await http.get(Uri.parse('${baseUrl}data.json?t=$t'));
+    final t = _clock().millisecondsSinceEpoch;
+    Future<http.Response> getUri(Uri uri) =>
+        _httpClient != null ? _httpClient.get(uri) : http.get(uri);
+    var response = await getUri(Uri.parse('${baseUrl}data.json?t=$t'));
     if (response.statusCode == 404) {
-      response = await http.get(Uri.parse('${baseUrl}gallary_data.json?t=$t'));
+      response = await getUri(Uri.parse('${baseUrl}gallary_data.json?t=$t'));
     }
     return response;
+  }
+
+  /// [JA] 子 Gist raw JSON をインメモリキャッシュ＋同時リクエスト合流付きで取得する
+  /// [EN] Fetches child Gist raw JSON with bounded LRU in-memory cache and in-flight dedup
+  Future<String> _fetchUserGistBodyCached(
+    String gistId, {
+    required String Function(String) errorMessageBuilder,
+  }) async {
+    final key = gistId.trim();
+    final now = _clock();
+    final cached = _userGistRawCache[key];
+    if (cached != null) {
+      if (now.difference(cached.fetchedAt) <= _userGistCacheTtl) {
+        // LRU 順を最新へ更新
+        _userGistRawCache.remove(key);
+        _userGistRawCache[key] = cached;
+        return cached.body;
+      }
+      _userGistRawCache.remove(key);
+    }
+
+    final existingFuture = _inFlightUserGistFetches[key];
+    if (existingFuture != null) {
+      return existingFuture;
+    }
+
+    final future = () async {
+      final response = await _fetchGistRaw(key);
+      if (response.statusCode != 200) {
+        throw Exception(errorMessageBuilder(key));
+      }
+      final body = utf8.decode(response.bodyBytes);
+      _userGistRawCache.remove(key);
+      _userGistRawCache[key] = (body: body, fetchedAt: _clock());
+      while (_userGistRawCache.length > _maxUserGistCacheEntries) {
+        _userGistRawCache.remove(_userGistRawCache.keys.first);
+      }
+      return body;
+    }();
+
+    _inFlightUserGistFetches[key] = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_inFlightUserGistFetches[key], future)) {
+        _inFlightUserGistFetches.remove(key);
+      }
+    }
   }
 
   /// Gist からギャラリーデータを取得（キャッシュ対応）
@@ -218,23 +293,28 @@ class GalleryRepository {
 
   /// ユーザー別Gistからツイートを取得（階層構造: users -> username -> tweets）
   Future<List<TweetItem>> fetchUserGist(String gistId, String username) async {
-    debugPrint('[fetchUserGist] START: username=$username, gistId=$gistId');
-    final response = await _fetchGistRaw(gistId);
-    if (response.statusCode != 200) {
-      throw Exception(AppLocalizations.current.failedToLoadUserGallery(gistId));
+    final key = gistId.trim();
+    final isCached = _userGistRawCache.containsKey(key);
+    if (!isCached && !_inFlightUserGistFetches.containsKey(key)) {
+      debugPrint('[fetchUserGist] START: username=$username, gistId=$key');
     }
-    return parseUserGistJson(utf8.decode(response.bodyBytes), username);
+    final body = await _fetchUserGistBodyCached(
+      key,
+      errorMessageBuilder: (id) =>
+          AppLocalizations.current.failedToLoadUserGallery(id),
+    );
+    return parseUserGistJson(body, username);
   }
 
   /// Gist内の全ユーザーのツイートを結合して返す（キーワード検索用）
   Future<List<TweetItem>> fetchAllGistTweets(String gistId) async {
-    final response = await _fetchGistRaw(gistId);
+    final body = await _fetchUserGistBodyCached(
+      gistId,
+      errorMessageBuilder: (id) =>
+          AppLocalizations.current.failedToLoadGist(id),
+    );
 
-    if (response.statusCode != 200) {
-      throw Exception(AppLocalizations.current.failedToLoadGist(gistId));
-    }
-
-    final data = json.decode(utf8.decode(response.bodyBytes));
+    final data = json.decode(body);
     final List<TweetItem> allTweets = [];
 
     // multi-user形式: users -> username -> tweets を全結合
@@ -440,6 +520,7 @@ class GalleryRepository {
   }
 
   Future<void> clearCache() async {
+    invalidateUserGistCache();
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_scopedKey(_keyCachedData));
     await prefs.remove(_scopedKey(_keyCachedUpdatedAt));

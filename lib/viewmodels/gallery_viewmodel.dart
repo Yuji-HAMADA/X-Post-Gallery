@@ -1177,6 +1177,7 @@ class GalleryViewModel extends ChangeNotifier {
 
     if (remainingCount != null) {
       _recentlyModifiedChildGists.add(gistId);
+      _repository.invalidateUserGistCache(gistId);
 
       // Master Gist の代表サムネイルが削除対象に含まれていた場合（または最新投稿日時が変わった場合）、
       // ピン留めメディア投稿を優先しつつ最新投稿の createdAt を維持した代表アイテムへ差し替え
@@ -1350,6 +1351,7 @@ class GalleryViewModel extends ChangeNotifier {
           );
           if (updated) {
             _recentlyModifiedChildGists.add(gistId);
+            _repository.invalidateUserGistCache(gistId);
           }
         } catch (e) {
           debugPrint('deleteUser child gist update error: $e');

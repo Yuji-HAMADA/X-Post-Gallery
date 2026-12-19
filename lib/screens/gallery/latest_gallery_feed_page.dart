@@ -45,6 +45,7 @@ class _PendingUserEntry {
 }
 
 class _LatestGalleryFeedPageState extends State<LatestGalleryFeedPage> {
+  static const int _initialBatchSize = 5;
   static const int _batchSize = 10;
   static const int _fetchConcurrency = 4;
 
@@ -180,7 +181,7 @@ class _LatestGalleryFeedPageState extends State<LatestGalleryFeedPage> {
       return;
     }
 
-    await _loadMoreBatch(_batchSize);
+    await _loadMoreBatch(_initialBatchSize);
     if (mounted && !_initialized) {
       setState(() => _initialized = true);
     }
