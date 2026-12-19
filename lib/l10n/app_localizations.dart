@@ -110,6 +110,7 @@ class AppLocalizations {
       isJapanese ? '画像の隙間を切り替え' : 'Toggle image gap';
   String get tooltipPinToTop => isJapanese ? '一番上に移動' : 'Pin to top';
   String get tooltipUnpin => isJapanese ? 'ピン留めを解除' : 'Unpin from top';
+  String get tooltipFollowingBadge => isJapanese ? 'フォロー中' : 'Following';
   String get tooltipFullFetchedBadge =>
       isJapanese ? '全件取得済み' : 'All posts fetched';
   String get tooltipFullClassifiedBadge => isJapanese

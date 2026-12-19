@@ -46,6 +46,7 @@ void main() {
       expect(l10n.tooltipToggleGap, '画像の隙間を切り替え');
       expect(l10n.tooltipPinToTop, '一番上に移動');
       expect(l10n.tooltipUnpin, 'ピン留めを解除');
+      expect(l10n.tooltipFollowingBadge, 'フォロー中');
       expect(l10n.tooltipFullFetchedBadge, '全件取得済み');
       expect(l10n.tooltipFullClassifiedBadge, '全件取得・分類済み');
       expect(l10n.tooltipBadgeFilter, 'バッジで絞り込み');
@@ -271,6 +272,7 @@ void main() {
       expect(l10n.tooltipToggleGap, 'Toggle image gap');
       expect(l10n.tooltipPinToTop, 'Pin to top');
       expect(l10n.tooltipUnpin, 'Unpin from top');
+      expect(l10n.tooltipFollowingBadge, 'Following');
       expect(l10n.tooltipFullFetchedBadge, 'All posts fetched');
       expect(
         l10n.tooltipFullClassifiedBadge,

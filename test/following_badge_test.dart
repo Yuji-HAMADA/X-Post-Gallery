@@ -4,12 +4,15 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:x_post_gallery/l10n/app_localizations.dart';
 import 'package:x_post_gallery/models/data_source.dart';
 import 'package:x_post_gallery/models/tweet_item.dart';
 import 'package:x_post_gallery/models/user_gist_entry.dart';
+import 'package:x_post_gallery/screens/gallery/components/account_status_actions.dart';
 import 'package:x_post_gallery/screens/gallery/components/user_card.dart';
 import 'package:x_post_gallery/services/gallery_repository.dart';
 import 'package:x_post_gallery/services/github_service.dart';
@@ -240,4 +243,116 @@ void main() {
     expect(find.byKey(const ValueKey('following_badge_other_user')), findsNothing);
     expect(find.byIcon(Icons.how_to_reg), findsOneWidget);
   });
+
+  testWidgets(
+    'AccountStatusActions renders following badge to the left of full-fetched badge for followed X accounts only',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      dotenv.loadFromString(
+        envString: 'MASTER_GIST_ID=dummy_master\nFAVORITE_GIST_ID=dummy_fav',
+      );
+
+      final vm = GalleryViewModel(
+        repository: _StubRepoWithFullFetched(),
+        githubService: _StubGitHubService(
+          followingJson: jsonEncode({
+            'following_users': ['followed_user'],
+          }),
+        ),
+      );
+      await vm.loadGallery('dummy_master');
+
+      Future<void> pumpAppBar(String username) async {
+        await tester.pumpWidget(
+          ChangeNotifierProvider<GalleryViewModel>.value(
+            value: vm,
+            child: MaterialApp(
+              locale: const Locale('ja'),
+              localizationsDelegates: const [
+                AppLocalizations.delegate,
+                GlobalMaterialLocalizations.delegate,
+                GlobalWidgetsLocalizations.delegate,
+                GlobalCupertinoLocalizations.delegate,
+              ],
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: Scaffold(
+                appBar: AppBar(
+                  title: Text('@$username'),
+                  actions: [
+                    AccountStatusActions(vm: vm, username: username),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      // 1. フォロー中かつ全件取得済み X アカウント: フォロー中アイコンが verified バッジの左に表示される
+      await pumpAppBar('followed_user');
+      final followingFinder = find.byKey(
+        const ValueKey('account_following_badge_followed_user'),
+      );
+      final verifiedFinder = find.byKey(
+        const ValueKey('account_full_fetched_badge_followed_user'),
+      );
+      expect(followingFinder, findsOneWidget);
+      expect(verifiedFinder, findsOneWidget);
+      expect(
+        tester.getCenter(followingFinder).dx <
+            tester.getCenter(verifiedFinder).dx,
+        isTrue,
+      );
+      final followingIcon = tester.widget<Icon>(
+        find.descendant(of: followingFinder, matching: find.byType(Icon)),
+      );
+      expect(followingIcon.icon, Icons.how_to_reg);
+      expect(followingIcon.color, Colors.lightBlueAccent);
+      expect(find.byTooltip('フォロー中'), findsOneWidget);
+
+      // 2. 未フォロー X アカウント: フォロー中アイコンは非表示
+      await pumpAppBar('other_user');
+      expect(
+        find.byKey(const ValueKey('account_following_badge_other_user')),
+        findsNothing,
+      );
+      expect(find.byIcon(Icons.how_to_reg), findsNothing);
+
+      // 3. Instagram ソース切替時はフォロー中アイコンを表示しない
+      await vm.switchSource(DataSource.instagram);
+      await pumpAppBar('followed_user');
+      expect(
+        find.byKey(const ValueKey('account_following_badge_followed_user')),
+        findsNothing,
+      );
+    },
+  );
+}
+
+class _StubRepoWithFullFetched extends _StubRepo {
+  @override
+  Future<GalleryData> fetchGalleryData(
+    String gistId, {
+    String? remoteUpdatedAt,
+  }) async {
+    return GalleryData(
+      userName: 'tester',
+      items: const [],
+      userGists: const {
+        'followed_user': 'gist_1',
+        'other_user': 'gist_2',
+      },
+      userGistEntries: {
+        'followed_user': UserGistEntry(
+          gistId: 'gist_1',
+          isFullFetched: true,
+        ),
+        'other_user': UserGistEntry(
+          gistId: 'gist_2',
+          isFullFetched: true,
+        ),
+      },
+    );
+  }
 }

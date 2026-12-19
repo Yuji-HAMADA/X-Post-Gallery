@@ -9,9 +9,9 @@ Color fullFetchedBadgeColor({required bool isFullClassified}) =>
     isFullClassified ? Colors.greenAccent : Colors.orangeAccent;
 
 /// [JA] アカウント画面 AppBar 用の共通ステータスアクション
-///      （全件取得・分類済み verified バッジ ＋ 排他ピン/お気に入りボタン）
-/// [EN] Shared AppBar actions for account galleries: full-fetched/classified badge
-///      and exclusive pin/favorite toggle button
+///      （フォロー中アイコン ＋ 全件取得・分類済み verified バッジ ＋ 排他ピン/お気に入りボタン）
+/// [EN] Shared AppBar actions for account galleries: following badge,
+///      full-fetched/classified badge, and exclusive pin/favorite toggle button
 class AccountStatusActions extends StatelessWidget {
   final GalleryViewModel vm;
   final String username;
@@ -26,6 +26,7 @@ class AccountStatusActions extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final entry = vm.getUserGistEntry(username);
+    final isFollowing = vm.isFollowing(username);
     final isFullClassified = entry?.isFullClassified ?? false;
     final isFullFetched = (entry?.isFullFetched ?? false) || isFullClassified;
     final isFav = vm.isFavorite(username);
@@ -35,6 +36,20 @@ class AccountStatusActions extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (isFollowing)
+          Tooltip(
+            message: l10n.tooltipFollowingBadge,
+            triggerMode: TooltipTriggerMode.tap,
+            child: Padding(
+              key: ValueKey('account_following_badge_$username'),
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+              child: const Icon(
+                Icons.how_to_reg,
+                color: Colors.lightBlueAccent,
+                size: 20,
+              ),
+            ),
+          ),
         if (isFullFetched)
           Tooltip(
             message: isFullClassified
