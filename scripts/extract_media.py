@@ -1819,13 +1819,15 @@ async def run():
             raw_h = getattr(response, "headers", None)
             return raw_h if isinstance(raw_h, dict) else {}
 
-        def _persist_rate_limit_headers(url_str, headers, *, requests_used=None):
+        def _persist_rate_limit_headers(url_str, headers, *, requests_used=None, force_remaining_zero=False):
             if not isinstance(headers, dict):
-                return
+                return None
             lower_h = {str(k).lower(): v for k, v in headers.items()}
             lim = AdaptiveRateLimitPacer._parse_int(lower_h.get("x-rate-limit-limit"))
             rem = AdaptiveRateLimitPacer._parse_int(lower_h.get("x-rate-limit-remaining"))
             rst = AdaptiveRateLimitPacer._parse_int(lower_h.get("x-rate-limit-reset"))
+            if force_remaining_zero and rem is None and rst is not None:
+                rem = 0
             if rem is not None and rst is not None:
                 update_x_rate_limit_state(
                     normalize_x_endpoint_name(url_str),
@@ -1834,6 +1836,7 @@ async def run():
                     reset_ts=rst,
                     requests_used=requests_used,
                 )
+            return rst
 
         async def handle_response(response):
             nonlocal rate_limit_hit, first_user_tweets_resp_seen, cursor_injection_failed, graphql_mode_active, observed_x_media_count
@@ -1847,8 +1850,15 @@ async def run():
                 # ViewerBadgeCounts 等の通知バッジAPIやサードパーティの 429 は無視する
                 if is_timeline_gql or is_core_x_rate_limit_url(response.url):
                     resp_headers = await _extract_response_headers(response)
-                    _persist_rate_limit_headers(response.url, resp_headers)
-                    print(f"⚠️ X API Rate limit (429) hit on: {response.url.split('?')[0]}")
+                    rst = _persist_rate_limit_headers(
+                        response.url, resp_headers, force_remaining_zero=True
+                    )
+                    rst_note = (
+                        f" (reset_in={max(0, int(rst - time.time()))}s)"
+                        if rst is not None
+                        else ""
+                    )
+                    print(f"⚠️ X API Rate limit (429) hit on: {response.url.split('?')[0]}{rst_note}")
                     rate_limit_hit = True
                 return
 

@@ -39,7 +39,12 @@ from shared_browser import (
     connect_shared_cdp_context,
     enable_native_cdp_resource_blocking,
 )
-from adaptive_cooldown import compute_adaptive_account_cooldown
+from adaptive_cooldown import (
+    compute_adaptive_account_cooldown,
+    compute_x_429_wait_seconds,
+    normalize_x_endpoint_name,
+    update_x_rate_limit_state,
+)
 from extract_media import AUTH_PATH, DATA_DIR, dismiss_modals, enable_fast_resource_blocking, wait_for_timeline
 from extract_instagram_media import AUTH_PATH as IG_AUTH_PATH, extract_posts_from_payload as extract_ig_posts_from_payload
 from extract_tiktok_media import (
@@ -937,10 +942,29 @@ async def run_expansion_loop(args, gist_id):
         x_rate_limit_hit = False
         response_handler = None
         if platform == "x":
-            def _on_x_response(response):
+            async def _on_x_response(response):
                 nonlocal x_rate_limit_hit
                 if response.status == 429 and is_x_home_rate_limit_url(response.url):
-                    print(f"⚠️ X Home timeline rate limit (429) hit on: {response.url.split('?')[0]}")
+                    rst_val = None
+                    try:
+                        hdrs = await response.all_headers() if hasattr(response, "all_headers") else getattr(response, "headers", None)
+                        if isinstance(hdrs, dict):
+                            lower_h = {str(k).lower(): v for k, v in hdrs.items()}
+                            raw_rst = lower_h.get("x-rate-limit-reset")
+                            raw_lim = lower_h.get("x-rate-limit-limit")
+                            if raw_rst is not None and str(raw_rst).strip().isdigit():
+                                rst_val = int(str(raw_rst).strip())
+                                lim_val = int(str(raw_lim).strip()) if (raw_lim is not None and str(raw_lim).strip().isdigit()) else None
+                                update_x_rate_limit_state(
+                                    normalize_x_endpoint_name(response.url),
+                                    limit=lim_val,
+                                    remaining=0,
+                                    reset_ts=rst_val,
+                                )
+                    except Exception:
+                        pass
+                    rst_note = f" (reset_in={max(0, int(rst_val - time.time()))}s)" if rst_val else ""
+                    print(f"⚠️ X Home timeline rate limit (429) hit on: {response.url.split('?')[0]}{rst_note}")
                     x_rate_limit_hit = True
 
             response_handler = _on_x_response
@@ -1063,9 +1087,12 @@ async def run_expansion_loop(args, gist_id):
                         # 低スペックPC・並列クロール時の描画遅延に備え、<article> 出現まで待機
                         tl_status = await wait_for_timeline(page, timeout=25)
                         if x_rate_limit_hit:
-                            wait_mins = round(args.rate_limit_wait / 60, 1)
-                            print(f"🚨 Rate limit (429) on X home timeline. Waiting {args.rate_limit_wait}s (~{wait_mins} min) before reload...")
-                            await asyncio.sleep(args.rate_limit_wait)
+                            actual_wait, wait_reason, _ = compute_x_429_wait_seconds(args.rate_limit_wait)
+                            wait_mins = round(actual_wait / 60, 1)
+                            print(f"🚨 Rate limit (429) on X home timeline. Waiting {actual_wait}s (~{wait_mins} min) [{wait_reason}] before reload...")
+                            await _interruptible_sleep(actual_wait)
+                            if stop_event.is_set():
+                                break
                             x_rate_limit_hit = False
                             await page.reload(wait_until="domcontentloaded", timeout=45000)
                             tl_status = await wait_for_timeline(page, timeout=25)
@@ -1202,10 +1229,14 @@ async def run_expansion_loop(args, gist_id):
                         if ret_code == 42 and not stop_event.is_set():
                             # 長時間の 429 待機に入る前に、ここまで溜まった Master Gist 差分を先に出しておく
                             await asyncio.to_thread(_safe_flush_pending, "before rate-limit pause")
-                            wait_mins = round(args.rate_limit_wait / 60, 1)
+                            if platform == "x":
+                                actual_wait, wait_reason, _ = compute_x_429_wait_seconds(args.rate_limit_wait)
+                            else:
+                                actual_wait, wait_reason = args.rate_limit_wait, f"fixed ({args.rate_limit_wait}s)"
+                            wait_mins = round(actual_wait / 60, 1)
                             print(f"\n🚨 Rate limit detected from {platform} (exit code 42) while processing @{account}.")
-                            print(f"⏳ Pausing for {args.rate_limit_wait}s (~{wait_mins} min) until rate limit resets...")
-                            await _interruptible_sleep(args.rate_limit_wait)
+                            print(f"⏳ Pausing for {actual_wait}s (~{wait_mins} min) [{wait_reason}] until rate limit resets...")
+                            await _interruptible_sleep(actual_wait)
                             if stop_event.is_set():
                                 break
                             print(f"🔄 Retrying @{target_account} after cooldown...")

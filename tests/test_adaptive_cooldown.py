@@ -148,6 +148,58 @@ class TestAdaptiveCooldown(unittest.TestCase):
             args = etc.parse_args()
         self.assertTrue(args.adaptive_cooldown)
 
+    def test_compute_x_429_wait_seconds_uses_exact_reset_header(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            x_file = os.path.join(tmpdir, "x_state.json")
+            now = 2_000_000.0
+            ac.update_x_rate_limit_state(
+                "UserOriginalsTimeline",
+                limit=50,
+                remaining=0,
+                reset_ts=int(now + 180),
+                state_file=x_file,
+                now_ts=now - 2.0,
+            )
+            wait, reason, from_header = ac.compute_x_429_wait_seconds(
+                fallback_wait_sec=900,
+                x_state_file=x_file,
+                padding_sec=5.0,
+                now_ts=now,
+            )
+            self.assertTrue(from_header)
+            self.assertEqual(wait, 185)
+            self.assertIn("UserOriginalsTimeline", reason)
+
+            # リセット直後 (-5秒) は最小待機 (15秒)
+            wait_min, _, from_h2 = ac.compute_x_429_wait_seconds(
+                fallback_wait_sec=900,
+                x_state_file=x_file,
+                min_wait_sec=15.0,
+                now_ts=now + 185.0,
+            )
+            self.assertTrue(from_h2)
+            self.assertEqual(wait_min, 15)
+
+            # fallback=0 は即 0 を返す
+            wait_zero, _, from_h3 = ac.compute_x_429_wait_seconds(
+                fallback_wait_sec=0,
+                x_state_file=x_file,
+                now_ts=now,
+            )
+            self.assertFalse(from_h3)
+            self.assertEqual(wait_zero, 0)
+
+    def test_compute_x_429_wait_seconds_falls_back_when_stale_or_missing(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            missing_file = os.path.join(tmpdir, "missing.json")
+            wait, _, from_header = ac.compute_x_429_wait_seconds(
+                fallback_wait_sec=900,
+                x_state_file=missing_file,
+                now_ts=2_000_000.0,
+            )
+            self.assertFalse(from_header)
+            self.assertEqual(wait, 900)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -9,6 +9,7 @@
 
 import argparse
 import json
+import math
 import os
 import random
 import time
@@ -303,6 +304,76 @@ def compute_adaptive_account_cooldown(
     return round(final_wait, 2), f"{active_mode} ({x_summary}, {g_summary})"
 
 
+def compute_x_429_wait_seconds(
+    fallback_wait_sec=900,
+    *,
+    x_state_file=X_RATE_LIMIT_STATE_FILE,
+    padding_sec=DEFAULT_X_RESET_PADDING_SECONDS,
+    min_wait_sec=15.0,
+    max_wait_sec=DEFAULT_MAX_RESET_WAIT_SECONDS,
+    fresh_sec=300.0,
+    now_ts=None,
+):
+    """
+    [JA] X の 429 レート制限発生時に data/.x_rate_limit_state.json に保存された
+         最新の x-rate-limit-reset 時刻から最小待機秒数を算出する。
+         有効なリセット時刻が無い場合は fallback_wait_sec (--rate-limit-wait) へフォールバックする。
+    [EN] Computes the minimum wait seconds until X's x-rate-limit-reset (+ padding) after a 429,
+         falling back to fallback_wait_sec when no fresh reset header is available.
+    """
+    fb = max(0, int(round(float(fallback_wait_sec or 0))))
+    if fb == 0:
+        return 0, "fallback_zero", False
+
+    now_t = time.time() if now_ts is None else float(now_ts)
+    state = _load_json_dict(x_state_file)
+    endpoints = state.get("endpoints") if isinstance(state, dict) else None
+    if not isinstance(endpoints, dict) or not endpoints:
+        return fb, f"fallback_no_x_headers ({fb}s)", False
+
+    best = None  # (priority_rank, updated_at, ep, rem, rst)
+    for ep, info in endpoints.items():
+        if not isinstance(info, dict):
+            continue
+        rem = info.get("remaining")
+        rst = info.get("reset_ts")
+        upd = info.get("updated_at")
+        if not isinstance(rem, (int, float)) or not isinstance(rst, (int, float)):
+            continue
+        upd_f = float(upd) if isinstance(upd, (int, float)) else 0.0
+        if upd_f > 0 and (now_t - upd_f) > float(fresh_sec):
+            continue
+        sec_until_reset = float(rst) - now_t
+        # 60秒以上前に既にリセット済みの古い記録は除外
+        if sec_until_reset < -60.0:
+            continue
+        rem_i = max(0, int(rem))
+        if rem_i == 0:
+            prio = 2
+        elif rem_i <= DEFAULT_X_PAUSE_THRESHOLD and sec_until_reset > 0:
+            prio = 1
+        else:
+            continue
+        cand = (prio, upd_f, ep, rem_i, float(rst))
+        if best is None or (cand[0], cand[1]) > (best[0], best[1]):
+            best = cand
+
+    if best is None:
+        return fb, f"fallback_no_exhausted_endpoint ({fb}s)", False
+
+    _, _, ep, rem_i, rst = best
+    sec_until_reset = max(0.0, rst - now_t)
+    cap = max(float(max_wait_sec), float(fb))
+    wait_i = int(
+        max(
+            float(min_wait_sec),
+            min(math.ceil(sec_until_reset + float(padding_sec)), cap),
+        )
+    )
+    reason = f"x_429_reset ({ep} rem={rem_i}, reset_in={int(round(sec_until_reset))}s + {int(round(padding_sec))}s)"
+    return wait_i, reason, True
+
+
 def main():
     parser = argparse.ArgumentParser(description="Compute adaptive inter-account cooldown")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -315,6 +386,13 @@ def main():
     p_calc.add_argument("--x-state-file", default=X_RATE_LIMIT_STATE_FILE)
     p_calc.add_argument("--gist-history-file", default=GIST_EDIT_HISTORY_FILE)
 
+    p_rl = sub.add_parser("rate-limit-wait", help="Print JSON with minimal wait_sec after X 429")
+    p_rl.add_argument("--fallback", type=int, default=900)
+    p_rl.add_argument("--padding", type=float, default=DEFAULT_X_RESET_PADDING_SECONDS)
+    p_rl.add_argument("--min-wait", type=float, default=15.0)
+    p_rl.add_argument("--max-wait", type=float, default=DEFAULT_MAX_RESET_WAIT_SECONDS)
+    p_rl.add_argument("--x-state-file", default=X_RATE_LIMIT_STATE_FILE)
+
     args = parser.parse_args()
     if args.cmd == "compute":
         wait_sec, reason = compute_adaptive_account_cooldown(
@@ -326,6 +404,20 @@ def main():
             gist_history_file=args.gist_history_file,
         )
         print(json.dumps({"wait_sec": wait_sec, "reason": reason}, ensure_ascii=False))
+    elif args.cmd == "rate-limit-wait":
+        wait_sec, reason, from_header = compute_x_429_wait_seconds(
+            fallback_wait_sec=args.fallback,
+            x_state_file=args.x_state_file,
+            padding_sec=args.padding,
+            min_wait_sec=args.min_wait,
+            max_wait_sec=args.max_wait,
+        )
+        print(
+            json.dumps(
+                {"wait_sec": wait_sec, "reason": reason, "from_header": from_header},
+                ensure_ascii=False,
+            )
+        )
 
 
 if __name__ == "__main__":

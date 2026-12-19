@@ -156,8 +156,25 @@ trap 'STOP_REQUESTED=1; echo -e "\n🛑 Interrupt received. Waiting for current 
 
 wait_for_rate_limit() {
   local step_label="$1"
-  echo "🚨 [$(date '+%Y-%m-%d %H:%M:%S')] Rate limit detected in $step_label (exit 42). Waiting ${RATE_LIMIT_WAIT}s before resuming..."
-  local remaining="$RATE_LIMIT_WAIT"
+  local wait_sec="$RATE_LIMIT_WAIT"
+  local wait_reason="fixed (${RATE_LIMIT_WAIT}s)"
+  if [[ "${PLATFORM:-x}" == "x" && "$RATE_LIMIT_WAIT" -gt 0 ]]; then
+    local rl_py rl_json parsed_wait parsed_reason
+    rl_py="$(find_venv_python "$PROJECT_DIR")"
+    if [[ -n "$rl_py" && -f "$SCRIPT_DIR/adaptive_cooldown.py" ]]; then
+      rl_json=$("$rl_py" "$SCRIPT_DIR/adaptive_cooldown.py" rate-limit-wait --fallback "$RATE_LIMIT_WAIT" 2>/dev/null || echo "")
+      if [[ -n "$rl_json" ]] && command -v jq >/dev/null 2>&1; then
+        parsed_wait=$(echo "$rl_json" | jq -r '.wait_sec // empty' 2>/dev/null || echo "")
+        parsed_reason=$(echo "$rl_json" | jq -r '.reason // empty' 2>/dev/null || echo "")
+        if [[ "$parsed_wait" =~ ^[0-9]+$ ]]; then
+          wait_sec="$parsed_wait"
+          [ -n "$parsed_reason" ] && wait_reason="$parsed_reason"
+        fi
+      fi
+    fi
+  fi
+  echo "🚨 [$(date '+%Y-%m-%d %H:%M:%S')] Rate limit detected in $step_label (exit 42). Waiting ${wait_sec}s [$wait_reason] before resuming..."
+  local remaining="$wait_sec"
   while [[ "$remaining" -gt 0 && "$STOP_REQUESTED" -eq 0 ]]; do
     local chunk=5
     if [[ "$remaining" -lt "$chunk" ]]; then
