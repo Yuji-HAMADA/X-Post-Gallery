@@ -21,6 +21,8 @@ GIST_EDIT_HISTORY_FILE = os.path.join(DATA_DIR, ".gist_edit_history.json")
 # GitHub Gist 編集二次レート制限（~100 PATCH/時間）に対する安全上限
 DEFAULT_GIST_EDIT_LIMIT_PER_HOUR = 80
 DEFAULT_GIST_EDIT_WINDOW_SECONDS = 3600
+DEFAULT_GIST_SLOWDOWN_RATIO = 0.85
+DEFAULT_GIST_SLOWDOWN_MAX_COOLDOWN = 35.0
 DEFAULT_X_PAUSE_THRESHOLD = 2
 DEFAULT_X_SAFETY_BUFFER = 3
 DEFAULT_X_RESET_PADDING_SECONDS = 5.0
@@ -228,7 +230,8 @@ def compute_gist_edit_cooldown(
     account_elapsed_sec=0.0,
     limit_per_hour=DEFAULT_GIST_EDIT_LIMIT_PER_HOUR,
     window_seconds=DEFAULT_GIST_EDIT_WINDOW_SECONDS,
-    max_cooldown=120.0,
+    slowdown_ratio=DEFAULT_GIST_SLOWDOWN_RATIO,
+    max_cooldown=DEFAULT_GIST_SLOWDOWN_MAX_COOLDOWN,
     now_ts=None,
 ):
     """GitHub Gist の 60 分ロール編集回数から必要な追加待機秒数を算出する"""
@@ -243,14 +246,23 @@ def compute_gist_edit_cooldown(
         oldest_expires_in = max(0.0, (edit_timestamps[0] + window_seconds) - now_t) + 2.0
         return oldest_expires_in, "gist_budget_wait", f"{summary} (window full, wait {int(oldest_expires_in)}s)"
 
-    # 75% 以上使用時は残り枠に合わせて緩やかに減速
-    if used >= int(lim * 0.75) and edit_timestamps:
+    # 85% 以上使用時は、直前アカウントで実際に Gist 編集が発生した場合のみ残り枠に応じて段階的に減速
+    slowdown_threshold = int(lim * float(slowdown_ratio))
+    if used >= slowdown_threshold and edit_timestamps:
+        last_edit_age = now_t - float(edit_timestamps[-1])
+        edited_in_last_account = last_edit_age <= (max(elapsed, 5.0) + 5.0)
+        if not edited_in_last_account:
+            return 0.0, None, f"{summary} (no edit this account)"
         remaining_edits = max(lim - used, 1)
         oldest_expires_in = max(1.0, (edit_timestamps[0] + window_seconds) - now_t)
         target_interval = oldest_expires_in / remaining_edits
-        wait = min(max(target_interval - elapsed, 0.0), max_cooldown)
+        # 85% -> 100% に向けて 0.25 -> 1.0 で緩やかに係数を上げ、急な待機スパイクを防ぐ
+        span = max(lim - slowdown_threshold, 1)
+        ramp = min(1.0, max(0.25, (used - slowdown_threshold + 1) / span))
+        scaled_target = target_interval * ramp
+        wait = min(max(scaled_target - elapsed, 0.0), float(max_cooldown))
         if wait > 0.5:
-            return wait, "gist_slowdown", f"{summary} (target={target_interval:.1f}s)"
+            return wait, "gist_slowdown", f"{summary} (target={scaled_target:.1f}s)"
 
     return 0.0, None, summary
 

@@ -128,6 +128,28 @@ class TestAdaptiveCooldown(unittest.TestCase):
             self.assertAlmostEqual(wait, 102.0, places=0)
             self.assertIn("gist_budget_wait", reason)
 
+    def test_gist_slowdown_threshold_cap_and_no_edit_skip(self):
+        now = 1_700_000_000.0
+        # 1. 65/80 (< 85% 閾値 68): 減速しない
+        ts_65 = [now - 1800] * 64 + [now - 2]
+        w1, m1, _ = ac.compute_gist_edit_cooldown(ts_65, account_elapsed_sec=10.0, now_ts=now)
+        self.assertEqual(w1, 0.0)
+        self.assertIsNone(m1)
+
+        # 2. 72/80 (>= 85%) かつ直前アカウントで編集なし (最終編集 120s 前, 処理 10s): 減速スキップ
+        ts_72_no_edit = [now - 1800] * 71 + [now - 120]
+        w2, m2, r2 = ac.compute_gist_edit_cooldown(ts_72_no_edit, account_elapsed_sec=10.0, now_ts=now)
+        self.assertEqual(w2, 0.0)
+        self.assertIsNone(m2)
+        self.assertIn("no edit this account", r2)
+
+        # 3. 72/80 (>= 85%) かつ直前アカウントで編集あり: 減速するが上限 35s 以下に抑える
+        ts_72_edited = [now - 1800] * 71 + [now - 2]
+        w3, m3, _ = ac.compute_gist_edit_cooldown(ts_72_edited, account_elapsed_sec=10.0, now_ts=now)
+        self.assertEqual(m3, "gist_slowdown")
+        self.assertGreater(w3, 0.0)
+        self.assertLessEqual(w3, ac.DEFAULT_GIST_SLOWDOWN_MAX_COOLDOWN)
+
     def test_missing_headers_falls_back_to_configured_cooldown(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             x_file = os.path.join(tmpdir, "missing.json")
