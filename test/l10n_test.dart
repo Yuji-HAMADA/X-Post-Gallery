@@ -157,6 +157,8 @@ void main() {
       expect(l10n.postedAt('2026-11-30 10:00'), '投稿日時: 2026-11-30 10:00');
       expect(l10n.viewOriginalPost, '元の投稿を見る');
       expect(l10n.videoLoadFailed, '動画の読み込みに失敗しました');
+      expect(l10n.latestFeedAll, '最新順（すべて）');
+      expect(l10n.latestFeedVideos, '最新順（動画のみ）');
       expect(l10n.randomSelectionAll, 'ランダム選択（すべて）');
       expect(l10n.randomSelectionVideos, 'ランダム選択（動画のみ）');
       expect(l10n.noVideosFound, '動画が見つかりませんでした');
@@ -402,6 +404,8 @@ void main() {
       expect(l10n.postedAt('2026-11-30 10:00'), 'Posted: 2026-11-30 10:00');
       expect(l10n.viewOriginalPost, 'View original post');
       expect(l10n.videoLoadFailed, 'Failed to load video');
+      expect(l10n.latestFeedAll, 'Latest (All)');
+      expect(l10n.latestFeedVideos, 'Latest (Videos)');
       expect(l10n.randomSelectionAll, 'Random selection (All)');
       expect(l10n.randomSelectionVideos, 'Random selection (Videos)');
       expect(l10n.noVideosFound, 'No videos found');

@@ -163,6 +163,10 @@ class AppLocalizations {
   String get visibleGalleriesLabel =>
       isJapanese ? '表示するギャラリー' : 'Visible galleries';
   String get alwaysVisibleLabel => isJapanese ? '常に表示' : 'Always visible';
+  String get latestFeedAll =>
+      isJapanese ? '最新順（すべて）' : 'Latest (All)';
+  String get latestFeedVideos =>
+      isJapanese ? '最新順（動画のみ）' : 'Latest (Videos)';
   String get randomSelectionAll =>
       isJapanese ? 'ランダム選択（すべて）' : 'Random selection (All)';
   String get randomSelectionVideos =>

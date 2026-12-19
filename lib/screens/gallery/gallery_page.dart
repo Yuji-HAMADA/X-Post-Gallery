@@ -12,6 +12,7 @@ import 'components/dialog_helpers.dart';
 import 'components/tweet_grid_view.dart';
 import 'components/user_card.dart';
 import 'user_gallery_swipe_page.dart';
+import 'latest_gallery_feed_page.dart';
 import 'random_gallery_swipe_page.dart';
 import 'user_search_results_page.dart';
 
@@ -56,6 +57,9 @@ class _GalleryPageState extends State<GalleryPage> {
   List<TweetItem>? _localItems; // Append後の再フィルタ結果を保持
 
   bool _supportsBadgeFilter(GalleryTab tab) =>
+      tab != GalleryTab.candidates && tab != GalleryTab.unavailable;
+
+  bool _supportsLatestFeed(GalleryTab tab) =>
       tab != GalleryTab.candidates && tab != GalleryTab.unavailable;
 
   bool _matchesBadgeFilter(GalleryViewModel vm, String username) =>
@@ -752,6 +756,12 @@ class _GalleryPageState extends State<GalleryPage> {
                     case 'search_user':
                       _handleSearchUser();
                       break;
+                    case 'latest_all':
+                      _openCurrentTabLatestFeed(videosOnly: false);
+                      break;
+                    case 'latest_video':
+                      _openCurrentTabLatestFeed(videosOnly: true);
+                      break;
                     case 'random_all':
                       _openCurrentTabRandomMode(videosOnly: false);
                       break;
@@ -781,6 +791,24 @@ class _GalleryPageState extends State<GalleryPage> {
                   }
                 },
                 itemBuilder: (context) => [
+                  if (_supportsLatestFeed(effectiveTab)) ...[
+                    PopupMenuItem(
+                      value: 'latest_all',
+                      child: ListTile(
+                        leading: const Icon(Icons.schedule),
+                        title: Text(l10n.latestFeedAll),
+                        dense: true,
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: 'latest_video',
+                      child: ListTile(
+                        leading: const Icon(Icons.video_library_outlined),
+                        title: Text(l10n.latestFeedVideos),
+                        dense: true,
+                      ),
+                    ),
+                  ],
                   PopupMenuItem(
                     value: 'random_all',
                     child: ListTile(
@@ -1310,6 +1338,37 @@ class _GalleryPageState extends State<GalleryPage> {
     return usernames.toList();
   }
 
+  Future<void> _openLatestFeedMode({
+    required List<String> usernames,
+    required String emptyMessage,
+    required String tabTitle,
+    required bool videosOnly,
+    String? categoryFilter,
+  }) async {
+    final l10n = AppLocalizations.of(context);
+    if (usernames.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(emptyMessage)),
+        );
+      }
+      return;
+    }
+
+    final modeLabel = videosOnly ? l10n.latestFeedVideos : l10n.latestFeedAll;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => LatestGalleryFeedPage(
+          usernames: usernames,
+          title: '$modeLabel ($tabTitle)',
+          videosOnly: videosOnly,
+          categoryFilter: categoryFilter,
+        ),
+      ),
+    );
+  }
+
   Future<void> _openRandomMode({
     required List<String> usernames,
     required String emptyMessage,
@@ -1477,6 +1536,19 @@ class _GalleryPageState extends State<GalleryPage> {
       context,
       targetLabel: scope.tabTitle,
       usernames: scope.usernames,
+    );
+  }
+
+  Future<void> _openCurrentTabLatestFeed({required bool videosOnly}) {
+    final l10n = AppLocalizations.of(context);
+    final vm = context.read<GalleryViewModel>();
+    final scope = _currentTabScope(vm, l10n);
+    return _openLatestFeedMode(
+      usernames: scope.usernames,
+      emptyMessage: scope.emptyMessage,
+      tabTitle: scope.tabTitle,
+      videosOnly: videosOnly,
+      categoryFilter: scope.categoryFilter,
     );
   }
 
