@@ -407,6 +407,64 @@ class TestMasterLoopScript(unittest.TestCase):
                 lines2 = [line.strip() for line in f if line.strip()]
             self.assertFalse(any("classify_full_fetched.py" in ln for ln in lines2))
 
+    def test_step25_auto_full_fetch_runs_after_step2_and_before_sort(self):
+        """--auto-full-fetch 指定時のみ Step 2 の直後・Step 3 の前に auto_full_fetch.py が実行されること"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            script_path, log_path = self._setup_stub_project(tmpdir)
+            venv_bin = os.path.join(tmpdir, ".venv", "bin")
+            os.makedirs(venv_bin, exist_ok=True)
+            fake_py = os.path.join(venv_bin, "python")
+            with open(fake_py, "w", encoding="utf-8") as f:
+                f.write(
+                    "#!/bin/bash\n"
+                    f'echo "python:$*" >> "{log_path}"\n'
+                    "exit 0\n"
+                )
+            os.chmod(fake_py, os.stat(fake_py).st_mode | stat.S_IXUSR)
+            with open(os.path.join(tmpdir, "scripts", "auto_full_fetch.py"), "w", encoding="utf-8") as f:
+                f.write("# stub\n")
+
+            res = subprocess.run(
+                [
+                    "bash",
+                    script_path,
+                    "--platform",
+                    "x",
+                    "--max-cycles",
+                    "1",
+                    "--classify-and-prune",
+                    "--adaptive-cooldown",
+                    "--auto-full-fetch",
+                    "10",
+                    "--auto-full-fetch-scope",
+                    "favorites",
+                    "--auto-full-fetch-order",
+                    "priority",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            with open(log_path, "r", encoding="utf-8") as f:
+                lines = [line.strip() for line in f if line.strip()]
+            self.assertEqual(len(lines), 4)
+            self.assertEqual(
+                lines[0],
+                "run_expand_timeline_local.sh:--max-cycles 1 --classify-and-prune --adaptive-cooldown",
+            )
+            self.assertEqual(
+                lines[1],
+                "run_scheduled_fetch_local.sh:--classify-and-prune --adaptive-cooldown",
+            )
+            self.assertIn(
+                "auto_full_fetch.py --platform x --limit 10 --scope favorites --order priority",
+                lines[2],
+            )
+            self.assertIn("--classify-and-prune", lines[2])
+            self.assertIn("--adaptive-cooldown", lines[2])
+            self.assertEqual(lines[3], "run_sort_master_local.sh:")
+
 
 if __name__ == "__main__":
     unittest.main()

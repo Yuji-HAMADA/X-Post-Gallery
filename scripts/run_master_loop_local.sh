@@ -29,6 +29,11 @@ Master Loop Options:
                             Max child Gist PATCHes in Step 0 per cycle (default: 30; 0 = skip Step 0)
   --orange-apply-delay <SEC>
                             Delay seconds between child Gist PATCHes in Step 0 (default: 3.0)
+  --auto-full-fetch <N>     Auto full-fetch up to N unbadged accounts after Step 2 per cycle (default: 0 = disabled; orange without --classify-and-prune, green with it; defers to next cycle on 429)
+  --auto-full-fetch-scope <pinned|favorites|all>
+                            Gallery scope for --auto-full-fetch (default: favorites = Pinned -> Favorites)
+  --auto-full-fetch-order <priority|lightest|recent>
+                            Selection order for --auto-full-fetch (default: priority = group order, newest post first)
 
 All other options (e.g., -n, --num-existing, --scroll-batch-size, --rate-limit-wait,
 --adaptive-cooldown, --slot, --no-headless) are forwarded to run_expand_timeline_local.sh / run_scheduled_fetch_local.sh.
@@ -50,6 +55,12 @@ CLASSIFY_AND_PRUNE=0
 ORANGE_PROMOTE_MAX_ACCOUNTS="${ORANGE_PROMOTE_MAX_ACCOUNTS:-40}"
 ORANGE_PROMOTE_MAX_CHILD_GISTS="${ORANGE_PROMOTE_MAX_CHILD_GISTS:-30}"
 ORANGE_PROMOTE_APPLY_DELAY="${ORANGE_PROMOTE_APPLY_DELAY:-3.0}"
+AUTO_FULL_FETCH_LIMIT="${AUTO_FULL_FETCH_LIMIT:-0}"
+AUTO_FULL_FETCH_SCOPE="${AUTO_FULL_FETCH_SCOPE:-favorites}"
+AUTO_FULL_FETCH_ORDER="${AUTO_FULL_FETCH_ORDER:-priority}"
+ADAPTIVE_COOLDOWN=0
+ACCOUNT_COOLDOWN_VAL="5"
+ACCOUNT_COOLDOWN_JITTER_VAL="10"
 RATE_LIMIT_WAIT="${RATE_LIMIT_WAIT:-900}"
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -60,6 +71,55 @@ while [[ $# -gt 0 ]]; do
     --classify-and-prune)
       CLASSIFY_AND_PRUNE=1
       PASS_ARGS+=("--classify-and-prune")
+      shift
+      ;;
+    --adaptive-cooldown)
+      ADAPTIVE_COOLDOWN=1
+      PASS_ARGS+=("--adaptive-cooldown")
+      shift
+      ;;
+    --account-cooldown)
+      ACCOUNT_COOLDOWN_VAL="$2"
+      PASS_ARGS+=("$1" "$2")
+      shift 2
+      ;;
+    --account-cooldown=*)
+      ACCOUNT_COOLDOWN_VAL="${1#*=}"
+      PASS_ARGS+=("$1")
+      shift
+      ;;
+    --account-cooldown-jitter)
+      ACCOUNT_COOLDOWN_JITTER_VAL="$2"
+      PASS_ARGS+=("$1" "$2")
+      shift 2
+      ;;
+    --account-cooldown-jitter=*)
+      ACCOUNT_COOLDOWN_JITTER_VAL="${1#*=}"
+      PASS_ARGS+=("$1")
+      shift
+      ;;
+    --auto-full-fetch)
+      AUTO_FULL_FETCH_LIMIT="$2"
+      shift 2
+      ;;
+    --auto-full-fetch=*)
+      AUTO_FULL_FETCH_LIMIT="${1#*=}"
+      shift
+      ;;
+    --auto-full-fetch-scope)
+      AUTO_FULL_FETCH_SCOPE="$2"
+      shift 2
+      ;;
+    --auto-full-fetch-scope=*)
+      AUTO_FULL_FETCH_SCOPE="${1#*=}"
+      shift
+      ;;
+    --auto-full-fetch-order)
+      AUTO_FULL_FETCH_ORDER="$2"
+      shift 2
+      ;;
+    --auto-full-fetch-order=*)
+      AUTO_FULL_FETCH_ORDER="${1#*=}"
       shift
       ;;
     --orange-max-accounts)
@@ -141,6 +201,10 @@ if ! [[ "$ORANGE_PROMOTE_MAX_ACCOUNTS" =~ ^[0-9]+$ ]]; then
 fi
 if ! [[ "$ORANGE_PROMOTE_MAX_CHILD_GISTS" =~ ^[0-9]+$ ]]; then
   echo "❌ Error: --orange-max-child-gists must be a non-negative integer (got: '$ORANGE_PROMOTE_MAX_CHILD_GISTS')." >&2
+  exit 1
+fi
+if ! [[ "$AUTO_FULL_FETCH_LIMIT" =~ ^[0-9]+$ ]]; then
+  echo "❌ Error: --auto-full-fetch must be a non-negative integer (got: '$AUTO_FULL_FETCH_LIMIT')." >&2
   exit 1
 fi
 
@@ -274,7 +338,49 @@ while true; do
     break
   done
 
-  # 2.5. X フォロー中アカウント一覧の定期自動同期（デフォルト 6 時間ごと、following.json のみ更新）
+  # 2.5a. --auto-full-fetch 指定時（X のみ）: バッジなしアカウントを最大 N 件だけ自動 --fetch-all
+  # （exit 42 時は待機せず切り上げて Step 3 / 次サイクルへ回す）
+  if [[ "$AUTO_FULL_FETCH_LIMIT" -gt 0 && "${PLATFORM:-x}" == "x" ]]; then
+    AFF_PY="$(find_venv_python "$PROJECT_DIR")"
+    if [[ -n "$AFF_PY" && -f "$SCRIPT_DIR/auto_full_fetch.py" ]]; then
+      AFF_ARGS=(
+        --platform x
+        --limit "$AUTO_FULL_FETCH_LIMIT"
+        --scope "$AUTO_FULL_FETCH_SCOPE"
+        --order "$AUTO_FULL_FETCH_ORDER"
+        --account-cooldown "$ACCOUNT_COOLDOWN_VAL"
+        --account-cooldown-jitter "$ACCOUNT_COOLDOWN_JITTER_VAL"
+      )
+      if [[ "$CLASSIFY_AND_PRUNE" -eq 1 ]]; then
+        AFF_ARGS+=(--classify-and-prune)
+      fi
+      if [[ "$ADAPTIVE_COOLDOWN" -eq 1 ]]; then
+        AFF_ARGS+=(--adaptive-cooldown)
+      fi
+      echo "▶️ [Step 2.5] Running auto_full_fetch.py (limit=$AUTO_FULL_FETCH_LIMIT, scope=$AUTO_FULL_FETCH_SCOPE, order=$AUTO_FULL_FETCH_ORDER)..."
+      set +e
+      "$AFF_PY" -u "$SCRIPT_DIR/auto_full_fetch.py" "${AFF_ARGS[@]}"
+      AFF_RC=$?
+      set -e
+      if [[ "$AFF_RC" -eq 41 ]]; then
+        echo "🚨 [$(date '+%Y-%m-%d %H:%M:%S')] Auth session expired for $PLATFORM_LABEL in Step 2.5 (exit 41). Stopping master loop immediately." >&2
+        exit 41
+      fi
+      if [[ "$AFF_RC" -eq 45 ]]; then
+        echo "🚨 [$(date '+%Y-%m-%d %H:%M:%S')] GitHub API authentication failed in Step 2.5 (HTTP 401 / exit 45). Stopping master loop immediately." >&2
+        exit 45
+      fi
+      if [[ "$AFF_RC" -ne 0 && "$AFF_RC" -ne 130 ]]; then
+        echo "⚠️ Warning: auto_full_fetch.py exited with code $AFF_RC. Proceeding with master loop."
+      fi
+      if [[ "$STOP_REQUESTED" -eq 1 || "$AFF_RC" -eq 130 ]]; then
+        echo "🛑 Master loop stopped cleanly."
+        exit 0
+      fi
+    fi
+  fi
+
+  # 2.5b. X フォロー中アカウント一覧の定期自動同期（デフォルト 6 時間ごと、following.json のみ更新）
   FOLLOW_PY="$(find_venv_python "$PROJECT_DIR")"
   if [[ "${PLATFORM:-x}" == "x" && -n "$FOLLOW_PY" && -f "$SCRIPT_DIR/sync_x_following.py" ]]; then
     set +e
