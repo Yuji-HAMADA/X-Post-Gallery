@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../l10n/app_localizations.dart';
 import '../../models/account_badge_filter.dart';
+import '../../models/account_following_filter.dart';
 import '../../models/data_source.dart';
 import '../../models/gallery_tab.dart';
 import '../../models/tweet_item.dart';
@@ -54,6 +55,7 @@ class _GalleryPageState extends State<GalleryPage> {
   late final PageController _pageController;
   GalleryTab _currentTab = GalleryTab.pinned;
   AccountBadgeFilter _badgeFilter = AccountBadgeFilter.all;
+  AccountFollowingFilter _followingFilter = AccountFollowingFilter.all;
   List<TweetItem>? _localItems; // Append後の再フィルタ結果を保持
 
   bool _supportsBadgeFilter(GalleryTab tab) =>
@@ -62,8 +64,81 @@ class _GalleryPageState extends State<GalleryPage> {
   bool _supportsLatestFeed(GalleryTab tab) =>
       tab != GalleryTab.candidates && tab != GalleryTab.unavailable;
 
+  bool _isFollowingFilterActive(GalleryViewModel vm) =>
+      _followingFilter != AccountFollowingFilter.all &&
+      vm.currentSource == DataSource.x;
+
+  bool _matchesFollowingFilter(GalleryViewModel vm, String username) =>
+      !_isFollowingFilterActive(vm) ||
+      _followingFilter.matches(isFollowing: vm.isFollowing(username));
+
   bool _matchesBadgeFilter(GalleryViewModel vm, String username) =>
       _badgeFilter.matches(vm.getUserGistEntry(username));
+
+  String _resolveEmptyMessage(
+    GalleryViewModel vm,
+    AppLocalizations l10n, {
+    required bool badgeActive,
+    required String fallback,
+  }) {
+    final followingActive = _isFollowingFilterActive(vm);
+    if (badgeActive && followingActive) {
+      return l10n.noAccountsMatchingFilters;
+    }
+    if (followingActive) {
+      return _followingFilter == AccountFollowingFilter.following
+          ? l10n.noAccountsMatchingFollowingFilter
+          : l10n.noAccountsMatchingNotFollowingFilter;
+    }
+    if (badgeActive) {
+      return l10n.noAccountsMatchingBadgeFilter;
+    }
+    return fallback;
+  }
+
+  Future<void> _showFollowingFilterDialog() async {
+    final l10n = AppLocalizations.of(context);
+    final selected = await showDialog<AccountFollowingFilter>(
+      context: context,
+      builder: (dialogContext) => SimpleDialog(
+        title: Text(l10n.followingFilterLabel),
+        children: AccountFollowingFilter.values.map((filter) {
+          final isSelected = _followingFilter == filter;
+          final (IconData icon, Color? color) = switch (filter) {
+            AccountFollowingFilter.all => (Icons.people_outline, null),
+            AccountFollowingFilter.following => (
+              Icons.how_to_reg,
+              Colors.lightBlueAccent,
+            ),
+            AccountFollowingFilter.notFollowing => (
+              Icons.person_outline,
+              Colors.orangeAccent,
+            ),
+          };
+          return SimpleDialogOption(
+            key: ValueKey('following_filter_option_${filter.name}'),
+            onPressed: () => Navigator.pop(dialogContext, filter),
+            child: Row(
+              children: [
+                Icon(icon, size: 20, color: color),
+                const SizedBox(width: 12),
+                Expanded(child: Text(filter.localizedLabel(l10n))),
+                if (isSelected)
+                  Icon(
+                    Icons.check,
+                    size: 18,
+                    color: Theme.of(dialogContext).colorScheme.primary,
+                  ),
+              ],
+            ),
+          );
+        }).toList(),
+      ),
+    );
+    if (selected != null && selected != _followingFilter && mounted) {
+      setState(() => _followingFilter = selected);
+    }
+  }
 
   @override
   void initState() {
@@ -741,7 +816,31 @@ class _GalleryPageState extends State<GalleryPage> {
                     : () => context.read<GalleryViewModel>().reloadGallery(),
               ),
               PopupMenuButton<String>(
-                icon: const Icon(Icons.menu),
+                icon: _isFollowingFilterActive(vm)
+                    ? Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          const Icon(Icons.menu),
+                          Positioned(
+                            right: -2,
+                            top: -2,
+                            child: SizedBox(
+                              width: 8,
+                              height: 8,
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: _followingFilter ==
+                                          AccountFollowingFilter.following
+                                      ? Colors.lightBlueAccent
+                                      : Colors.orangeAccent,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      )
+                    : const Icon(Icons.menu),
                 onSelected: (value) {
                   switch (value) {
                     case 'key':
@@ -767,6 +866,9 @@ class _GalleryPageState extends State<GalleryPage> {
                       break;
                     case 'random_video':
                       _openCurrentTabRandomMode(videosOnly: true);
+                      break;
+                    case 'following_filter':
+                      _showFollowingFilterDialog();
                       break;
                     case 'grid_columns':
                       showGridColumnsDialog(context);
@@ -860,6 +962,32 @@ class _GalleryPageState extends State<GalleryPage> {
                     ),
                   ),
                   const PopupMenuDivider(),
+                  if (vm.currentSource == DataSource.x)
+                    PopupMenuItem<String>(
+                      key: const ValueKey('following_filter_menu_item'),
+                      value: 'following_filter',
+                      child: ListTile(
+                        leading: Icon(
+                          _followingFilter ==
+                                  AccountFollowingFilter.notFollowing
+                              ? Icons.person_outline
+                              : Icons.how_to_reg,
+                          color: _followingFilter ==
+                                  AccountFollowingFilter.following
+                              ? Colors.lightBlueAccent
+                              : (_followingFilter ==
+                                        AccountFollowingFilter.notFollowing
+                                    ? Colors.orangeAccent
+                                    : null),
+                        ),
+                        title: Text(l10n.followingFilterLabel),
+                        subtitle: Text(
+                          _followingFilter.localizedLabel(l10n),
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        dense: true,
+                      ),
+                    ),
                   buildVisibleGalleriesMenuItem(context),
                   buildGridColumnsMenuItem(context),
                   buildRowHeightMenuItem(context),
@@ -1170,15 +1298,19 @@ class _GalleryPageState extends State<GalleryPage> {
       userFilter: (u) =>
           !vm.isUnavailable(u) &&
           vm.hasMediaCategory(u, category) &&
-          _matchesBadgeFilter(vm, u),
+          _matchesBadgeFilter(vm, u) &&
+          _matchesFollowingFilter(vm, u),
     );
 
     if (rawEntries.isEmpty) {
       final l10n = AppLocalizations.of(context);
       return _buildScrollableEmptyPlaceholder(
-        _badgeFilter != AccountBadgeFilter.all
-            ? l10n.noAccountsMatchingBadgeFilter
-            : l10n.noCategoryPostsYet,
+        _resolveEmptyMessage(
+          vm,
+          l10n,
+          badgeActive: _badgeFilter != AccountBadgeFilter.all,
+          fallback: l10n.noCategoryPostsYet,
+        ),
       );
     }
 
@@ -1237,6 +1369,9 @@ class _GalleryPageState extends State<GalleryPage> {
       userPriorities: userPriorities,
       prioritizePinned: isCandidateView,
       userFilter: (u) {
+        if (!_matchesFollowingFilter(vm, u)) {
+          return false;
+        }
         if (isUnavailableView) {
           return vm.isUnavailable(u);
         }
@@ -1255,20 +1390,26 @@ class _GalleryPageState extends State<GalleryPage> {
       },
     );
 
+    final badgeActive = !isUnavailableView &&
+        !isCandidateView &&
+        _badgeFilter != AccountBadgeFilter.all;
+    final followingActive = _isFollowingFilterActive(vm);
     if (entries.isEmpty &&
         (isCandidateView ||
             isOthersView ||
             isUnavailableView ||
-            _badgeFilter != AccountBadgeFilter.all)) {
+            badgeActive ||
+            followingActive)) {
       final l10n = AppLocalizations.of(context);
       return _buildScrollableEmptyPlaceholder(
-        isUnavailableView
-            ? l10n.noUnavailableYet
-            : (isCandidateView
-                  ? l10n.noCandidatesYet
-                  : (_badgeFilter != AccountBadgeFilter.all
-                        ? l10n.noAccountsMatchingBadgeFilter
-                        : l10n.noOthersYet)),
+        _resolveEmptyMessage(
+          vm,
+          l10n,
+          badgeActive: badgeActive,
+          fallback: isUnavailableView
+              ? l10n.noUnavailableYet
+              : (isCandidateView ? l10n.noCandidatesYet : l10n.noOthersYet),
+        ),
       );
     }
 
@@ -1307,13 +1448,20 @@ class _GalleryPageState extends State<GalleryPage> {
       userPriorities: userPriorities,
       prioritizePinned: false,
       includeEmptySeedUsers: false,
-      userFilter: (u) => _matchesBadgeFilter(vm, u),
+      userFilter: (u) =>
+          _matchesBadgeFilter(vm, u) && _matchesFollowingFilter(vm, u),
     );
 
-    if (entries.isEmpty && _badgeFilter != AccountBadgeFilter.all) {
+    final badgeActive = _badgeFilter != AccountBadgeFilter.all;
+    if (entries.isEmpty && (badgeActive || _isFollowingFilterActive(vm))) {
       final l10n = AppLocalizations.of(context);
       return _buildScrollableEmptyPlaceholder(
-        l10n.noAccountsMatchingBadgeFilter,
+        _resolveEmptyMessage(
+          vm,
+          l10n,
+          badgeActive: badgeActive,
+          fallback: pinnedOnly ? l10n.noPinnedFavoritesYet : l10n.noFavoritesYet,
+        ),
       );
     }
 
@@ -1425,12 +1573,16 @@ class _GalleryPageState extends State<GalleryPage> {
                 (u) =>
                     vm.isPinned(u) &&
                     !vm.isUnavailable(u) &&
-                    _matchesBadgeFilter(vm, u),
+                    _matchesBadgeFilter(vm, u) &&
+                    _matchesFollowingFilter(vm, u),
               )
               .toList(),
-          emptyMessage: badgeFilterActive
-              ? l10n.noAccountsMatchingBadgeFilter
-              : l10n.noPinnedFavoriteUsersRegistered,
+          emptyMessage: _resolveEmptyMessage(
+            vm,
+            l10n,
+            badgeActive: badgeFilterActive,
+            fallback: l10n.noPinnedFavoriteUsersRegistered,
+          ),
           tabTitle: l10n.tabPinned,
           categoryFilter: null,
         );
@@ -1441,12 +1593,16 @@ class _GalleryPageState extends State<GalleryPage> {
                 (u) =>
                     !vm.isPinned(u) &&
                     !vm.isUnavailable(u) &&
-                    _matchesBadgeFilter(vm, u),
+                    _matchesBadgeFilter(vm, u) &&
+                    _matchesFollowingFilter(vm, u),
               )
               .toList(),
-          emptyMessage: badgeFilterActive
-              ? l10n.noAccountsMatchingBadgeFilter
-              : l10n.noFavoriteUsersRegistered,
+          emptyMessage: _resolveEmptyMessage(
+            vm,
+            l10n,
+            badgeActive: badgeFilterActive,
+            fallback: l10n.noFavoriteUsersRegistered,
+          ),
           tabTitle: l10n.tabFavorites,
           categoryFilter: null,
         );
@@ -1458,12 +1614,16 @@ class _GalleryPageState extends State<GalleryPage> {
                     !vm.isUnavailable(username) &&
                     !vm.favoriteUsers.contains(username) &&
                     !vm.isCandidate(username) &&
-                    _matchesBadgeFilter(vm, username),
+                    _matchesBadgeFilter(vm, username) &&
+                    _matchesFollowingFilter(vm, username),
               )
               .toList(),
-          emptyMessage: badgeFilterActive
-              ? l10n.noAccountsMatchingBadgeFilter
-              : l10n.noOthersYet,
+          emptyMessage: _resolveEmptyMessage(
+            vm,
+            l10n,
+            badgeActive: badgeFilterActive,
+            fallback: l10n.noOthersYet,
+          ),
           tabTitle: l10n.tabOthers,
           categoryFilter: null,
         );
@@ -1474,12 +1634,16 @@ class _GalleryPageState extends State<GalleryPage> {
                 (username) =>
                     !vm.isUnavailable(username) &&
                     !vm.isCandidate(username) &&
-                    _matchesBadgeFilter(vm, username),
+                    _matchesBadgeFilter(vm, username) &&
+                    _matchesFollowingFilter(vm, username),
               )
               .toList(),
-          emptyMessage: badgeFilterActive
-              ? l10n.noAccountsMatchingBadgeFilter
-              : l10n.userNotFound,
+          emptyMessage: _resolveEmptyMessage(
+            vm,
+            l10n,
+            badgeActive: badgeFilterActive,
+            fallback: l10n.userNotFound,
+          ),
           tabTitle: l10n.tabUsers,
           categoryFilter: null,
         );
@@ -1490,19 +1654,34 @@ class _GalleryPageState extends State<GalleryPage> {
                 (username) =>
                     !vm.isUnavailable(username) &&
                     !vm.favoriteUsers.contains(username) &&
-                    vm.isCandidate(username),
+                    vm.isCandidate(username) &&
+                    _matchesFollowingFilter(vm, username),
               )
               .toList(),
-          emptyMessage: l10n.noCandidatesYet,
+          emptyMessage: _resolveEmptyMessage(
+            vm,
+            l10n,
+            badgeActive: false,
+            fallback: l10n.noCandidatesYet,
+          ),
           tabTitle: l10n.tabCandidate,
           categoryFilter: null,
         );
       case GalleryTab.unavailable:
         return (
           usernames: _getAllUsernames(vm.items)
-              .where((username) => vm.isUnavailable(username))
+              .where(
+                (username) =>
+                    vm.isUnavailable(username) &&
+                    _matchesFollowingFilter(vm, username),
+              )
               .toList(),
-          emptyMessage: l10n.noUnavailableYet,
+          emptyMessage: _resolveEmptyMessage(
+            vm,
+            l10n,
+            badgeActive: false,
+            fallback: l10n.noUnavailableYet,
+          ),
           tabTitle: l10n.tabUnavailable,
           categoryFilter: null,
         );
@@ -1516,12 +1695,16 @@ class _GalleryPageState extends State<GalleryPage> {
                 (username) =>
                     !vm.isUnavailable(username) &&
                     vm.hasMediaCategory(username, category) &&
-                    _matchesBadgeFilter(vm, username),
+                    _matchesBadgeFilter(vm, username) &&
+                    _matchesFollowingFilter(vm, username),
               )
               .toList(),
-          emptyMessage: badgeFilterActive
-              ? l10n.noAccountsMatchingBadgeFilter
-              : l10n.noCategoryPostsYet,
+          emptyMessage: _resolveEmptyMessage(
+            vm,
+            l10n,
+            badgeActive: badgeFilterActive,
+            fallback: l10n.noCategoryPostsYet,
+          ),
           tabTitle: effectiveTab.localizedTitle(l10n),
           categoryFilter: category,
         );

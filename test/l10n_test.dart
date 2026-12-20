@@ -58,6 +58,22 @@ void main() {
         l10n.noAccountsMatchingBadgeFilter,
         '選択中のバッジ条件に一致するアカウントはありません',
       );
+      expect(l10n.followingFilterLabel, 'フォロー状態');
+      expect(l10n.followingFilterAll, 'すべて');
+      expect(l10n.followingFilterFollowing, 'フォロー中のみ');
+      expect(l10n.followingFilterNotFollowing, '未フォローのみ');
+      expect(
+        l10n.noAccountsMatchingFollowingFilter,
+        'フォロー中のアカウントはありません',
+      );
+      expect(
+        l10n.noAccountsMatchingNotFollowingFilter,
+        '未フォローのアカウントはありません',
+      );
+      expect(
+        l10n.noAccountsMatchingFilters,
+        '現在のフィルター条件に一致するアカウントはありません',
+      );
       expect(
         l10n.tooltipStatusPinned,
         'ピン留め中（タップでお気に入り解除・長押しでピン解除）',
@@ -288,6 +304,22 @@ void main() {
       expect(
         l10n.noAccountsMatchingBadgeFilter,
         'No accounts match the selected badge filter',
+      );
+      expect(l10n.followingFilterLabel, 'Following Filter');
+      expect(l10n.followingFilterAll, 'All');
+      expect(l10n.followingFilterFollowing, 'Following only');
+      expect(l10n.followingFilterNotFollowing, 'Not following');
+      expect(
+        l10n.noAccountsMatchingFollowingFilter,
+        'No followed accounts found',
+      );
+      expect(
+        l10n.noAccountsMatchingNotFollowingFilter,
+        'No unfollowed accounts found',
+      );
+      expect(
+        l10n.noAccountsMatchingFilters,
+        'No accounts match the active filters',
       );
       expect(
         l10n.tooltipStatusPinned,

@@ -9,11 +9,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:x_post_gallery/l10n/app_localizations.dart';
+import 'package:x_post_gallery/models/account_following_filter.dart';
 import 'package:x_post_gallery/models/data_source.dart';
+import 'package:x_post_gallery/models/gallery_tab.dart';
 import 'package:x_post_gallery/models/tweet_item.dart';
 import 'package:x_post_gallery/models/user_gist_entry.dart';
 import 'package:x_post_gallery/screens/gallery/components/account_status_actions.dart';
 import 'package:x_post_gallery/screens/gallery/components/user_card.dart';
+import 'package:x_post_gallery/screens/gallery/gallery_page.dart';
+import 'package:x_post_gallery/screens/gallery/latest_gallery_feed_page.dart';
 import 'package:x_post_gallery/services/gallery_repository.dart';
 import 'package:x_post_gallery/services/github_service.dart';
 import 'package:x_post_gallery/viewmodels/gallery_viewmodel.dart';
@@ -328,6 +332,140 @@ void main() {
       );
     },
   );
+
+  test('AccountFollowingFilter.matches filters all / following / notFollowing', () {
+    expect(AccountFollowingFilter.all.matches(isFollowing: true), isTrue);
+    expect(AccountFollowingFilter.all.matches(isFollowing: false), isTrue);
+    expect(AccountFollowingFilter.following.matches(isFollowing: true), isTrue);
+    expect(AccountFollowingFilter.following.matches(isFollowing: false), isFalse);
+    expect(AccountFollowingFilter.notFollowing.matches(isFollowing: true), isFalse);
+    expect(AccountFollowingFilter.notFollowing.matches(isFollowing: false), isTrue);
+  });
+
+  testWidgets(
+    'GalleryPage hamburger menu following filter switches between All, Following only, and Not following',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      dotenv.loadFromString(
+        envString: 'MASTER_GIST_ID=dummy_master\nFAVORITE_GIST_ID=dummy_fav',
+      );
+
+      final vm = GalleryViewModel(
+        repository: _StubRepoWithUserGists(),
+        githubService: _StubGitHubService(
+          followingJson: jsonEncode({
+            'following_users': ['followed_user'],
+          }),
+        ),
+      );
+      await vm.loadGallery('dummy_master');
+      await vm.toggleFavorite('followed_user');
+      await vm.toggleFavorite('other_user');
+      await vm.togglePin('followed_user');
+      await vm.togglePin('other_user');
+      for (final tab in GalleryTab.values) {
+        if (!tab.isAlwaysVisible) {
+          await vm.setGalleryTabVisible(tab, false);
+        }
+      }
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider<GalleryViewModel>.value(
+          value: vm,
+          child: const MaterialApp(
+            locale: Locale('ja'),
+            localizationsDelegates: [
+              AppLocalizations.delegate,
+              GlobalMaterialLocalizations.delegate,
+              GlobalWidgetsLocalizations.delegate,
+              GlobalCupertinoLocalizations.delegate,
+            ],
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: GalleryPage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      Set<String> visibleUsers() => tester
+          .widgetList<UserCard>(find.byType(UserCard))
+          .map((c) => c.username)
+          .toSet();
+
+      // 初期状態（すべて）: 両方表示
+      expect(visibleUsers(), {'followed_user', 'other_user'});
+
+      // ハンバーガーメニューから「フォロー中のみ」を選択
+      await tester.tap(find.byIcon(Icons.menu));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('following_filter_menu_item')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('following_filter_option_following')),
+      );
+      await tester.pumpAndSettle();
+      expect(visibleUsers(), {'followed_user'});
+
+      // 最新順フィードもフォロー中のみに絞り込まれること
+      await tester.tap(find.byIcon(Icons.menu));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('最新順（すべて）'));
+      await tester.pumpAndSettle();
+      final feedFollowing = tester.widget<LatestGalleryFeedPage>(
+        find.byType(LatestGalleryFeedPage),
+      );
+      expect(feedFollowing.usernames, ['followed_user']);
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+
+      // 「未フォローのみ」を選択 -> other_user のみ表示
+      await tester.tap(find.byIcon(Icons.menu));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('following_filter_menu_item')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('following_filter_option_notFollowing')),
+      );
+      await tester.pumpAndSettle();
+      expect(visibleUsers(), {'other_user'});
+
+      // 「すべて」に戻すと両方表示される
+      await tester.tap(find.byIcon(Icons.menu));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('following_filter_menu_item')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('following_filter_option_all')),
+      );
+      await tester.pumpAndSettle();
+      expect(visibleUsers(), {'followed_user', 'other_user'});
+
+      // Instagram ソースではメニューにフォローフィルターが表示されない
+      await vm.switchSource(DataSource.instagram);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.menu));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('following_filter_menu_item')),
+        findsNothing,
+      );
+    },
+  );
+}
+
+class _StubRepoWithUserGists extends _StubRepo {
+  @override
+  Future<List<TweetItem>> fetchUserGist(String gistId, String username) async {
+    return [
+      TweetItem(
+        id: 't_$username',
+        fullText: '@$username: hi',
+        createdAt: '2026-05-02 10:00:00 JST',
+        mediaUrls: ['https://example.com/$username.jpg'],
+        username: username,
+      ),
+    ];
+  }
 }
 
 class _StubRepoWithFullFetched extends _StubRepo {

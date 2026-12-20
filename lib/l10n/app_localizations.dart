@@ -127,6 +127,22 @@ class AppLocalizations {
   String get noAccountsMatchingBadgeFilter => isJapanese
       ? '選択中のバッジ条件に一致するアカウントはありません'
       : 'No accounts match the selected badge filter';
+  String get followingFilterLabel =>
+      isJapanese ? 'フォロー状態' : 'Following Filter';
+  String get followingFilterAll => isJapanese ? 'すべて' : 'All';
+  String get followingFilterFollowing =>
+      isJapanese ? 'フォロー中のみ' : 'Following only';
+  String get followingFilterNotFollowing =>
+      isJapanese ? '未フォローのみ' : 'Not following';
+  String get noAccountsMatchingFollowingFilter => isJapanese
+      ? 'フォロー中のアカウントはありません'
+      : 'No followed accounts found';
+  String get noAccountsMatchingNotFollowingFilter => isJapanese
+      ? '未フォローのアカウントはありません'
+      : 'No unfollowed accounts found';
+  String get noAccountsMatchingFilters => isJapanese
+      ? '現在のフィルター条件に一致するアカウントはありません'
+      : 'No accounts match the active filters';
   String get tooltipStatusPinned => isJapanese
       ? 'ピン留め中（タップでお気に入り解除・長押しでピン解除）'
       : 'Pinned (tap to unfavorite, long-press to unpin)';
