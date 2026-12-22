@@ -15,7 +15,7 @@ class TestClassifyFullFetched(unittest.TestCase):
         master_data = {
             "user_gists": {
                 "pin_orange": {"gist_id": "g_pin", "full_fetched": True, "priority_updated_at": 1000},
-                "fav_orange": {"gist_id": "g_fav", "full_fetched": True, "priority_updated_at": 0},
+                "fav_orange": {"gist_id": "g_fav", "full_fetched": True, "priority_updated_at": 999999},
                 "usr_orange": {"gist_id": "g_usr", "full_fetched": True, "priority_updated_at": 0},
                 "already_green": {
                     "gist_id": "g_green",

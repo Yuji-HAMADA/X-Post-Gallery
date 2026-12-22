@@ -25,7 +25,8 @@ class TestAutoFullFetch(unittest.TestCase):
                 },
                 "fav_new": {
                     "gist_id": "g3",
-                    "priority_updated_at": 0,
+                    # 非ピン留めでも Master Gist 上 priority_updated_at > 0 が入るケースを再現
+                    "priority_updated_at": 999999,
                     "last_media_updated_at": 9000,
                     "post_count": 300,
                 },

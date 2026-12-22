@@ -116,14 +116,17 @@ def select_unbadged_accounts(
 
     fav_users_lower = set()
     pinned_users_lower = set()
+    has_pinned_users_key = False
     if isinstance(fav_data, dict):
         raw_favs = fav_data.get("favorite_users")
         if raw_favs is None:
             raw_favs = fav_data.get("users") or []
         fav_users_lower = {str(u).lower() for u in (raw_favs or []) if u}
-        pinned_users_lower = {
-            str(u).lower() for u in (fav_data.get("pinned_users") or []) if u
-        }
+        if isinstance(fav_data.get("pinned_users"), list):
+            has_pinned_users_key = True
+            pinned_users_lower = {
+                str(u).lower() for u in fav_data["pinned_users"] if u
+            }
 
     master_latest_map = _build_master_latest_ts_map(master_data)
     _has_resume = (
@@ -154,7 +157,11 @@ def select_unbadged_accounts(
 
         u_lower = username.lower()
         is_fav = u_lower in fav_users_lower
-        is_pinned = is_fav and (u_lower in pinned_users_lower or prio > 0)
+        # favorites.json に pinned_users がある場合はそれを正規のピン留め判定とする
+        # （Master Gist の priority_updated_at は新規登録時に非ピンでも >0 が入るため、旧形式のみフォールバック）
+        is_pinned = is_fav and (
+            (u_lower in pinned_users_lower) if has_pinned_users_key else (prio > 0)
+        )
 
         if scope == "pinned" and not is_pinned:
             continue
