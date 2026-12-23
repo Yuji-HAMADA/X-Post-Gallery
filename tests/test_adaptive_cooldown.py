@@ -82,11 +82,12 @@ class TestAdaptiveCooldown(unittest.TestCase):
             x_file = os.path.join(tmpdir, "x_state.json")
             g_file = os.path.join(tmpdir, "gist_hist.json")
             now = 1_700_000_000.0
+            # リセットまで 80 秒 -> 80 + 5 = 85 秒待機
             ac.update_x_rate_limit_state(
                 "UserOriginalsTimeline",
                 limit=50,
                 remaining=2,
-                reset_ts=int(now + 120),
+                reset_ts=int(now + 80),
                 state_file=x_file,
                 now_ts=now,
             )
@@ -97,8 +98,27 @@ class TestAdaptiveCooldown(unittest.TestCase):
                 now_ts=now,
                 jitter_enabled=False,
             )
-            self.assertEqual(wait, 125.0)
+            self.assertEqual(wait, 85.0)
             self.assertIn("x_reset_wait", reason)
+
+            # リセットまで 800 秒（13分超）でもクールダウン単発待機は 120 秒上限でキャップ（15分フリーズ防止）
+            ac.update_x_rate_limit_state(
+                "UserOriginalsTimeline",
+                limit=50,
+                remaining=1,
+                reset_ts=int(now + 800),
+                state_file=x_file,
+                now_ts=now,
+            )
+            wait_cap, reason_cap = ac.compute_adaptive_account_cooldown(
+                account_elapsed_sec=20.0,
+                x_state_file=x_file,
+                gist_history_file=g_file,
+                now_ts=now,
+                jitter_enabled=False,
+            )
+            self.assertEqual(wait_cap, ac.DEFAULT_X_COOLDOWN_MAX_RESET_WAIT_SECONDS)
+            self.assertIn("x_reset_wait", reason_cap)
 
     def test_gist_edit_rolling_budget_paces_and_caps(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -113,39 +133,69 @@ class TestAdaptiveCooldown(unittest.TestCase):
                 state_file=x_file,
                 now_ts=now,
             )
-            # 直近 60 分に上限 80 件の Gist PATCH を記録（最古は 3500 秒前 -> 残り 100 秒で枠解放）
+            # 直近 60 分に上限 90 件の Gist PATCH（最古 3500 秒前 -> 102 秒で枠解放、直前アカウントで編集あり）
             ac.record_gist_edits(1, history_file=g_file, now_ts=now - 3500)
-            ac.record_gist_edits(79, history_file=g_file, now_ts=now - 100)
+            ac.record_gist_edits(88, history_file=g_file, now_ts=now - 100)
+            ac.record_gist_edits(1, history_file=g_file, now_ts=now - 2)
 
             wait, reason = ac.compute_adaptive_account_cooldown(
                 account_elapsed_sec=20.0,
                 x_state_file=x_file,
                 gist_history_file=g_file,
-                gist_edit_limit_per_hour=80,
+                gist_edit_limit_per_hour=90,
                 now_ts=now,
                 jitter_enabled=False,
             )
             self.assertAlmostEqual(wait, 102.0, places=0)
             self.assertIn("gist_budget_wait", reason)
 
+            # 最古が 2000 秒前（解放まで 1600 秒）でも 120 秒上限でキャップし 15 分フリーズさせないこと
+            g_file_long = os.path.join(tmpdir, "gist_hist_long.json")
+            ac.record_gist_edits(89, history_file=g_file_long, now_ts=now - 2000)
+            ac.record_gist_edits(1, history_file=g_file_long, now_ts=now - 2)
+            wait_cap, reason_cap = ac.compute_adaptive_account_cooldown(
+                account_elapsed_sec=20.0,
+                x_state_file=x_file,
+                gist_history_file=g_file_long,
+                gist_edit_limit_per_hour=90,
+                now_ts=now,
+                jitter_enabled=False,
+            )
+            self.assertEqual(wait_cap, ac.DEFAULT_GIST_BUDGET_MAX_WAIT_SECONDS)
+            self.assertIn("gist_budget_wait", reason_cap)
+
+            # 満タンでも直前アカウントが編集なし（0件新着）なら Gist 待機をスキップすること
+            g_file_no_edit = os.path.join(tmpdir, "gist_hist_no_edit.json")
+            ac.record_gist_edits(90, history_file=g_file_no_edit, now_ts=now - 200)
+            wait_no_edit, reason_no_edit = ac.compute_adaptive_account_cooldown(
+                account_elapsed_sec=10.0,
+                x_state_file=x_file,
+                gist_history_file=g_file_no_edit,
+                gist_edit_limit_per_hour=90,
+                now_ts=now,
+                jitter_enabled=False,
+            )
+            self.assertEqual(wait_no_edit, 1.0)
+            self.assertIn("no edit this account", reason_no_edit)
+
     def test_gist_slowdown_threshold_cap_and_no_edit_skip(self):
         now = 1_700_000_000.0
-        # 1. 65/80 (< 85% 閾値 68): 減速しない
-        ts_65 = [now - 1800] * 64 + [now - 2]
-        w1, m1, _ = ac.compute_gist_edit_cooldown(ts_65, account_elapsed_sec=10.0, now_ts=now)
+        # 1. 40/90 (< 50% 閾値 45): 減速しない
+        ts_40 = [now - 1800] * 39 + [now - 2]
+        w1, m1, _ = ac.compute_gist_edit_cooldown(ts_40, account_elapsed_sec=10.0, now_ts=now)
         self.assertEqual(w1, 0.0)
         self.assertIsNone(m1)
 
-        # 2. 72/80 (>= 85%) かつ直前アカウントで編集なし (最終編集 120s 前, 処理 10s): 減速スキップ
-        ts_72_no_edit = [now - 1800] * 71 + [now - 120]
-        w2, m2, r2 = ac.compute_gist_edit_cooldown(ts_72_no_edit, account_elapsed_sec=10.0, now_ts=now)
+        # 2. 60/90 (>= 50%) かつ直前アカウントで編集なし (最終編集 120s 前, 処理 10s): 減速スキップ
+        ts_60_no_edit = [now - 1800] * 59 + [now - 120]
+        w2, m2, r2 = ac.compute_gist_edit_cooldown(ts_60_no_edit, account_elapsed_sec=10.0, now_ts=now)
         self.assertEqual(w2, 0.0)
         self.assertIsNone(m2)
         self.assertIn("no edit this account", r2)
 
-        # 3. 72/80 (>= 85%) かつ直前アカウントで編集あり: 減速するが上限 35s 以下に抑える
-        ts_72_edited = [now - 1800] * 71 + [now - 2]
-        w3, m3, _ = ac.compute_gist_edit_cooldown(ts_72_edited, account_elapsed_sec=10.0, now_ts=now)
+        # 3. 60/90 (>= 50%) かつ直前アカウントで編集あり: 減速するが上限 45s 以下に抑える
+        ts_60_edited = [now - 1800] * 59 + [now - 2]
+        w3, m3, _ = ac.compute_gist_edit_cooldown(ts_60_edited, account_elapsed_sec=10.0, now_ts=now)
         self.assertEqual(m3, "gist_slowdown")
         self.assertGreater(w3, 0.0)
         self.assertLessEqual(w3, ac.DEFAULT_GIST_SLOWDOWN_MAX_COOLDOWN)

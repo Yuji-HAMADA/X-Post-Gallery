@@ -204,6 +204,8 @@ class TestClassifyFullFetched(unittest.TestCase):
             fetch_gist_fn=fake_fetch,
             patch_gist_fn=fake_patch,
             write_master_fn=fake_write_master,
+            record_edit_fn=lambda _n=1: 0,
+            shared_gist_history_file="",
         )
 
         # alice のみ子 Gist PATCH され、bob は無変更のため PATCH スキップ
@@ -286,6 +288,8 @@ class TestClassifyFullFetched(unittest.TestCase):
                 fetch_gist_fn=fake_fetch,
                 patch_gist_fn=fake_patch,
                 write_master_fn=fake_write_master,
+                record_edit_fn=lambda _n=1: 0,
+                shared_gist_history_file="",
             )
             with open(edit_log, encoding="utf-8") as f:
                 logged_lines = [ln.strip() for ln in f if ln.strip()]
@@ -416,6 +420,28 @@ echo "RELAX_FLOOR:$(relax_apply_delay 2.2 2.0 0.5)"
         )
         self.assertEqual(failed, 1)
         self.assertEqual(init_calls, [])
+
+    def test_step0_shared_gist_cap_preserves_half_remaining_budget(self):
+        """Step 0 は直近 60 分の共有 Gist 編集履歴を参照し、空き枠の半分を上限として Step 1/2 用枠を温存すること"""
+        import adaptive_cooldown as ac
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            hist = os.path.join(tmpdir, "gist_hist.json")
+            # 90枠中 70 件使用済み -> 空き 20 件 -> Step 0 は最大 10 件まで
+            ac.record_gist_edits(70, history_file=hist)
+            cap, used = cff.compute_step0_shared_gist_cap(
+                40, history_file=hist, limit_per_hour=90
+            )
+            self.assertEqual(used, 70)
+            self.assertEqual(cap, 10)
+
+            # 90枠中 90 件使用済み -> Step 0 は 0 件（スキップ）
+            ac.record_gist_edits(20, history_file=hist)
+            cap_zero, used_full = cff.compute_step0_shared_gist_cap(
+                40, history_file=hist, limit_per_hour=90
+            )
+            self.assertEqual(used_full, 90)
+            self.assertEqual(cap_zero, 0)
 
 
 if __name__ == "__main__":

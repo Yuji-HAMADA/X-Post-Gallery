@@ -18,14 +18,18 @@ DATA_DIR = "data"
 X_RATE_LIMIT_STATE_FILE = os.path.join(DATA_DIR, ".x_rate_limit_state.json")
 GIST_EDIT_HISTORY_FILE = os.path.join(DATA_DIR, ".gist_edit_history.json")
 
-# GitHub Gist 編集二次レート制限（~100 PATCH/時間）に対する安全上限
-DEFAULT_GIST_EDIT_LIMIT_PER_HOUR = 80
+# GitHub Gist 編集二次レート制限（~100 PATCH/時間）に対する安全上限とペーシング設定
+DEFAULT_GIST_EDIT_LIMIT_PER_HOUR = 90
 DEFAULT_GIST_EDIT_WINDOW_SECONDS = 3600
-DEFAULT_GIST_SLOWDOWN_RATIO = 0.85
-DEFAULT_GIST_SLOWDOWN_MAX_COOLDOWN = 35.0
+DEFAULT_GIST_SLOWDOWN_RATIO = 0.50
+DEFAULT_GIST_SLOWDOWN_MAX_COOLDOWN = 45.0
+DEFAULT_GIST_BUDGET_MAX_WAIT_SECONDS = 120.0
 DEFAULT_X_PAUSE_THRESHOLD = 2
+DEFAULT_X_SLOWDOWN_RATIO = 0.60
+DEFAULT_X_SLOWDOWN_MAX_COOLDOWN = 45.0
 DEFAULT_X_SAFETY_BUFFER = 3
 DEFAULT_X_RESET_PADDING_SECONDS = 5.0
+DEFAULT_X_COOLDOWN_MAX_RESET_WAIT_SECONDS = 120.0
 DEFAULT_MAX_RESET_WAIT_SECONDS = 960.0
 
 
@@ -148,11 +152,12 @@ def compute_x_rate_limit_cooldown(
     *,
     account_elapsed_sec=0.0,
     min_cooldown=1.0,
-    max_cooldown=60.0,
+    max_cooldown=DEFAULT_X_SLOWDOWN_MAX_COOLDOWN,
     pause_threshold=DEFAULT_X_PAUSE_THRESHOLD,
+    slowdown_ratio=DEFAULT_X_SLOWDOWN_RATIO,
     safety_buffer=DEFAULT_X_SAFETY_BUFFER,
     reset_padding_sec=DEFAULT_X_RESET_PADDING_SECONDS,
-    max_reset_wait_sec=DEFAULT_MAX_RESET_WAIT_SECONDS,
+    max_reset_wait_sec=DEFAULT_X_COOLDOWN_MAX_RESET_WAIT_SECONDS,
     now_ts=None,
 ):
     """
@@ -191,18 +196,18 @@ def compute_x_rate_limit_cooldown(
         est_reqs = max(1, min(int(info.get("last_requests") or 1), 3))
         lim_txt = f"{rem_i}/{lim_i}" if lim_i else f"{rem_i}"
 
-        # 1. 枯渇直前: 429 回避のためリセット時刻までスマート待機
+        # 1. 枯渇直前: リセット時刻まで待機（ただし1回のクールダウン待機は max_reset_wait_sec=120s 上限で15分フリーズを防止）
         if rem_i <= pause_threshold:
-            wait = min(sec_until_reset + reset_padding_sec, max_reset_wait_sec)
+            wait = min(sec_until_reset + reset_padding_sec, float(max_reset_wait_sec))
             mode = "x_reset_wait"
             summary = f"{ep} rem={lim_txt}, reset_in={int(sec_until_reset)}s"
         else:
-            # 2. 残枠低下（全体の 35% 以下、または残り 12 以下）: リセットまで均等配分
-            slowdown_threshold = max(int(lim_i * 0.35), 10) if lim_i else 12
+            # 2. 残枠 60% 以下（または残り 15 以下）: 早い段階からリセットまで均等配分して枯渇・長待ち自体を防ぐ
+            slowdown_threshold = max(int(lim_i * float(slowdown_ratio)), 15) if lim_i else 15
             if rem_i <= slowdown_threshold:
                 usable = max(rem_i - safety_buffer, 1)
                 target_interval = (sec_until_reset / usable) * est_reqs
-                wait = min(max(target_interval - elapsed, min_cooldown), max_cooldown)
+                wait = min(max(target_interval - elapsed, min_cooldown), float(max_cooldown))
                 mode = "x_slowdown"
                 summary = (
                     f"{ep} rem={lim_txt}, reset_in={int(sec_until_reset)}s, "
@@ -232,6 +237,7 @@ def compute_gist_edit_cooldown(
     window_seconds=DEFAULT_GIST_EDIT_WINDOW_SECONDS,
     slowdown_ratio=DEFAULT_GIST_SLOWDOWN_RATIO,
     max_cooldown=DEFAULT_GIST_SLOWDOWN_MAX_COOLDOWN,
+    max_budget_wait=DEFAULT_GIST_BUDGET_MAX_WAIT_SECONDS,
     now_ts=None,
 ):
     """GitHub Gist の 60 分ロール編集回数から必要な追加待機秒数を算出する"""
@@ -241,24 +247,30 @@ def compute_gist_edit_cooldown(
     lim = max(1, int(limit_per_hour))
     summary = f"Gist edits={used}/{lim}h"
 
-    if used >= lim and edit_timestamps:
-        # 上限到達: 最古の編集が 60 分枠から抜けるまで待機
-        oldest_expires_in = max(0.0, (edit_timestamps[0] + window_seconds) - now_t) + 2.0
-        return oldest_expires_in, "gist_budget_wait", f"{summary} (window full, wait {int(oldest_expires_in)}s)"
+    if not edit_timestamps:
+        return 0.0, None, summary
 
-    # 85% 以上使用時は、直前アカウントで実際に Gist 編集が発生した場合のみ残り枠に応じて段階的に減速
+    # 直前アカウント処理中に Gist 編集が発生していなければ（0件新着等）Gist 側の待機をスキップ
+    last_edit_age = now_t - float(edit_timestamps[-1])
+    edited_in_last_account = last_edit_age <= (max(elapsed, 5.0) + 5.0)
+    if not edited_in_last_account:
+        return 0.0, None, f"{summary} (no edit this account)"
+
+    if used >= lim:
+        # 上限到達: 最古の編集が 60 分枠から抜けるまで待機（ただし最大 max_budget_wait=120s 上限で15分フリーズを防止）
+        oldest_expires_in = max(0.0, (edit_timestamps[0] + window_seconds) - now_t) + 2.0
+        wait = min(oldest_expires_in, float(max_budget_wait))
+        capped_note = f", capped at {int(max_budget_wait)}s" if oldest_expires_in > float(max_budget_wait) else ""
+        return wait, "gist_budget_wait", f"{summary} (window full, oldest_in={int(oldest_expires_in)}s{capped_note})"
+
+    # 50% 以上使用時は早い段階から残り枠に応じて緩やかに均等配分（バースト衝突を防止）
     slowdown_threshold = int(lim * float(slowdown_ratio))
-    if used >= slowdown_threshold and edit_timestamps:
-        last_edit_age = now_t - float(edit_timestamps[-1])
-        edited_in_last_account = last_edit_age <= (max(elapsed, 5.0) + 5.0)
-        if not edited_in_last_account:
-            return 0.0, None, f"{summary} (no edit this account)"
+    if used >= slowdown_threshold:
         remaining_edits = max(lim - used, 1)
         oldest_expires_in = max(1.0, (edit_timestamps[0] + window_seconds) - now_t)
         target_interval = oldest_expires_in / remaining_edits
-        # 85% -> 100% に向けて 0.25 -> 1.0 で緩やかに係数を上げ、急な待機スパイクを防ぐ
         span = max(lim - slowdown_threshold, 1)
-        ramp = min(1.0, max(0.25, (used - slowdown_threshold + 1) / span))
+        ramp = min(1.0, max(0.35, (used - slowdown_threshold + 1) / span))
         scaled_target = target_interval * ramp
         wait = min(max(scaled_target - elapsed, 0.0), float(max_cooldown))
         if wait > 0.5:

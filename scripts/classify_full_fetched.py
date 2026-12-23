@@ -26,6 +26,12 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
+from adaptive_cooldown import (
+    DEFAULT_GIST_EDIT_LIMIT_PER_HOUR,
+    GIST_EDIT_HISTORY_FILE,
+    load_recent_gist_edit_timestamps,
+    record_gist_edits,
+)
 from append_to_gist import (
     build_master_thumbnail_entry,
     check_user_has_video,
@@ -177,6 +183,24 @@ def _set_user_tweets_in_child_data(child_data, username, kept_tweets, extra_dele
             child_data["deleted_ids"] = existing_del
 
 
+def compute_step0_shared_gist_cap(
+    requested_cap,
+    *,
+    history_file=GIST_EDIT_HISTORY_FILE,
+    limit_per_hour=DEFAULT_GIST_EDIT_LIMIT_PER_HOUR,
+):
+    """
+    [JA] マスターループ Step 0 実行時に直近 60 分の共有 Gist 編集履歴を参照し、
+         Step 1/2 の編集枠を圧迫しないよう「空き枠の半分」を上限とした実行キャップを返す。
+    """
+    if requested_cap is None or int(requested_cap) <= 0:
+        return int(requested_cap or 0), 0
+    used = len(load_recent_gist_edit_timestamps(history_file=history_file))
+    available = max(0, int(limit_per_hour) - used)
+    shared_cap = available // 2
+    return min(int(requested_cap), shared_cap), used
+
+
 def apply_orange_to_green_updates(
     master_gist_id,
     targets,
@@ -192,6 +216,8 @@ def apply_orange_to_green_updates(
     fetch_gist_fn=None,
     patch_gist_fn=None,
     write_master_fn=None,
+    record_edit_fn=None,
+    shared_gist_history_file=None,
 ):
     """
     [JA] 分類結果をもとに子 Gist の tag 更新・other prune（deleted_ids 追記）と
@@ -200,6 +226,25 @@ def apply_orange_to_green_updates(
     _fetch_gist = fetch_gist_fn or fetch_gist_data
     _patch_gist = patch_gist_fn or patch_gist_file
     _write_master = write_master_fn or write_master_gist_safely
+    _record_edit = record_edit_fn or record_gist_edits
+
+    effective_max_child_gists = int(max_child_gists or 0)
+    # Step 0（単独ループの --edit-log-file なし）かつ上限指定時は、共有60分枠の半分以下に自動調整
+    if edit_log_file is None and effective_max_child_gists > 0 and shared_gist_history_file != "":
+        hist_path = shared_gist_history_file or GIST_EDIT_HISTORY_FILE
+        shared_cap, used_60m = compute_step0_shared_gist_cap(
+            effective_max_child_gists,
+            history_file=hist_path,
+        )
+        if shared_cap < effective_max_child_gists:
+            print(
+                f"⚖️ [Shared Gist Budget] Adjusting Step 0 child Gist cap {effective_max_child_gists} -> {shared_cap} "
+                f"(60m edits used={used_60m}/{DEFAULT_GIST_EDIT_LIMIT_PER_HOUR}h; preserving budget for Step 1/2)."
+            )
+            effective_max_child_gists = shared_cap
+        if effective_max_child_gists == 0:
+            # 0件のときは変更あり子GistのPATCHをスキップするため負のセンチネルを使う
+            effective_max_child_gists = -1
 
     gid_to_users = {}
     for username, gid in targets:
@@ -213,7 +258,11 @@ def apply_orange_to_green_updates(
     retry_after_sec = 0
     promoted_meta = {}  # username -> dict(cats, cat_thumbs, post_count, media_count, has_video, master_thumb, latest_ts, pruned_count)
 
-    cap_label = f", cap={max_child_gists}" if max_child_gists > 0 else ""
+    cap_label = (
+        ", cap=0 (budget preserved)"
+        if effective_max_child_gists < 0
+        else (f", cap={effective_max_child_gists}" if effective_max_child_gists > 0 else "")
+    )
     print(f"☁️ Applying prune & green-badge updates to {total_gids} child Gist(s) (delay={apply_delay}s{cap_label})...")
 
     t_start = time.time()
@@ -267,9 +316,12 @@ def apply_orange_to_green_updates(
                 }
 
             if gist_changed:
-                if max_child_gists > 0 and updated_child_count >= max_child_gists:
+                if effective_max_child_gists < 0 or (
+                    effective_max_child_gists > 0 and updated_child_count >= effective_max_child_gists
+                ):
+                    shown_cap = 0 if effective_max_child_gists < 0 else effective_max_child_gists
                     print(
-                        f"⏸️ Reached --max-child-gists cap ({max_child_gists}) to stay within "
+                        f"⏸️ Reached --max-child-gists cap ({shown_cap}) to stay within "
                         "GitHub's ~100 Gist edits/hour limit. Committing completed progress to Master Gist."
                     )
                     break
@@ -295,6 +347,7 @@ def apply_orange_to_green_updates(
 
                 updated_child_count += 1
                 append_edit_timestamp(edit_log_file)
+                _record_edit(1)
                 if apply_delay > 0:
                     time.sleep(apply_delay)
 
