@@ -12,5 +12,6 @@
   "java.configuration.updateBuildConfiguration": "interactive",
   "cmake.ignoreCMakeListsMissing": true,
   "python.terminal.useEnvFile": true,
-  "python.analysis.autoImportCompletions": true
+  "python.analysis.autoImportCompletions": true,
+  "files.eol": "\n"
 }
