@@ -22,9 +22,9 @@ echo "=========================================="
 #    お気に入り解除されたアカウントを除外し、新規お気に入りを追加
 "$PYTHON_BIN" "$PROJECT_DIR/scripts/sync_favorites.py"
 
-# 1.5. X フォロー中アカウント一覧を定期自動同期（デフォルト 6 時間ごと）
+# 1.5. X フォロー中アカウント一覧を自動同期（デフォルト毎サイクル = 0h）
 if [[ "${PLATFORM:-x}" == "x" ]]; then
-  "$PYTHON_BIN" "$PROJECT_DIR/scripts/sync_x_following.py" --min-interval-hours 6 || echo "⚠️ Warning: sync_x_following.py failed. Proceeding with crawl."
+  "$PYTHON_BIN" "$PROJECT_DIR/scripts/sync_x_following.py" --min-interval-hours "${FOLLOWING_SYNC_MIN_INTERVAL_HOURS:-0}" || echo "⚠️ Warning: sync_x_following.py failed. Proceeding with crawl."
 fi
 
 # 2. Slot 0 (お気に入り巡回枠) のクローリング実行

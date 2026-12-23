@@ -34,6 +34,8 @@ Master Loop Options:
                             Gallery scope for --auto-full-fetch (default: favorites = Pinned -> Favorites)
   --auto-full-fetch-order <priority|lightest|recent>
                             Selection order for --auto-full-fetch (default: priority = group order, newest post first)
+  --following-sync-interval <HOURS>
+                            Minimum hours between X following syncs (default: 0 = sync every cycle)
 
 All other options (e.g., -n, --num-existing, --scroll-batch-size, --rate-limit-wait,
 --adaptive-cooldown, --slot, --no-headless) are forwarded to run_expand_timeline_local.sh / run_scheduled_fetch_local.sh.
@@ -58,6 +60,7 @@ ORANGE_PROMOTE_APPLY_DELAY="${ORANGE_PROMOTE_APPLY_DELAY:-3.0}"
 AUTO_FULL_FETCH_LIMIT="${AUTO_FULL_FETCH_LIMIT:-0}"
 AUTO_FULL_FETCH_SCOPE="${AUTO_FULL_FETCH_SCOPE:-favorites}"
 AUTO_FULL_FETCH_ORDER="${AUTO_FULL_FETCH_ORDER:-priority}"
+FOLLOWING_SYNC_MIN_INTERVAL_HOURS="${FOLLOWING_SYNC_MIN_INTERVAL_HOURS:-0}"
 ADAPTIVE_COOLDOWN=0
 ACCOUNT_COOLDOWN_VAL="5"
 ACCOUNT_COOLDOWN_JITTER_VAL="10"
@@ -120,6 +123,14 @@ while [[ $# -gt 0 ]]; do
       ;;
     --auto-full-fetch-order=*)
       AUTO_FULL_FETCH_ORDER="${1#*=}"
+      shift
+      ;;
+    --following-sync-interval)
+      FOLLOWING_SYNC_MIN_INTERVAL_HOURS="$2"
+      shift 2
+      ;;
+    --following-sync-interval=*)
+      FOLLOWING_SYNC_MIN_INTERVAL_HOURS="${1#*=}"
       shift
       ;;
     --orange-max-accounts)
@@ -205,6 +216,10 @@ if ! [[ "$ORANGE_PROMOTE_MAX_CHILD_GISTS" =~ ^[0-9]+$ ]]; then
 fi
 if ! [[ "$AUTO_FULL_FETCH_LIMIT" =~ ^[0-9]+$ ]]; then
   echo "❌ Error: --auto-full-fetch must be a non-negative integer (got: '$AUTO_FULL_FETCH_LIMIT')." >&2
+  exit 1
+fi
+if ! [[ "$FOLLOWING_SYNC_MIN_INTERVAL_HOURS" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+  echo "❌ Error: --following-sync-interval must be a non-negative number (got: '$FOLLOWING_SYNC_MIN_INTERVAL_HOURS')." >&2
   exit 1
 fi
 
@@ -380,11 +395,11 @@ while true; do
     fi
   fi
 
-  # 2.5b. X フォロー中アカウント一覧の定期自動同期（デフォルト 6 時間ごと、following.json のみ更新）
+  # 2.5b. X フォロー中アカウント一覧の自動同期（デフォルト毎サイクル = 0h、following.json のみ更新）
   FOLLOW_PY="$(find_venv_python "$PROJECT_DIR")"
   if [[ "${PLATFORM:-x}" == "x" && -n "$FOLLOW_PY" && -f "$SCRIPT_DIR/sync_x_following.py" ]]; then
     set +e
-    "$FOLLOW_PY" "$SCRIPT_DIR/sync_x_following.py" --min-interval-hours 6
+    "$FOLLOW_PY" "$SCRIPT_DIR/sync_x_following.py" --min-interval-hours "$FOLLOWING_SYNC_MIN_INTERVAL_HOURS"
     FOLLOW_RC=$?
     set -e
     if [[ "$FOLLOW_RC" -ne 0 ]]; then

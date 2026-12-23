@@ -465,6 +465,63 @@ class TestMasterLoopScript(unittest.TestCase):
             self.assertIn("--adaptive-cooldown", lines[2])
             self.assertEqual(lines[3], "run_sort_master_local.sh:")
 
+    def test_step25b_sync_x_following_runs_every_cycle_by_default_and_respects_interval_option(self):
+        """sync_x_following.py がデフォルトで --min-interval-hours 0 で毎サイクル呼ばれ、--following-sync-interval で上書きできること"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            script_path, log_path = self._setup_stub_project(tmpdir)
+            venv_bin = os.path.join(tmpdir, ".venv", "bin")
+            os.makedirs(venv_bin, exist_ok=True)
+            fake_py = os.path.join(venv_bin, "python")
+            with open(fake_py, "w", encoding="utf-8") as f:
+                f.write(
+                    "#!/bin/bash\n"
+                    f'echo "python:$*" >> "{log_path}"\n'
+                    "exit 0\n"
+                )
+            os.chmod(fake_py, os.stat(fake_py).st_mode | stat.S_IXUSR)
+            with open(os.path.join(tmpdir, "scripts", "sync_x_following.py"), "w", encoding="utf-8") as f:
+                f.write("# stub\n")
+
+            # デフォルト: --min-interval-hours 0
+            res = subprocess.run(
+                ["bash", script_path, "--platform", "x", "--max-cycles", "1"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            with open(log_path, "r", encoding="utf-8") as f:
+                lines = [line.strip() for line in f if line.strip()]
+            self.assertTrue(
+                any("sync_x_following.py --min-interval-hours 0" in ln for ln in lines),
+                msg=lines,
+            )
+
+            # 明示指定: --following-sync-interval 6
+            open(log_path, "w").close()
+            res2 = subprocess.run(
+                [
+                    "bash",
+                    script_path,
+                    "--platform",
+                    "x",
+                    "--max-cycles",
+                    "1",
+                    "--following-sync-interval",
+                    "6",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(res2.returncode, 0, msg=res2.stderr)
+            with open(log_path, "r", encoding="utf-8") as f:
+                lines2 = [line.strip() for line in f if line.strip()]
+            self.assertTrue(
+                any("sync_x_following.py --min-interval-hours 6" in ln for ln in lines2),
+                msg=lines2,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

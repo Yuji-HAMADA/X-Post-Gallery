@@ -33,6 +33,8 @@ Fast Master Loop Options:
   --num-existing <N>            Fetch count per existing Favorite account (forwarded to Slot 0)
   --rate-limit-wait <SEC>    Seconds to wait on rate limit (exit 42, default: 900)
   --account-cooldown <SEC>   Cooldown seconds between accounts (forwarded to timeline & queue steps)
+  --following-sync-interval <HOURS>
+                             Minimum hours between X following syncs (default: 0 = sync every cycle)
   --slot <0|1|auto>          Queue slot mode: auto (Slot 1 + Favorites Slot 0), 0 (Favorites only), 1 (Manual only)
 
 Inherited options from run_master_loop_local.sh (e.g., -n/--num, --scroll-batch-size,
@@ -49,6 +51,7 @@ MAX_NEW_ACCOUNTS=20
 MIN_STALE_DAYS=7
 UNFAVORITE_STALE_DAYS=90
 RATE_LIMIT_WAIT="${RATE_LIMIT_WAIT:-900}"
+FOLLOWING_SYNC_MIN_INTERVAL_HOURS="${FOLLOWING_SYNC_MIN_INTERVAL_HOURS:-0}"
 TARGET_SLOT="auto"
 
 while [[ $# -gt 0 ]]; do
@@ -137,6 +140,14 @@ while [[ $# -gt 0 ]]; do
     --rate-limit-wait=*)
       RATE_LIMIT_WAIT="${1#*=}"
       EXPAND_ARGS+=("--rate-limit-wait" "${1#*=}")
+      shift
+      ;;
+    --following-sync-interval)
+      FOLLOWING_SYNC_MIN_INTERVAL_HOURS="$2"
+      shift 2
+      ;;
+    --following-sync-interval=*)
+      FOLLOWING_SYNC_MIN_INTERVAL_HOURS="${1#*=}"
       shift
       ;;
     --account-cooldown)
@@ -283,10 +294,10 @@ while true; do
       echo "⚠️ Warning: sync_favorites.py exited with code $SYNC_RC. Proceeding with existing Slot 0 queue."
     fi
 
-    # X フォロー中アカウント一覧の定期自動同期（デフォルト 6 時間ごと、別ファイル following.json のみ更新）
+    # X フォロー中アカウント一覧の自動同期（デフォルト毎サイクル = 0h、別ファイル following.json のみ更新）
     if [[ "${PLATFORM:-x}" == "x" ]]; then
       set +e
-      "$PYTHON_BIN" "$SCRIPT_DIR/sync_x_following.py" --min-interval-hours 6
+      "$PYTHON_BIN" "$SCRIPT_DIR/sync_x_following.py" --min-interval-hours "$FOLLOWING_SYNC_MIN_INTERVAL_HOURS"
       FOLLOW_RC=$?
       set -e
       if [[ "$FOLLOW_RC" -ne 0 ]]; then
