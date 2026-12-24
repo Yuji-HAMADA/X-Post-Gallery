@@ -151,6 +151,62 @@ class TestAutoFullFetch(unittest.TestCase):
             ["usr_newest", "fav_new", "pin_new", "fav_old", "pin_old"],
         )
 
+    def test_select_unbadged_prioritizes_actual_tweet_created_at_over_crawl_updated_at(self):
+        # 実投稿日時が新しいアカウントが、直近クロール時刻(last_media_updated_at)だけ新しいアカウントより優先されること
+        master_data = {
+            "user_gists": {
+                "recently_crawled_older_post": {
+                    "gist_id": "g1",
+                    "last_media_updated_at": 1798077350000,  # 2026-12-24 10:55:50 JST
+                },
+                "newer_post_earlier_crawl": {
+                    "gist_id": "g2",
+                    "last_media_updated_at": 1798075821000,  # 2026-12-24 10:30:21 JST
+                },
+                "fallback_without_master_tweet": {
+                    "gist_id": "g3",
+                    "last_media_updated_at": 1700000000000,
+                },
+            },
+            "tweets": [
+                {
+                    "id_str": "1001",
+                    "username": "recently_crawled_older_post",
+                    "created_at": "2026-12-24 08:52:41 JST",
+                },
+                {
+                    "id_str": "1002",
+                    "username": "newer_post_earlier_crawl",
+                    "created_at": "2026-12-24 10:07:26 JST",
+                },
+            ],
+        }
+        fav_data = {
+            "favorite_users": [
+                "recently_crawled_older_post",
+                "newer_post_earlier_crawl",
+                "fallback_without_master_tweet",
+            ],
+            "pinned_users": [],
+        }
+
+        sel = aff.select_unbadged_accounts(
+            master_data,
+            fav_data,
+            scope="favorites",
+            order="priority",
+            limit=10,
+            has_resume_fn=lambda _u: False,
+        )
+        self.assertEqual(
+            sel,
+            [
+                "newer_post_earlier_crawl",
+                "recently_crawled_older_post",
+                "fallback_without_master_tweet",
+            ],
+        )
+
     def test_run_auto_full_fetch_defers_immediately_on_exit_42_without_sleeping(self):
         cmds = []
         sleeps = []

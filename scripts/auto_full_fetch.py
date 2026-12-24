@@ -62,15 +62,19 @@ def _build_master_latest_ts_map(master_data):
 
 
 def _get_entry_latest_ts(entry, u_lower, master_latest_map):
-    """アカウントの最新ポスト日時（ms epoch）を算出する"""
+    """
+    アカウントの最新ポスト日時（ms epoch）を算出する。
+    Flutter アプリのギャラリー並び順と一致させるため、Master Gist 代表ツイートの
+    実投稿日時（created_at / Snowflake）を優先し、無い場合のみ last_media_updated_at にフォールバックする。
+    """
+    tweet_ts = int(master_latest_map.get(u_lower, 0) or 0)
+    if tweet_ts > 0:
+        return tweet_ts
     raw_last = entry.get("last_media_updated_at")
     try:
-        last_ts = int(raw_last or 0)
+        return int(raw_last or 0)
     except (TypeError, ValueError):
-        last_ts = 0
-    if last_ts > 0:
-        return last_ts
-    return int(master_latest_map.get(u_lower, 0) or 0)
+        return 0
 
 
 def _get_entry_weight(entry):
