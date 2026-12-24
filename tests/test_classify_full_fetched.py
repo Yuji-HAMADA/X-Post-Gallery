@@ -443,6 +443,13 @@ echo "RELAX_FLOOR:$(relax_apply_delay 2.2 2.0 0.5)"
             self.assertEqual(used_full, 90)
             self.assertEqual(cap_zero, 0)
 
+    def test_main_fast_skips_before_master_fetch_when_shared_budget_below_min(self):
+        """--min-shared-budget 指定時に空き枠不足なら Master Gist 取得前に即スキップすること"""
+        with patch.object(cff, "compute_step0_shared_gist_cap", return_value=(2, 86)), \
+             patch.object(cff, "fetch_gist_data") as mock_fetch:
+            cff.main(["--apply", "--max-child-gists", "40", "--min-shared-budget", "5"])
+            mock_fetch.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -465,6 +465,7 @@ def apply_orange_to_green_updates(
             touched_users=touched_master_users,
             platform=platform,
         )
+        _record_edit(1)
         master_updated = True
         print(f"✅ Promoted {len(touched_master_users)} account(s) to green badge (full_classified=true) in Master Gist.")
     else:
@@ -511,6 +512,12 @@ def parse_args(argv=None):
         help="Max child Gist PATCHes per run (0 = unlimited; e.g. 85 for GitHub ~100 edits/hour limit)",
     )
     p.add_argument(
+        "--min-shared-budget",
+        type=int,
+        default=0,
+        help="Fast pre-check before Master Gist fetch: skip immediately if shared 60m Step-0 budget is below N (0 = disabled)",
+    )
+    p.add_argument(
         "--edit-log-file",
         default=None,
         help="Append Unix timestamp of each completed child Gist PATCH to this file for sliding-window pacing",
@@ -539,6 +546,21 @@ def parse_args(argv=None):
 def main(argv=None):
     args = parse_args(argv)
     do_apply = bool(args.apply and not args.dry_run)
+    # インターリーブ実行時の軽量プリチェック: 共有60分枠の空きが少なければ Master Gist 取得前に即スキップしてタイムライン取得へ譲る
+    if (
+        do_apply
+        and args.edit_log_file is None
+        and args.min_shared_budget > 0
+        and args.max_child_gists > 0
+    ):
+        shared_cap, used_60m = compute_step0_shared_gist_cap(args.max_child_gists)
+        if shared_cap < args.min_shared_budget:
+            print(
+                f"⏭️ [Shared Gist Budget] Only {shared_cap} Step-0 slot(s) available "
+                f"(60m edits used={used_60m}/{DEFAULT_GIST_EDIT_LIMIT_PER_HOUR}h < min {args.min_shared_budget}). "
+                f"Skipping orange-to-green pass to proceed immediately to crawling."
+            )
+            return
     load_env_defaults()
     platform = normalize_platform(args.platform)
     master_id, fav_id = resolve_platform_gists(platform)

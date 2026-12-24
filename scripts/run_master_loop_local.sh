@@ -29,6 +29,9 @@ Master Loop Options:
                             Max child Gist PATCHes in Step 0 per cycle (default: 30; 0 = skip Step 0)
   --orange-apply-delay <SEC>
                             Delay seconds between child Gist PATCHes in Step 0 (default: 3.0)
+  --orange-min-shared-budget <N>
+                            Skip orange-to-green pass immediately when fewer than N shared Gist slots remain (default: 5; 0 = disable)
+  --no-interleave-orange    Run orange-to-green only at Step 0 instead of interleaving after Step 1 & Step 2
   --auto-full-fetch <N>     Auto full-fetch up to N unbadged accounts after Step 2 per cycle (default: 0 = disabled; orange without --classify-and-prune, green with it; defers to next cycle on 429)
   --auto-full-fetch-scope <pinned|favorites|all>
                             Gallery scope for --auto-full-fetch (default: favorites = Pinned -> Favorites)
@@ -57,6 +60,8 @@ CLASSIFY_AND_PRUNE=0
 ORANGE_PROMOTE_MAX_ACCOUNTS="${ORANGE_PROMOTE_MAX_ACCOUNTS:-40}"
 ORANGE_PROMOTE_MAX_CHILD_GISTS="${ORANGE_PROMOTE_MAX_CHILD_GISTS:-30}"
 ORANGE_PROMOTE_APPLY_DELAY="${ORANGE_PROMOTE_APPLY_DELAY:-3.0}"
+ORANGE_MIN_SHARED_BUDGET="${ORANGE_MIN_SHARED_BUDGET:-5}"
+ORANGE_INTERLEAVE=1
 AUTO_FULL_FETCH_LIMIT="${AUTO_FULL_FETCH_LIMIT:-0}"
 AUTO_FULL_FETCH_SCOPE="${AUTO_FULL_FETCH_SCOPE:-favorites}"
 AUTO_FULL_FETCH_ORDER="${AUTO_FULL_FETCH_ORDER:-priority}"
@@ -157,6 +162,18 @@ while [[ $# -gt 0 ]]; do
       ORANGE_PROMOTE_APPLY_DELAY="${1#*=}"
       shift
       ;;
+    --orange-min-shared-budget)
+      ORANGE_MIN_SHARED_BUDGET="$2"
+      shift 2
+      ;;
+    --orange-min-shared-budget=*)
+      ORANGE_MIN_SHARED_BUDGET="${1#*=}"
+      shift
+      ;;
+    --no-interleave-orange)
+      ORANGE_INTERLEAVE=0
+      shift
+      ;;
     --rate-limit-wait)
       if [[ $# -lt 2 ]]; then
         echo "❌ Error: --rate-limit-wait requires a numeric argument." >&2
@@ -214,6 +231,10 @@ if ! [[ "$ORANGE_PROMOTE_MAX_CHILD_GISTS" =~ ^[0-9]+$ ]]; then
   echo "❌ Error: --orange-max-child-gists must be a non-negative integer (got: '$ORANGE_PROMOTE_MAX_CHILD_GISTS')." >&2
   exit 1
 fi
+if ! [[ "$ORANGE_MIN_SHARED_BUDGET" =~ ^[0-9]+$ ]]; then
+  echo "❌ Error: --orange-min-shared-budget must be a non-negative integer (got: '$ORANGE_MIN_SHARED_BUDGET')." >&2
+  exit 1
+fi
 if ! [[ "$AUTO_FULL_FETCH_LIMIT" =~ ^[0-9]+$ ]]; then
   echo "❌ Error: --auto-full-fetch must be a non-negative integer (got: '$AUTO_FULL_FETCH_LIMIT')." >&2
   exit 1
@@ -264,8 +285,47 @@ wait_for_rate_limit() {
   done
 }
 
+run_orange_promote_pass() {
+  local step_label="$1"
+  if [[ "$CLASSIFY_AND_PRUNE" -ne 1 || "${PLATFORM:-x}" != "x" || "$ORANGE_PROMOTE_MAX_CHILD_GISTS" -le 0 ]]; then
+    return 0
+  fi
+  local orange_py
+  orange_py="$(find_venv_python "$PROJECT_DIR")"
+  if [[ -z "$orange_py" || ! -f "$SCRIPT_DIR/classify_full_fetched.py" ]]; then
+    return 0
+  fi
+  echo "▶️ [$step_label] Running classify_full_fetched.py (1 pass: max_accounts=$ORANGE_PROMOTE_MAX_ACCOUNTS, max_child_gists=$ORANGE_PROMOTE_MAX_CHILD_GISTS, min_shared_budget=$ORANGE_MIN_SHARED_BUDGET, apply_delay=${ORANGE_PROMOTE_APPLY_DELAY}s)..."
+  local pass_log pass_rc=0
+  pass_log=$(mktemp)
+  set +e
+  "$orange_py" -u "$SCRIPT_DIR/classify_full_fetched.py" \
+    --platform x \
+    --scope all \
+    --max-accounts "$ORANGE_PROMOTE_MAX_ACCOUNTS" \
+    --max-child-gists "$ORANGE_PROMOTE_MAX_CHILD_GISTS" \
+    --min-shared-budget "$ORANGE_MIN_SHARED_BUDGET" \
+    --apply-delay "$ORANGE_PROMOTE_APPLY_DELAY" \
+    --apply \
+    2>&1 | tee "$pass_log"
+  pass_rc=${PIPESTATUS[0]}
+  set -e
+  if grep -q "No orange-badge accounts remaining" "$pass_log" 2>/dev/null; then
+    ORANGE_REMAINING_IN_CYCLE=0
+  fi
+  rm -f "$pass_log"
+  if [[ "$pass_rc" -ne 0 ]]; then
+    echo "⚠️ Warning: classify_full_fetched.py exited with code $pass_rc in $step_label. Proceeding with master loop."
+  fi
+  if [[ "$STOP_REQUESTED" -eq 1 ]]; then
+    echo "🛑 Master loop stopped cleanly."
+    exit 0
+  fi
+}
+
 while true; do
   CYCLE=$((CYCLE + 1))
+  ORANGE_REMAINING_IN_CYCLE=1
   echo ""
   echo "=================================================="
   if [[ "$MAX_CYCLES" -gt 0 ]]; then
@@ -275,30 +335,8 @@ while true; do
   fi
   echo "=================================================="
 
-  # 0. --classify-and-prune 有効時（X のみ）: 残オレンジバッジをグリーン化する処理を1巡だけ実行
-  if [[ "$CLASSIFY_AND_PRUNE" -eq 1 && "${PLATFORM:-x}" == "x" && "$ORANGE_PROMOTE_MAX_CHILD_GISTS" -gt 0 ]]; then
-    ORANGE_PY="$(find_venv_python "$PROJECT_DIR")"
-    if [[ -n "$ORANGE_PY" && -f "$SCRIPT_DIR/classify_full_fetched.py" ]]; then
-      echo "▶️ [Step 0] Running classify_full_fetched.py (1 pass: max_accounts=$ORANGE_PROMOTE_MAX_ACCOUNTS, max_child_gists=$ORANGE_PROMOTE_MAX_CHILD_GISTS, apply_delay=${ORANGE_PROMOTE_APPLY_DELAY}s)..."
-      set +e
-      "$ORANGE_PY" -u "$SCRIPT_DIR/classify_full_fetched.py" \
-        --platform x \
-        --scope all \
-        --max-accounts "$ORANGE_PROMOTE_MAX_ACCOUNTS" \
-        --max-child-gists "$ORANGE_PROMOTE_MAX_CHILD_GISTS" \
-        --apply-delay "$ORANGE_PROMOTE_APPLY_DELAY" \
-        --apply
-      STEP0_RC=$?
-      set -e
-      if [[ "$STEP0_RC" -ne 0 ]]; then
-        echo "⚠️ Warning: classify_full_fetched.py exited with code $STEP0_RC. Proceeding to Step 1/3."
-      fi
-      if [[ "$STOP_REQUESTED" -eq 1 ]]; then
-        echo "🛑 Master loop stopped cleanly."
-        exit 0
-      fi
-    fi
-  fi
+  # 0. --classify-and-prune 有効時（X のみ）: 残オレンジバッジをグリーン化する処理を1巡実行（枠不足なら即スキップ）
+  run_orange_promote_pass "Step 0"
 
   # 1. タイムライン収集（1巡分）の実行
   echo "▶️ [Step 1/3] Running run_expand_timeline_local.sh (--max-cycles 1)..."
@@ -320,6 +358,11 @@ while true; do
   if [[ "$STOP_REQUESTED" -eq 1 ]]; then
     echo "🛑 Master loop stopped cleanly."
     exit 0
+  fi
+
+  # 1.5. タイムライン収集後に Gist 編集枠が回復していればオレンジ→グリーン化を再開（インターリーブ）
+  if [[ "$ORANGE_INTERLEAVE" -eq 1 && "$ORANGE_REMAINING_IN_CYCLE" -ne 0 ]]; then
+    run_orange_promote_pass "Step 1.5"
   fi
 
   # 2. 続けてスケジュール・キューフェッチを実行（レート制限 exit 42 時は待機後に同じ Step 2 を再開して残件を消化）
@@ -352,6 +395,11 @@ while true; do
     fi
     break
   done
+
+  # 2.4. スロット巡回後に Gist 編集枠が回復していればオレンジ→グリーン化を再開（インターリーブ）
+  if [[ "$ORANGE_INTERLEAVE" -eq 1 && "$ORANGE_REMAINING_IN_CYCLE" -ne 0 ]]; then
+    run_orange_promote_pass "Step 2.4"
+  fi
 
   # 2.5a. --auto-full-fetch 指定時（X のみ）: バッジなしアカウントを最大 N 件だけ自動 --fetch-all
   # （exit 42 時は待機せず切り上げて Step 3 / 次サイクルへ回す）

@@ -346,7 +346,7 @@ class TestMasterLoopScript(unittest.TestCase):
             self.assertIn("Resuming Step 2/3", res.stdout)
 
     def test_step0_promotes_orange_accounts_once_before_step1_when_classify_enabled_on_x(self):
-        """X + --classify-and-prune 時のみ、Step 1 の前に classify_full_fetched.py を1巡実行すること"""
+        """X + --classify-and-prune 時に Step 0/1.5/2.4 でインターリーブ実行され、--no-interleave-orange や 0 件時はスキップすること"""
         with tempfile.TemporaryDirectory() as tmpdir:
             script_path, log_path = self._setup_stub_project(tmpdir)
             # ダミーの .venv/bin/python と classify_full_fetched.py を配置
@@ -357,13 +357,14 @@ class TestMasterLoopScript(unittest.TestCase):
                 f.write(
                     "#!/bin/bash\n"
                     f'echo "python:$*" >> "{log_path}"\n'
+                    'if [ "${FAKE_NO_ORANGE:-0}" = "1" ]; then echo "🎉 No orange-badge accounts remaining in scope!"; fi\n'
                     "exit 0\n"
                 )
             os.chmod(fake_py, os.stat(fake_py).st_mode | stat.S_IXUSR)
             with open(os.path.join(tmpdir, "scripts", "classify_full_fetched.py"), "w", encoding="utf-8") as f:
                 f.write("# stub\n")
 
-            # ケース1: X + --classify-and-prune -> Step 0 が Step 1 より前に 1 巡実行される
+            # ケース1: デフォルト (インターリーブ有効) -> Step 0 -> Step 1 -> Step 1.5 -> Step 2 -> Step 2.4 -> Step 3
             res = subprocess.run(
                 [
                     "bash",
@@ -377,6 +378,8 @@ class TestMasterLoopScript(unittest.TestCase):
                     "25",
                     "--orange-max-child-gists",
                     "20",
+                    "--orange-min-shared-budget",
+                    "5",
                     "--orange-apply-delay",
                     "2.5",
                 ],
@@ -387,14 +390,62 @@ class TestMasterLoopScript(unittest.TestCase):
             self.assertEqual(res.returncode, 0, msg=res.stderr)
             with open(log_path, "r", encoding="utf-8") as f:
                 lines = [line.strip() for line in f if line.strip()]
-            self.assertEqual(len(lines), 4)
-            self.assertTrue(lines[0].startswith("python:-u "))
-            self.assertIn("classify_full_fetched.py --platform x --scope all --max-accounts 25 --max-child-gists 20 --apply-delay 2.5 --apply", lines[0])
+            self.assertEqual(len(lines), 6, msg=lines)
+            expected_cmd = "classify_full_fetched.py --platform x --scope all --max-accounts 25 --max-child-gists 20 --min-shared-budget 5 --apply-delay 2.5 --apply"
+            self.assertIn(expected_cmd, lines[0])
             self.assertEqual(lines[1], "run_expand_timeline_local.sh:--max-cycles 1 --classify-and-prune")
-            self.assertEqual(lines[2], "run_scheduled_fetch_local.sh:--classify-and-prune")
-            self.assertEqual(lines[3], "run_sort_master_local.sh:")
+            self.assertIn(expected_cmd, lines[2])
+            self.assertEqual(lines[3], "run_scheduled_fetch_local.sh:--classify-and-prune")
+            self.assertIn(expected_cmd, lines[4])
+            self.assertEqual(lines[5], "run_sort_master_local.sh:")
 
-            # ケース2: --classify-and-prune なし -> Step 0 は実行されない
+            # ケース2: --no-interleave-orange -> Step 0 のみ実行 (Step 1.5 / 2.4 はスキップ)
+            open(log_path, "w").close()
+            res_no_il = subprocess.run(
+                [
+                    "bash",
+                    script_path,
+                    "--platform",
+                    "x",
+                    "--max-cycles",
+                    "1",
+                    "--classify-and-prune",
+                    "--no-interleave-orange",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(res_no_il.returncode, 0, msg=res_no_il.stderr)
+            with open(log_path, "r", encoding="utf-8") as f:
+                lines_no_il = [line.strip() for line in f if line.strip()]
+            self.assertEqual(len(lines_no_il), 4, msg=lines_no_il)
+            self.assertIn("classify_full_fetched.py", lines_no_il[0])
+
+            # ケース3: Step 0 がオレンジ 0 件を報告したら同一サイクルの Step 1.5 / 2.4 を自動スキップ
+            open(log_path, "w").close()
+            env_zero = dict(os.environ, FAKE_NO_ORANGE="1")
+            res_zero = subprocess.run(
+                [
+                    "bash",
+                    script_path,
+                    "--platform",
+                    "x",
+                    "--max-cycles",
+                    "1",
+                    "--classify-and-prune",
+                ],
+                capture_output=True,
+                text=True,
+                env=env_zero,
+                timeout=10,
+            )
+            self.assertEqual(res_zero.returncode, 0, msg=res_zero.stderr)
+            with open(log_path, "r", encoding="utf-8") as f:
+                lines_zero = [line.strip() for line in f if line.strip()]
+            self.assertEqual(sum(1 for ln in lines_zero if "classify_full_fetched.py" in ln), 1, msg=lines_zero)
+
+            # ケース4: --classify-and-prune なし -> Step 0/1.5/2.4 は実行されない
             open(log_path, "w").close()
             res2 = subprocess.run(
                 ["bash", script_path, "--platform", "x", "--max-cycles", "1"],
