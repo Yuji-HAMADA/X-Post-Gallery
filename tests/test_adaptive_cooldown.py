@@ -82,12 +82,12 @@ class TestAdaptiveCooldown(unittest.TestCase):
             x_file = os.path.join(tmpdir, "x_state.json")
             g_file = os.path.join(tmpdir, "gist_hist.json")
             now = 1_700_000_000.0
-            # リセットまで 80 秒 -> 80 + 5 = 85 秒待機
+            # リセットまで 40 秒 -> 40 + 5 = 45 秒待機
             ac.update_x_rate_limit_state(
                 "UserOriginalsTimeline",
                 limit=50,
                 remaining=2,
-                reset_ts=int(now + 80),
+                reset_ts=int(now + 40),
                 state_file=x_file,
                 now_ts=now,
             )
@@ -98,10 +98,10 @@ class TestAdaptiveCooldown(unittest.TestCase):
                 now_ts=now,
                 jitter_enabled=False,
             )
-            self.assertEqual(wait, 85.0)
+            self.assertEqual(wait, 45.0)
             self.assertIn("x_reset_wait", reason)
 
-            # リセットまで 800 秒（13分超）でもクールダウン単発待機は 120 秒上限でキャップ（15分フリーズ防止）
+            # リセットまで 800 秒（13分超）でもクールダウン単発待機は 60 秒上限でキャップ
             ac.update_x_rate_limit_state(
                 "UserOriginalsTimeline",
                 limit=50,
@@ -133,8 +133,8 @@ class TestAdaptiveCooldown(unittest.TestCase):
                 state_file=x_file,
                 now_ts=now,
             )
-            # 直近 60 分に上限 90 件の Gist PATCH（最古 3500 秒前 -> 102 秒で枠解放、直前アカウントで編集あり）
-            ac.record_gist_edits(1, history_file=g_file, now_ts=now - 3500)
+            # 直近 60 分に上限 90 件の Gist PATCH（最古 3580 秒前 -> 22 秒で枠解放、直前アカウントで編集あり）
+            ac.record_gist_edits(1, history_file=g_file, now_ts=now - 3580)
             ac.record_gist_edits(88, history_file=g_file, now_ts=now - 100)
             ac.record_gist_edits(1, history_file=g_file, now_ts=now - 2)
 
@@ -146,10 +146,10 @@ class TestAdaptiveCooldown(unittest.TestCase):
                 now_ts=now,
                 jitter_enabled=False,
             )
-            self.assertAlmostEqual(wait, 102.0, places=0)
+            self.assertAlmostEqual(wait, 22.0, places=0)
             self.assertIn("gist_budget_wait", reason)
 
-            # 最古が 2000 秒前（解放まで 1600 秒）でも 120 秒上限でキャップし 15 分フリーズさせないこと
+            # 最古が 2000 秒前（解放まで 1600 秒）でも 30 秒上限でキャップすること
             g_file_long = os.path.join(tmpdir, "gist_hist_long.json")
             ac.record_gist_edits(89, history_file=g_file_long, now_ts=now - 2000)
             ac.record_gist_edits(1, history_file=g_file_long, now_ts=now - 2)
