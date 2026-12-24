@@ -188,9 +188,12 @@ void main() {
 
     await tester.tap(find.byIcon(Icons.menu));
     await tester.pumpAndSettle();
-    expect(find.text('ランダム表示形式'), findsOneWidget);
+    final viewModeFinder = find.text('ランダム表示形式');
+    expect(viewModeFinder, findsOneWidget);
 
-    await tester.tap(find.text('ランダム表示形式'));
+    await tester.ensureVisible(viewModeFinder);
+    await tester.pumpAndSettle();
+    await tester.tap(viewModeFinder);
     await tester.pumpAndSettle();
     expect(find.text('横スワイプ（従来）'), findsOneWidget);
     expect(find.text('縦スクロール（1列）'), findsOneWidget);

@@ -358,10 +358,13 @@ void main() {
       // ハンバーガーメニューを開いてトグル
       await tester.tap(find.byIcon(Icons.menu));
       await tester.pumpAndSettle();
-      expect(find.text('モバイル通信時に確認なしで接続'), findsOneWidget);
+      final mobileSettingFinder = find.text('モバイル通信時に確認なしで接続');
+      expect(mobileSettingFinder, findsOneWidget);
       expect(find.byIcon(Icons.check_box_outline_blank), findsOneWidget);
 
-      await tester.tap(find.text('モバイル通信時に確認なしで接続'));
+      await tester.ensureVisible(mobileSettingFinder);
+      await tester.pumpAndSettle();
+      await tester.tap(mobileSettingFinder);
       await tester.pumpAndSettle();
       expect(vm.allowMobileWithoutPrompt, isTrue);
 

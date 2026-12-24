@@ -271,7 +271,10 @@ void main() {
 
     await tester.tap(find.byIcon(Icons.menu));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('ランダム期間'));
+    final randomDateFinder = find.text('ランダム期間');
+    await tester.ensureVisible(randomDateFinder);
+    await tester.pumpAndSettle();
+    await tester.tap(randomDateFinder);
     await tester.pumpAndSettle();
 
     await tester.tap(find.text('直近日数を指定...'));
