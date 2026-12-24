@@ -188,16 +188,18 @@ def compute_step0_shared_gist_cap(
     *,
     history_file=GIST_EDIT_HISTORY_FILE,
     limit_per_hour=DEFAULT_GIST_EDIT_LIMIT_PER_HOUR,
+    share_ratio=0.5,
 ):
     """
     [JA] マスターループ Step 0 実行時に直近 60 分の共有 Gist 編集履歴を参照し、
-         Step 1/2 の編集枠を圧迫しないよう「空き枠の半分」を上限とした実行キャップを返す。
+         空き枠 × share_ratio を上限とした実行キャップを返す。
+         通常は 0.5（Step 1/2 用に半分温存）、--priority-mode 時は 1.0（空き枠を全振り）。
     """
     if requested_cap is None or int(requested_cap) <= 0:
         return int(requested_cap or 0), 0
     used = len(load_recent_gist_edit_timestamps(history_file=history_file))
     available = max(0, int(limit_per_hour) - used)
-    shared_cap = available // 2
+    shared_cap = int(available * float(share_ratio))
     return min(int(requested_cap), shared_cap), used
 
 
@@ -218,6 +220,7 @@ def apply_orange_to_green_updates(
     write_master_fn=None,
     record_edit_fn=None,
     shared_gist_history_file=None,
+    priority_mode=False,
 ):
     """
     [JA] 分類結果をもとに子 Gist の tag 更新・other prune（deleted_ids 追記）と
@@ -229,17 +232,20 @@ def apply_orange_to_green_updates(
     _record_edit = record_edit_fn or record_gist_edits
 
     effective_max_child_gists = int(max_child_gists or 0)
-    # Step 0（単独ループの --edit-log-file なし）かつ上限指定時は、共有60分枠の半分以下に自動調整
+    share_ratio = 1.0 if priority_mode else 0.5
+    # Step 0（単独ループの --edit-log-file なし）かつ上限指定時は、共有60分枠の空きに応じて自動調整
     if edit_log_file is None and effective_max_child_gists > 0 and shared_gist_history_file != "":
         hist_path = shared_gist_history_file or GIST_EDIT_HISTORY_FILE
         shared_cap, used_60m = compute_step0_shared_gist_cap(
             effective_max_child_gists,
             history_file=hist_path,
+            share_ratio=share_ratio,
         )
         if shared_cap < effective_max_child_gists:
+            mode_note = "priority full-budget" if priority_mode else "preserving half for Step 1/2"
             print(
                 f"⚖️ [Shared Gist Budget] Adjusting Step 0 child Gist cap {effective_max_child_gists} -> {shared_cap} "
-                f"(60m edits used={used_60m}/{DEFAULT_GIST_EDIT_LIMIT_PER_HOUR}h; preserving budget for Step 1/2)."
+                f"(60m edits used={used_60m}/{DEFAULT_GIST_EDIT_LIMIT_PER_HOUR}h; {mode_note})."
             )
             effective_max_child_gists = shared_cap
         if effective_max_child_gists == 0:
@@ -518,6 +524,11 @@ def parse_args(argv=None):
         help="Fast pre-check before Master Gist fetch: skip immediately if shared 60m Step-0 budget is below N (0 = disabled)",
     )
     p.add_argument(
+        "--priority-mode",
+        action="store_true",
+        help="Allocate 100%% of available 60m shared Gist edit budget to orange-to-green instead of reserving half for Step 1/2",
+    )
+    p.add_argument(
         "--edit-log-file",
         default=None,
         help="Append Unix timestamp of each completed child Gist PATCH to this file for sliding-window pacing",
@@ -553,7 +564,10 @@ def main(argv=None):
         and args.min_shared_budget > 0
         and args.max_child_gists > 0
     ):
-        shared_cap, used_60m = compute_step0_shared_gist_cap(args.max_child_gists)
+        shared_cap, used_60m = compute_step0_shared_gist_cap(
+            args.max_child_gists,
+            share_ratio=1.0 if args.priority_mode else 0.5,
+        )
         if shared_cap < args.min_shared_budget:
             print(
                 f"⏭️ [Shared Gist Budget] Only {shared_cap} Step-0 slot(s) available "
@@ -680,6 +694,7 @@ def main(argv=None):
         max_child_gists=args.max_child_gists,
         edit_log_file=args.edit_log_file,
         skip_refetch=args.skip_refetch,
+        priority_mode=args.priority_mode,
     )
 
 

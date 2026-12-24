@@ -398,6 +398,38 @@ def compute_x_429_wait_seconds(
     return wait_i, reason, True
 
 
+def compute_gist_budget_wait_seconds(
+    *,
+    min_slots=5,
+    limit_per_hour=DEFAULT_GIST_EDIT_LIMIT_PER_HOUR,
+    window_seconds=DEFAULT_GIST_EDIT_WINDOW_SECONDS,
+    history_file=GIST_EDIT_HISTORY_FILE,
+    padding_sec=3.0,
+    now_ts=None,
+):
+    """
+    [JA] 直近 60 分の Gist 編集履歴から、少なくとも min_slots 件の空き枠が確保されるまでの
+         待機秒数を返す。返り値: (wait_sec: int, available_now: int, used_now: int)
+    """
+    now_t = time.time() if now_ts is None else float(now_ts)
+    ts_list = load_recent_gist_edit_timestamps(
+        history_file=history_file,
+        window_seconds=window_seconds,
+        now_ts=now_t,
+    )
+    lim = max(1, int(limit_per_hour))
+    used = len(ts_list)
+    available = max(0, lim - used)
+    need = max(1, min(int(min_slots), lim))
+    if available >= need:
+        return 0, available, used
+    expire_count = used - (lim - need)
+    idx = min(max(expire_count - 1, 0), len(ts_list) - 1)
+    target_ts = ts_list[idx] + float(window_seconds) + float(padding_sec)
+    wait_sec = max(1, int(math.ceil(target_ts - now_t)))
+    return wait_sec, available, used
+
+
 def main():
     parser = argparse.ArgumentParser(description="Compute adaptive inter-account cooldown")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -416,6 +448,15 @@ def main():
     p_rl.add_argument("--min-wait", type=float, default=15.0)
     p_rl.add_argument("--max-wait", type=float, default=DEFAULT_MAX_RESET_WAIT_SECONDS)
     p_rl.add_argument("--x-state-file", default=X_RATE_LIMIT_STATE_FILE)
+
+    p_gb = sub.add_parser(
+        "gist-budget-wait",
+        help="Print JSON with seconds until at least min_slots Gist edits are free in the 60m window",
+    )
+    p_gb.add_argument("--min-slots", type=int, default=5)
+    p_gb.add_argument("--limit", type=int, default=DEFAULT_GIST_EDIT_LIMIT_PER_HOUR)
+    p_gb.add_argument("--padding", type=float, default=3.0)
+    p_gb.add_argument("--gist-history-file", default=GIST_EDIT_HISTORY_FILE)
 
     args = parser.parse_args()
     if args.cmd == "compute":
@@ -439,6 +480,24 @@ def main():
         print(
             json.dumps(
                 {"wait_sec": wait_sec, "reason": reason, "from_header": from_header},
+                ensure_ascii=False,
+            )
+        )
+    elif args.cmd == "gist-budget-wait":
+        wait_sec, available_now, used_now = compute_gist_budget_wait_seconds(
+            min_slots=args.min_slots,
+            limit_per_hour=args.limit,
+            history_file=args.gist_history_file,
+            padding_sec=args.padding,
+        )
+        print(
+            json.dumps(
+                {
+                    "wait_sec": wait_sec,
+                    "available_now": available_now,
+                    "used_now": used_now,
+                    "limit": int(args.limit),
+                },
                 ensure_ascii=False,
             )
         )

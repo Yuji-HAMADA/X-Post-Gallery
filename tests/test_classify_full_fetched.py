@@ -427,13 +427,19 @@ echo "RELAX_FLOOR:$(relax_apply_delay 2.2 2.0 0.5)"
 
         with tempfile.TemporaryDirectory() as tmpdir:
             hist = os.path.join(tmpdir, "gist_hist.json")
-            # 90枠中 70 件使用済み -> 空き 20 件 -> Step 0 は最大 10 件まで
+            # 90枠中 70 件使用済み -> 空き 20 件 -> 通常(0.5)は 10 件、priority_mode(1.0)は 20 件全振り
             ac.record_gist_edits(70, history_file=hist)
             cap, used = cff.compute_step0_shared_gist_cap(
                 40, history_file=hist, limit_per_hour=90
             )
             self.assertEqual(used, 70)
             self.assertEqual(cap, 10)
+
+            cap_prio, used_prio = cff.compute_step0_shared_gist_cap(
+                40, history_file=hist, limit_per_hour=90, share_ratio=1.0
+            )
+            self.assertEqual(used_prio, 70)
+            self.assertEqual(cap_prio, 20)
 
             # 90枠中 90 件使用済み -> Step 0 は 0 件（スキップ）
             ac.record_gist_edits(20, history_file=hist)

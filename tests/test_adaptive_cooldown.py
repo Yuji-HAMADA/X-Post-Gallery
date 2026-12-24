@@ -272,6 +272,34 @@ class TestAdaptiveCooldown(unittest.TestCase):
             self.assertFalse(from_header)
             self.assertEqual(wait, 900)
 
+    def test_compute_gist_budget_wait_seconds(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            g_file = os.path.join(tmpdir, "gist_hist.json")
+            now = 2_000_000.0
+            # 空き枠十分 (80/90 -> available=10 >= 5): 待機 0 秒
+            ac.record_gist_edits(80, history_file=g_file, now_ts=now - 1000)
+            wait0, avail0, used0 = ac.compute_gist_budget_wait_seconds(
+                min_slots=5,
+                limit_per_hour=90,
+                history_file=g_file,
+                now_ts=now,
+            )
+            self.assertEqual((wait0, avail0, used0), (0, 10, 80))
+
+            # 93/90 (超過): 5枠確保するには古い方から 8 件 (93 - 85) が抜ける必要がある
+            g_file2 = os.path.join(tmpdir, "gist_hist2.json")
+            ac.record_gist_edits(5, history_file=g_file2, now_ts=now - 3550)   # 50s後に抜ける (0..4)
+            ac.record_gist_edits(5, history_file=g_file2, now_ts=now - 3400)   # 200s後に抜ける (5..9; 8件目=idx 7)
+            ac.record_gist_edits(83, history_file=g_file2, now_ts=now - 100)
+            wait1, avail1, used1 = ac.compute_gist_budget_wait_seconds(
+                min_slots=5,
+                limit_per_hour=90,
+                history_file=g_file2,
+                padding_sec=3.0,
+                now_ts=now,
+            )
+            self.assertEqual((wait1, avail1, used1), (203, 0, 93))
+
 
 if __name__ == "__main__":
     unittest.main()

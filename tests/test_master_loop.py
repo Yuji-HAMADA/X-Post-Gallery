@@ -573,6 +573,94 @@ class TestMasterLoopScript(unittest.TestCase):
                 msg=lines2,
             )
 
+    def test_orange_priority_mode_uses_full_budget_defers_slot0_and_auto_full_fetch_until_cleared(self):
+        """--orange-priority 時は残オレンジがある間 Step 1/Slot 0/auto_full_fetch/following/sort をスキップしてオレンジ消化に専念し、0件時は通常巡回へ移行すること"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            script_path, log_path = self._setup_stub_project(tmpdir)
+            venv_bin = os.path.join(tmpdir, ".venv", "bin")
+            os.makedirs(venv_bin, exist_ok=True)
+            fake_py = os.path.join(venv_bin, "python")
+            with open(fake_py, "w", encoding="utf-8") as f:
+                f.write(
+                    "#!/bin/bash\n"
+                    f'echo "python:$*" >> "{log_path}"\n'
+                    'if [ "${FAKE_NO_ORANGE:-0}" = "1" ] && [[ "$*" == *"classify_full_fetched.py"* ]]; then\n'
+                    '  echo "🎉 No orange-badge accounts remaining in scope!"\n'
+                    "fi\n"
+                    "exit 0\n"
+                )
+            os.chmod(fake_py, os.stat(fake_py).st_mode | stat.S_IXUSR)
+            with open(os.path.join(tmpdir, "scripts", "classify_full_fetched.py"), "w", encoding="utf-8") as f:
+                f.write("# stub\n")
+            with open(os.path.join(tmpdir, "scripts", "auto_full_fetch.py"), "w", encoding="utf-8") as f:
+                f.write("# stub\n")
+            with open(os.path.join(tmpdir, "scripts", "sync_x_following.py"), "w", encoding="utf-8") as f:
+                f.write("# stub\n")
+
+            # 1. 残オレンジあり: Step 0 (--priority-mode) + Step 2 (--slot 1) のみ実行、Step 1/auto_full_fetch/following/sort はスキップ
+            res = subprocess.run(
+                [
+                    "bash",
+                    script_path,
+                    "--platform",
+                    "x",
+                    "--max-cycles",
+                    "1",
+                    "--orange-priority",
+                    "--orange-max-child-gists",
+                    "80",
+                    "--auto-full-fetch",
+                    "10",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            with open(log_path, "r", encoding="utf-8") as f:
+                lines = [line.strip() for line in f if line.strip()]
+            clf_lines = [ln for ln in lines if "classify_full_fetched.py" in ln]
+            self.assertEqual(len(clf_lines), 1, msg=lines)
+            self.assertIn("--priority-mode", clf_lines[0])
+            self.assertFalse(any(ln.startswith("run_expand_timeline_local.sh:") for ln in lines), msg=lines)
+            sched_lines = [ln for ln in lines if ln.startswith("run_scheduled_fetch_local.sh:")]
+            self.assertEqual(len(sched_lines), 1, msg=lines)
+            self.assertIn("--slot 1", sched_lines[0])
+            self.assertFalse(any("auto_full_fetch.py" in ln for ln in lines), msg=lines)
+            self.assertFalse(any("sync_x_following.py" in ln for ln in lines), msg=lines)
+            self.assertFalse(any(ln.startswith("run_sort_master_local.sh:") for ln in lines), msg=lines)
+
+            # 2. オレンジ 0 件: Step 1 + 通常 Step 2（--slot 1 強制なし）+ auto_full_fetch + following + sort へ自動移行
+            open(log_path, "w").close()
+            env_zero = dict(os.environ, FAKE_NO_ORANGE="1")
+            res2 = subprocess.run(
+                [
+                    "bash",
+                    script_path,
+                    "--platform",
+                    "x",
+                    "--max-cycles",
+                    "1",
+                    "--orange-priority",
+                    "--auto-full-fetch",
+                    "10",
+                ],
+                capture_output=True,
+                text=True,
+                env=env_zero,
+                timeout=10,
+            )
+            self.assertEqual(res2.returncode, 0, msg=res2.stderr)
+            with open(log_path, "r", encoding="utf-8") as f:
+                lines2 = [line.strip() for line in f if line.strip()]
+            self.assertTrue(any(ln.startswith("run_expand_timeline_local.sh:") for ln in lines2), msg=lines2)
+            sched_lines2 = [ln for ln in lines2 if ln.startswith("run_scheduled_fetch_local.sh:")]
+            self.assertEqual(len(sched_lines2), 1)
+            self.assertNotIn("--slot 1", sched_lines2[0])
+            self.assertTrue(any("auto_full_fetch.py" in ln for ln in lines2), msg=lines2)
+            self.assertTrue(any("sync_x_following.py" in ln for ln in lines2), msg=lines2)
+            self.assertTrue(any(ln.startswith("run_sort_master_local.sh:") for ln in lines2), msg=lines2)
+
 
 if __name__ == "__main__":
     unittest.main()
